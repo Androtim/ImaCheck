@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">ImaCheck</string>
+    <string name="share_activity_title">Check with ImaCheck</string>
+    <string name="overlay_channel_name">ImaCheck Screen Scanner</string>
+    <string name="overlay_channel_desc">Controls active screen capture verification and floating corner pill</string>
+</resources>

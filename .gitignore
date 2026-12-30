@@ -1,0 +1,76 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+firebase-adminsdk-*.json
+
+# Node / Web / Extension
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+extension/dist/
+extension/artifacts/
+web/dist/
+
+# Python / ML
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+ml/runs/
+ml/checkpoints/
+ml/datasets/
+ml/cache/
+wandb/
+
+# Model binaries (allow only tiny synthetic test fixtures)
+*.onnx
+*.onnx.data
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.tflite
+*.ckpt
+!**/tests/fixtures/**
+!**/fixtures/*.onnx
+
+# Android / Gradle / Kotlin
+android/.gradle/
+android/build/
+android/*/build/
+android/.idea/
+android/local.properties
+android/*.iml
+android/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Firebase & caches
+.firebase/
+.cache/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+!.vscode/extensions.json

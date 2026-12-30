@@ -1,0 +1,19 @@
+{
+  "name": "imacheck-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ImaCheck — Privacy-first on-device AI image provenance (C2PA/PNG/XMP) and forensic detector for Chrome and Firefox.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:chrome": "node scripts/build.mjs --target=chrome",
+    "build:firefox": "node scripts/build.mjs --target=firefox",
+    "build:all": "node scripts/build.mjs --target=all",
+    "pack:reproducible": "node scripts/package-amo.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.0.287",
+    "esbuild": "0.24.2",
+    "typescript": "5.7.3"
+  }
+}

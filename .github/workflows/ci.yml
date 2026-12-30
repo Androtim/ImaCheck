@@ -1,0 +1,95 @@
+name: ImaCheck CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared:
+    name: Shared Core (@imacheck/core)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: shared
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.14"
+      - name: Install, typecheck, build, and test shared
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run build
+          bun test
+
+  ml:
+    name: ML Pipeline (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ml/pyproject.toml
+      - name: Install lightweight ML test dependencies & run pytest
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -e "./ml[dev]"
+          python3 -m pytest
+        working-directory: ml
+
+  web-and-backend:
+    name: Backend & Web PWA Build + Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.14"
+      - name: Build @imacheck/core dependency
+        working-directory: shared
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Install & test root backend
+        run: |
+          bun install --frozen-lockfile
+          node --check server.js
+          npm test
+      - name: Install, typecheck, and build Web PWA
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run build
+
+  extension:
+    name: Browser Extension (Chrome + Firefox MV3)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.14"
+      - name: Install, typecheck, and build Chrome + Firefox bundles
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run build:all

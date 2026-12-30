@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ImaCheck Settings &amp; Privacy</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="page-head">
+        <div>
+          <h1>ImaCheck Settings</h1>
+          <p class="subtitle">
+            Local-first C2PA / PNG provenance &amp; on-device AI image verification
+          </p>
+        </div>
+        <span class="version-badge">MV3 Cross-Browser</span>
+      </header>
+
+      <section id="smart-update-banner" class="banner" hidden role="status" aria-live="polite">
+        <div>
+          <strong>Smart Model Update Ready</strong>
+          <p id="smart-update-msg"></p>
+        </div>
+        <div class="row-actions">
+          <button id="banner-download-btn" type="button" class="btn-primary">Update Now</button>
+          <button id="banner-dismiss-btn" type="button" class="btn-ghost">Dismiss</button>
+        </div>
+      </section>
+
+      <form id="settings-form" class="grid">
+        <section class="card">
+          <h2>Detection &amp; Scan Mode</h2>
+
+          <div class="switch-row">
+            <label for="opt-master">
+              <span class="lbl">Master Extension Toggle</span>
+              <span class="hint">Automatically scan visible feed images (&ge;140&times;140px)</span>
+            </label>
+            <input id="opt-master" name="masterEnabled" type="checkbox" role="switch" />
+          </div>
+
+          <div class="field">
+            <label for="opt-mode">Default Scan Mode</label>
+            <select id="opt-mode" name="defaultMode">
+              <option value="local-first">Local-first (Zero server calls unless you click Deep Check)</option>
+              <option value="auto-uncertain">Auto Deep Check (Uncertain images only, offline fallback)</option>
+              <option value="auto-always">Auto Deep Check (Always, offline fallback)</option>
+            </select>
+          </div>
+
+          <div class="switch-row">
+            <label for="opt-auto-consent">
+              <span class="lbl">Consent to Automatic Deep Check</span>
+              <span class="hint">Required for Auto Uncertain / Always Deep Check to transmit image crops</span>
+            </label>
+            <input id="opt-auto-consent" name="deepCheckAutoConsent" type="checkbox" role="switch" />
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>On-Device Model Tier &amp; Updates</h2>
+
+          <fieldset class="fieldset">
+            <legend>Model Tier</legend>
+            <label class="radio-row">
+              <input type="radio" name="modelTier" value="lite" />
+              <span><strong>Lite (~12 MB)</strong> — Fast feed scrolling &amp; low memory</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="modelTier" value="standard" />
+              <span><strong>Standard (~32 MB)</strong> — Higher accuracy on compressed social media images</span>
+            </label>
+          </fieldset>
+
+          <div class="field">
+            <label for="opt-manifest-url">Model Manifest URL</label>
+            <input
+              id="opt-manifest-url"
+              name="modelManifestUrl"
+              type="url"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+          </div>
+
+          <div class="row-actions">
+            <button id="check-download-btn" type="button" class="btn-primary">
+              Check / Download Latest Model
+            </button>
+            <button id="clear-cache-btn" type="button" class="btn-ghost">
+              Clear Cached Model
+            </button>
+          </div>
+          <p id="model-status" class="hint" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card">
+          <h2>Self-Hosted Deep Check &amp; Contribution</h2>
+
+          <div class="field">
+            <label for="opt-server-url">Custom Deep Check Server URL</label>
+            <input
+              id="opt-server-url"
+              name="deepCheckServerUrl"
+              type="url"
+              placeholder="https://api.imacheck.org/v1/deep-check"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <span class="hint">Point to your own self-hosted ImaCheck inference endpoint (HTTPS or localhost).</span>
+          </div>
+
+          <div class="field">
+            <label for="opt-contribute-url">Report / Contribute Portal URL</label>
+            <input
+              id="opt-contribute-url"
+              name="contributeUrl"
+              type="url"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+          </div>
+
+          <div class="row-actions">
+            <button type="submit" class="btn-primary">Save Settings</button>
+            <span id="save-status" class="hint" role="status" aria-live="polite"></span>
+          </div>
+        </section>
+      </form>
+
+      <section class="card">
+        <h2>Per-Site Rules</h2>
+        <p class="hint">Enable or disable ImaCheck scanning for specific domains.</p>
+
+        <form id="site-rule-form" class="site-add">
+          <label for="site-host-input" class="sr-only">Hostname</label>
+          <input
+            id="site-host-input"
+            type="text"
+            placeholder="e.g. x.com or instagram.com"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <select id="site-rule-state" aria-label="Rule action">
+            <option value="false">Disable on site</option>
+            <option value="true">Enable on site</option>
+          </select>
+          <button type="submit" class="btn-secondary">Add Rule</button>
+        </form>
+
+        <ul id="site-rules-list" class="site-list"></ul>
+      </section>
+
+      <footer class="privacy-card">
+        <h2>GDPR &amp; Privacy Guarantee</h2>
+        <p>
+          <strong>On-device mode never sends page images to any server.</strong>
+          All C2PA JUMBF, PNG ComfyUI/Stable Diffusion chunk parsing, XMP DigitalSourceType checks,
+          and Canvas 2D / ONNX pixel analysis run strictly inside your browser. Deep Check requests only
+          occur when you explicitly click "Deep Check" or enable automatic consent in Options.
+        </p>
+      </footer>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

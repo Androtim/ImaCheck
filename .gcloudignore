@@ -1,0 +1,24 @@
+# Version control & CI
+.git/
+.gitignore
+.github/
+
+# Secrets & local environment
+.env
+.env.*
+
+# Non-backend monorepo modules
+ml/
+android/
+extension/
+docs/
+
+# Caches, build metadata & test coverage (NEVER exclude node_modules/ or web/dist/)
+node_modules/.cache/
+.cache/
+coverage/
+*.map
+*.tsbuildinfo
+*.log
+.pytest_cache/
+.venv/

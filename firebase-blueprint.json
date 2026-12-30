@@ -1,0 +1,448 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user profile, role permissions, daily scan/submission quota, and GDPR consent state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address from Firebase Auth.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the user.",
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "contributor", "core_trusted", "admin"],
+          "description": "Access and contribution role."
+        },
+        "dailyQuotaUsed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of quota-counted operations used in the current UTC day."
+        },
+        "quotaResetDate": {
+          "type": "string",
+          "description": "UTC date string (YYYY-MM-DD) for the current quota window.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "rateLimitPerDay": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum allowed daily operations for the user."
+        },
+        "banned": {
+          "type": "boolean",
+          "description": "Whether the user account is banned from submissions and deep checks."
+        },
+        "gdprConsentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the user granted GDPR consent."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "role",
+        "dailyQuotaUsed",
+        "quotaResetDate",
+        "rateLimitPerDay",
+        "banned",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContributorApplication": {
+      "title": "Contributor Application",
+      "description": "User request to upgrade to contributor or trusted contributor status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the applicant.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Applicant email address.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Applicant display name.",
+          "maxLength": 100
+        },
+        "reason": {
+          "type": "string",
+          "description": "Applicant rationale and experience for contributing labeled media.",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Review status of the application."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Admin UID who reviewed the application.",
+          "maxLength": 128
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp of review."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the application was submitted."
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "reason",
+        "status",
+        "createdAt"
+      ]
+    },
+    "Submission": {
+      "title": "Dataset Submission",
+      "description": "Privacy-preserving media submission with perceptual hash, embedding vector, and moderation status for continual online learning.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the submitter.",
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "enum": ["ai", "real"],
+          "description": "Ground-truth class label."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["photo", "screenshot_ui", "meme_text", "art_3d_game", "photo_of_screen"],
+          "description": "Domain category of the submitted image."
+        },
+        "sourceMode": {
+          "type": "string",
+          "enum": ["upload", "camera", "extension", "overlay"],
+          "description": "Client capture surface used for submission."
+        },
+        "platformTag": {
+          "type": "string",
+          "description": "Source platform tag (e.g., instagram, x, web, local).",
+          "maxLength": 64
+        },
+        "generatorHint": {
+          "type": "string",
+          "description": "Optional generator model hint if known (e.g., midjourney, flux, sora).",
+          "maxLength": 64
+        },
+        "topicTags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "description": "Optional content domain tags."
+        },
+        "imageHash": {
+          "type": "string",
+          "description": "SHA-256 or perceptual hash of the stripped image.",
+          "maxLength": 128
+        },
+        "thumbnailDataUrl": {
+          "type": "string",
+          "description": "Low-resolution EXIF-stripped thumbnail data URL for moderation preview.",
+          "maxLength": 100000
+        },
+        "embedding": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Feature embedding vector extracted for online model updates."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "auto_approved", "denied", "revoked_gdpr"],
+          "description": "Moderation and GDPR lifecycle status."
+        },
+        "appliedToOnlineModel": {
+          "type": "boolean",
+          "description": "Whether this submission has been incorporated into an active model checkpoint."
+        },
+        "checkpointId": {
+          "type": "string",
+          "description": "Identifier of the model version or checkpoint that ingested this submission.",
+          "maxLength": 128
+        },
+        "gdprConsent": {
+          "type": "boolean",
+          "description": "Explicit GDPR consent confirmation from the submitter."
+        },
+        "exifStripped": {
+          "type": "boolean",
+          "description": "Confirmation that EXIF/GPS metadata was stripped client-side before upload."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "description": "Reviewer UID if manually moderated.",
+          "maxLength": 128
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp of moderation decision."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the submission was created."
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "mediaType",
+        "sourceMode",
+        "imageHash",
+        "status",
+        "appliedToOnlineModel",
+        "gdprConsent",
+        "exifStripped",
+        "createdAt"
+      ]
+    },
+    "ModelVersion": {
+      "title": "Model Version",
+      "description": "Metadata and integrity checksums for downloadable client and teacher AI-detection model checkpoints.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Semantic or calibrated version string (e.g., 1.2.0).",
+          "maxLength": 64
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["lite", "standard", "teacher"],
+          "description": "Model tier (on-device lite, standard, or server teacher)."
+        },
+        "sequenceNumber": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonically increasing release sequence number."
+        },
+        "architecture": {
+          "type": "string",
+          "description": "Model architecture identifier (e.g., mobilenetv3-small-onnx).",
+          "maxLength": 100
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Model artifact size in bytes."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the model artifact.",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "URL or path to fetch the model artifact.",
+          "maxLength": 512
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Calibration and evaluation metrics (e.g., accuracy, auroc, ece, fpr).",
+          "properties": {
+            "accuracy": { "type": "number" },
+            "auroc": { "type": "number" },
+            "ece": { "type": "number" },
+            "fpr": { "type": "number" }
+          }
+        },
+        "includedSubmissionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of approved submissions incorporated into this checkpoint."
+        },
+        "revokedSubmissionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": "Submission IDs excluded or unlearned via GDPR revocation."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this checkpoint is the currently served active version for its tier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the model version was published."
+        }
+      },
+      "required": [
+        "version",
+        "tier",
+        "sequenceNumber",
+        "architecture",
+        "sizeBytes",
+        "sha256",
+        "downloadUrl",
+        "includedSubmissionCount",
+        "isActive",
+        "createdAt"
+      ]
+    },
+    "ScanHistory": {
+      "title": "Scan History",
+      "description": "Per-user record of completed media authenticity checks.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who ran the scan.",
+          "maxLength": 128
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["VERIFIED_AI", "LIKELY_AI", "UNCERTAIN", "LIKELY_REAL"],
+          "description": "Final calibrated authenticity verdict."
+        },
+        "aiProbability": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Estimated probability [0, 1] that the media is AI-generated."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["photo", "screenshot_ui", "meme_text", "art_3d_game", "photo_of_screen"],
+          "description": "Classified domain media type."
+        },
+        "provenanceSummary": {
+          "type": "string",
+          "description": "Human-readable summary of C2PA/EXIF/watermark provenance signals.",
+          "maxLength": 1000
+        },
+        "usedDeepCheck": {
+          "type": "boolean",
+          "description": "Whether server-side Deep Check was invoked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp when the scan was recorded."
+        }
+      },
+      "required": [
+        "ownerId",
+        "verdict",
+        "aiProbability",
+        "mediaType",
+        "usedDeepCheck",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Immutable administrative and moderation audit trail.",
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "type": "string",
+          "description": "Firebase Auth UID or system identifier performing the action.",
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "description": "Action identifier (e.g., approve_submission, revoke_gdpr, update_role, publish_model).",
+          "maxLength": 100
+        },
+        "targetType": {
+          "type": "string",
+          "description": "Target entity type (e.g., userProfile, submission, contributorApplication, modelVersion).",
+          "maxLength": 64
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Document ID of the affected target.",
+          "maxLength": 128
+        },
+        "details": {
+          "type": "object",
+          "description": "Structured metadata describing the change."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp of the audit event."
+        }
+      },
+      "required": [
+        "actorId",
+        "action",
+        "targetType",
+        "targetId",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/userProfiles/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profiles keyed by Firebase Auth UID."
+    },
+    "/contributorApplications/{applicationId}": {
+      "schema": "ContributorApplication",
+      "description": "Contributor upgrade applications."
+    },
+    "/submissions/{submissionId}": {
+      "schema": "Submission",
+      "description": "Labeled media embeddings and metadata submitted for continual learning."
+    },
+    "/modelVersions/{versionId}": {
+      "schema": "ModelVersion",
+      "description": "Published detection model checkpoints and calibration metrics."
+    },
+    "/scanHistory/{scanId}": {
+      "schema": "ScanHistory",
+      "description": "Per-user authenticity scan history records."
+    },
+    "/auditLogs/{logId}": {
+      "schema": "AuditLog",
+      "description": "Administrative and GDPR audit logs."
+    }
+  }
+}

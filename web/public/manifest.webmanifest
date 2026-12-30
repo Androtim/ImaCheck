@@ -1,0 +1,25 @@
+{
+  "name": "ImaCheck — AI Image Inspector",
+  "short_name": "ImaCheck",
+  "description": "Privacy-first on-device AI image provenance and forensic scanner.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d14",
+  "theme_color": "#090d14",
+  "orientation": "any",
+  "categories": ["utilities", "photo", "security"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

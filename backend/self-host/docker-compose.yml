@@ -1,0 +1,45 @@
+services:
+  imacheck-ml-worker:
+    build:
+      context: ../python-ml-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - ML_WORKER_TOKEN=${PYTHON_ML_WORKER_TOKEN:-}
+      - TEACHER_MODEL_PATH=${TEACHER_MODEL_PATH:-}
+      - TEACHER_MODEL_VERSION=${TEACHER_MODEL_VERSION:-python-teacher-0.1.0}
+    volumes:
+      - ./models:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  imacheck-api:
+    build:
+      context: ../..
+      dockerfile: backend/self-host/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      imacheck-ml-worker:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      - PORT=8080
+      - K_SERVICE=self-host
+      - NODE_ENV=production
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-androtim2006@gmail.com}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-*}
+      - PYTHON_ML_WORKER_URL=http://imacheck-ml-worker:8001
+      - PYTHON_ML_WORKER_TOKEN=${PYTHON_ML_WORKER_TOKEN:-}
+      - GOOGLE_VERIFY_AI_ENABLED=${GOOGLE_VERIFY_AI_ENABLED:-false}
+      - GOOGLE_VERIFY_AI_ENDPOINT=${GOOGLE_VERIFY_AI_ENDPOINT:-}
+      - GOOGLE_VERIFY_AI_API_KEY=${GOOGLE_VERIFY_AI_API_KEY:-}
+      - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

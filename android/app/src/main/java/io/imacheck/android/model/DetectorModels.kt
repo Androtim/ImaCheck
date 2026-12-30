@@ -1,0 +1,112 @@
+package io.imacheck.android.model
+
+enum class CalibratedState(val pillPrefix: String) {
+    VERIFIED_AI("Verified AI"),
+    LIKELY_AI("Likely AI"),
+    UNCERTAIN("Uncertain"),
+    LIKELY_REAL("Likely Real"),
+}
+
+enum class MediaType(val label: String) {
+    PHOTO("Photo"),
+    SCREENSHOT_UI("Screenshot/UI"),
+    MEME("Meme"),
+    GAME_3D("3D/Game"),
+    HOMESCREEN_UI("Homescreen/UI"),
+}
+
+enum class ModelTier(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val approxSizeMb: Int,
+) {
+    LITE("lite", "Lite (~12 MB)", "imacheck_lite.onnx", 12),
+    STANDARD("standard", "Standard (~32 MB)", "imacheck_standard.onnx", 32),
+}
+
+enum class ScanMode(val label: String) {
+    LOCAL_FIRST("Local-first (On-device only)"),
+    AUTO_UNCERTAIN("Auto Deep Check (Uncertain only)"),
+    AUTO_ALWAYS("Auto Deep Check (Always)"),
+}
+
+data class ProvenanceFinding(
+    val kind: String,
+    val title: String,
+    val detail: String,
+    val isAiVerified: Boolean,
+)
+
+data class ProvenanceReport(
+    val format: String = "unknown",
+    val hasC2pa: Boolean = false,
+    val hasPngGenMetadata: Boolean = false,
+    val digitalSourceType: String? = null,
+    val generatorName: String? = null,
+    val cameraMakeModel: String? = null,
+    val hasGpsExif: Boolean = false,
+    val aiVerified: Boolean = false,
+    val aiHint: Boolean = false,
+    val findings: List<ProvenanceFinding> = emptyList(),
+    val summary: String = "No C2PA or AI metadata detected.",
+)
+
+data class MlScoreResult(
+    val engineName: String,
+    val aiProbability: Float,
+    val confidence: Float,
+    val mediaType: MediaType,
+    val delegateUsed: String,
+    val elapsedMs: Long,
+    val skippedAsHomescreenUi: Boolean = false,
+)
+
+data class VerdictResult(
+    val state: CalibratedState,
+    val pillLabel: String,
+    val aiPercent: Int,
+    val provenance: ProvenanceReport,
+    val mlScore: MlScoreResult,
+    val explanation: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class ModelManifestInfo(
+    val latestVersion: String,
+    val updatesBehind: Int,
+    val releaseNotes: String,
+    val liteUrl: String,
+    val liteSha256: String,
+    val standardUrl: String,
+    val standardSha256: String,
+)
+
+data class AppPreferences(
+    val scanMode: ScanMode = ScanMode.LOCAL_FIRST,
+    val modelTier: ModelTier = ModelTier.LITE,
+    val useHardwareAcceleration: Boolean = true,
+    val skipHomescreenGatekeeper: Boolean = true,
+    val deepCheckServerUrl: String = "https://api.imacheck.org/v1/deep-check",
+    val deepCheckConsentGranted: Boolean = false,
+    val modelManifestUrl: String = "https://models.imacheck.org/manifest.json",
+    val installedModelVersion: String? = null,
+    val lastModelCheckAtMs: Long = 0L,
+    val lastUpdatePromptAtMs: Long = 0L,
+    val dismissedUpdateVersion: String? = null,
+    val disclosureAccepted: Boolean = false,
+    val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
+) {
+    companion object {
+        val DEFAULT_ALLOWED_PACKAGES = setOf(
+            "com.instagram.android",
+            "com.twitter.android",
+            "com.reddit.frontpage",
+            "com.zhiliaoapp.musically",
+            "com.google.android.youtube",
+            "com.android.chrome",
+            "org.mozilla.firefox",
+            "com.whatsapp",
+        )
+    }
+}

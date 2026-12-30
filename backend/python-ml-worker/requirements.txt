@@ -1,0 +1,9 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pillow==11.1.0
+numpy==2.2.1
+onnxruntime==1.20.1
+# Optional GPU PyTorch Teacher support for self-hosters with CUDA GPUs:
+# torch>=2.5.0
+# timm>=1.0.12

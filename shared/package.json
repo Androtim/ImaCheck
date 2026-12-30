@@ -1,0 +1,55 @@
+{
+  "name": "@imacheck/core",
+  "version": "0.1.0",
+  "description": "Zero-dependency media provenance parser, calibrated verdict engine, model update policy, and analytic online unlearning classifier for ImaCheck.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js"
+    },
+    "./provenance": {
+      "types": "./dist/provenance.d.ts",
+      "import": "./dist/provenance.js"
+    },
+    "./verdict": {
+      "types": "./dist/verdict.d.ts",
+      "import": "./dist/verdict.js"
+    },
+    "./updatePolicy": {
+      "types": "./dist/updatePolicy.d.ts",
+      "import": "./dist/updatePolicy.js"
+    },
+    "./analyticOnlineHead": {
+      "types": "./dist/analyticOnlineHead.d.ts",
+      "import": "./dist/analyticOnlineHead.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.14",
+    "typescript": "^5.8.2"
+  },
+  "keywords": [
+    "media-forensics",
+    "c2pa",
+    "exif",
+    "provenance",
+    "ai-detection",
+    "machine-unlearning"
+  ],
+  "license": "MIT"
+}
