@@ -97,9 +97,6 @@ export function getSystemColorScheme(): 'dark' | 'light' {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-/**
- * Light Mode (Archival Paper #F6F5F0) is the authoritative default per UI_DESIGN_SPEC.md.
- */
 export function readStoredThemePreference(): ThemePreference {
   try {
     const v = localStorage.getItem(COLOR_SCHEME_KEY);
@@ -107,7 +104,7 @@ export function readStoredThemePreference(): ThemePreference {
   } catch {
     // ignore
   }
-  return 'light';
+  return 'system';
 }
 
 export function getResolvedColorScheme(pref: ThemePreference): 'dark' | 'light' {

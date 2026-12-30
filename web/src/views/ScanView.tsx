@@ -3,26 +3,12 @@ import {
   Camera,
   Check,
   ChevronDown,
-  ClipboardPaste,
-  Cloud,
   Copy,
-  Crosshair,
   ExternalLink,
-  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-  type Unsubscribe,
-} from 'firebase/firestore';
+import { addDoc, collection } from 'firebase/firestore';
 import {
   combineVerdict,
   shouldEscalateToDeepCheck,
@@ -39,102 +25,68 @@ import { requestDeepCheck } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   analyzeImageLocally,
-  formatBytes,
   MEDIA_TYPE_LABELS,
   type LocalAnalysisBundle,
 } from '../lib/forensics';
 import { analyzeVideoLocally, type VideoAnalysisBundle } from '../lib/videoScanner';
 
-interface SavedScanItem {
+interface SampleItem {
   id: string;
-  ownerId: string;
-  verdict: VerdictBand;
-  aiProbability: number;
-  mediaType: MediaType;
-  provenanceSummary?: string;
-  usedDeepCheck: boolean;
-  createdAt: string;
-}
-
-interface TestSpecimen {
-  id: string;
-  title: string;
-  tag: string;
-  description: string;
+  label: string;
   url: string;
   fileName: string;
   mimeType: string;
 }
 
-const TEST_SPECIMENS: TestSpecimen[] = [
+const SAMPLES: SampleItem[] = [
   {
-    id: 'c2pa-ai',
-    title: 'Specimen 01 — C2PA Verified AI',
-    tag: 'C2PA · AI',
-    description: 'Embedded C2PA AI manifest + ComfyUI workflow metadata.',
+    id: 'ai',
+    label: 'AI',
     url: '/samples/specimen-c2pa-ai.png',
     fileName: 'specimen-c2pa-ai.png',
     mimeType: 'image/png',
   },
   {
-    id: 'real-photo',
-    title: 'Specimen 02 — Real Photograph',
-    tag: 'PHOTO · EXIF',
-    description: 'Natural optical texture with intact camera EXIF metadata.',
+    id: 'photo',
+    label: 'Photo',
     url: '/samples/specimen-real-photo.jpg',
     fileName: 'specimen-real-photo.jpg',
     mimeType: 'image/jpeg',
   },
   {
-    id: 'ui-meme',
-    title: 'Specimen 03 — UI / Meme Graphic',
-    tag: 'UI / MEME',
-    description: 'Rendered typography demonstrating media-type calibration caveat.',
+    id: 'ui',
+    label: 'UI',
     url: '/samples/specimen-ui-meme.png',
     fileName: 'specimen-ui-meme.png',
     mimeType: 'image/png',
   },
 ];
 
-function stampClassFor(band: VerdictBand): string {
+function humanVerdictTitle(band: VerdictBand): string {
   switch (band) {
     case 'VERIFIED_AI':
-      return 'stamp stamp-verified-ai';
+      return 'AI Generated';
     case 'LIKELY_AI':
-      return 'stamp stamp-likely-ai';
+      return 'Likely AI';
     case 'UNCERTAIN':
-      return 'stamp stamp-uncertain';
+      return 'Uncertain';
     case 'LIKELY_REAL':
-      return 'stamp stamp-likely-real';
+      return 'Likely Real';
   }
 }
 
-function stampLabelFor(band: VerdictBand): string {
-  switch (band) {
-    case 'VERIFIED_AI':
-      return 'VERIFIED AI';
-    case 'LIKELY_AI':
-      return 'LIKELY AI';
-    case 'UNCERTAIN':
-      return 'UNCERTAIN';
-    case 'LIKELY_REAL':
-      return 'LIKELY REAL';
+function shortSummaryLine(verdict: CombinedVerdict, bundle: LocalAnalysisBundle): string {
+  if (verdict.band === 'VERIFIED_AI') {
+    const gen = bundle.provenance.generators[0];
+    return gen ? `Signed by ${gen}` : 'Verified AI credentials found';
   }
-}
-
-function plainVerdictSummary(verdict: CombinedVerdict): string {
-  switch (verdict.band) {
-    case 'VERIFIED_AI':
-      return verdict.provenance.hasVerifiedAiProvenance
-        ? 'Signed as AI-generated via embedded Content Credentials (C2PA).'
-        : 'Strong AI generator metadata or watermark detected in this file.';
-    case 'LIKELY_AI':
-      return 'Probabilistic visual forensics indicate a high likelihood of synthetic generation.';
-    case 'UNCERTAIN':
-      return 'Forensic signals are inconclusive; compression, editing, or non-photo content may limit certainty.';
-    case 'LIKELY_REAL':
-      return 'Visual texture and noise statistics align with natural camera capture; not a cryptographic guarantee.';
-  }
+  if (verdict.mediaType === 'screenshot_ui') return 'UI screenshot — harder to verify';
+  if (verdict.mediaType === 'meme_text') return 'Text overlay — harder to verify';
+  if (verdict.mediaType === 'photo_of_screen') return 'Photo of screen — moiré limits accuracy';
+  if (verdict.mediaType === 'art_3d_game') return 'Digital art or 3D render';
+  if (verdict.band === 'LIKELY_REAL') return 'Matches natural photo texture';
+  if (verdict.band === 'LIKELY_AI') return 'Shows synthetic visual patterns';
+  return 'Unclear — compression or edits';
 }
 
 export const ScanView: React.FC = () => {
@@ -148,29 +100,23 @@ export const ScanView: React.FC = () => {
     pushToast,
   } = useApp();
 
-  const [inputMode, setInputMode] = useState<'upload' | 'camera'>('upload');
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeStatus, setAnalyzeStatus] = useState('Extracting provenance & running local model…');
-  const [zoomActual, setZoomActual] = useState(false);
 
   const [imageAnalysis, setImageAnalysis] = useState<LocalAnalysisBundle | null>(null);
   const [videoAnalysis, setVideoAnalysis] = useState<VideoAnalysisBundle | null>(null);
 
   const [deepCheckResult, setDeepCheckResult] = useState<DeepCheckResult | null>(null);
-  const [deepCheckLatency, setDeepCheckLatency] = useState<number>(0);
   const [deepCheckBusy, setDeepCheckBusy] = useState(false);
-  const [deepCheckNotice, setDeepCheckNotice] = useState<string | null>(null);
   const [consentDialogOpen, setConsentDialogOpen] = useState(false);
   const [rememberSessionConsent, setRememberSessionConsent] = useState(true);
 
   const [savingHistory, setSavingHistory] = useState(false);
   const [savedCurrentScan, setSavedCurrentScan] = useState(false);
-  const [history, setHistory] = useState<SavedScanItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const provenanceSectionRef = useRef<HTMLDivElement | null>(null);
-  const l3DetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
 
   const effectiveVerdict: CombinedVerdict | null = imageAnalysis
     ? deepCheckResult
@@ -178,8 +124,7 @@ export const ScanView: React.FC = () => {
       : imageAnalysis.verdict
     : null;
 
-  // Dynamic Evidence Discrepancy Guard evaluating BOTH localMl and deepCheckResult against cryptographic provenance
-  const evidenceDiscrepancy = (() => {
+  const hasConflict = (() => {
     if (!imageAnalysis) return false;
     const prov = imageAnalysis.provenance;
     const localProb = imageAnalysis.localMl.aiProbability;
@@ -192,6 +137,52 @@ export const ScanView: React.FC = () => {
     }
     return false;
   })();
+
+  const quotaRemaining = Math.max(0, settings.dailyDeepCheckLimit - settings.dailyDeepCheckUsed);
+
+  useEffect(() => {
+    return () => {
+      if (videoAnalysis?.objectUrl) URL.revokeObjectURL(videoAnalysis.objectUrl);
+    };
+  }, [videoAnalysis]);
+
+  const executeDeepCheck = useCallback(
+    async (bundle: LocalAnalysisBundle, isAutomatic: boolean) => {
+      if (!isOnline || settings.localOnlyLocked) return;
+      if (quotaRemaining <= 0) {
+        if (!isAutomatic) pushToast({ tone: 'warning', title: 'Daily Deep Check limit reached' });
+        return;
+      }
+      setDeepCheckBusy(true);
+      try {
+        const resp = await requestDeepCheck({
+          strippedBytes: bundle.strippedBytes,
+          sha256: bundle.sha256,
+          width: bundle.width,
+          height: bundle.height,
+          mediaType: bundle.verdict.mediaType,
+          localScore: bundle.localMl.aiProbability,
+          embedding: bundle.embedding,
+          sourceMode: bundle.sourceMode,
+          filename: bundle.fileName,
+          settings,
+        });
+        if (resp.ok && resp.result) {
+          setDeepCheckResult(resp.result);
+          updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
+        } else if (!isAutomatic) {
+          pushToast({
+            tone: 'warning',
+            title: 'Deep Check unavailable',
+            detail: resp.error || 'Using local result.',
+          });
+        }
+      } finally {
+        setDeepCheckBusy(false);
+      }
+    },
+    [isOnline, pushToast, quotaRemaining, settings, updateSettings],
+  );
 
   const hasSessionConsent = (): boolean => {
     try {
@@ -212,104 +203,6 @@ export const ScanView: React.FC = () => {
     }
   };
 
-  const quotaRemaining = Math.max(0, settings.dailyDeepCheckLimit - settings.dailyDeepCheckUsed);
-
-  // Release video object URL cleanly on swap/unmount
-  useEffect(() => {
-    return () => {
-      if (videoAnalysis?.objectUrl) URL.revokeObjectURL(videoAnalysis.objectUrl);
-    };
-  }, [videoAnalysis]);
-
-  // Scoped realtime scanHistory listener when authenticated
-  useEffect(() => {
-    let unsub: Unsubscribe | null = null;
-    if (!user) {
-      setHistory([]);
-      return;
-    }
-    const q = query(
-      collection(db, 'scanHistory'),
-      where('ownerId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(12),
-    );
-    unsub = onSnapshot(
-      q,
-      (snap) => {
-        setHistory(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<SavedScanItem, 'id'>),
-          })),
-        );
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'scanHistory');
-        } catch {
-          // Structured error logged
-        }
-      },
-    );
-    return () => unsub?.();
-  }, [user]);
-
-  const executeDeepCheck = useCallback(
-    async (bundle: LocalAnalysisBundle, isAutomatic: boolean) => {
-      if (!isOnline) {
-        setDeepCheckNotice('Offline — Deep Check unavailable, displaying local on-device result.');
-        return;
-      }
-      if (quotaRemaining <= 0) {
-        setDeepCheckNotice('Daily Deep Check quota reached — displaying local on-device result.');
-        return;
-      }
-      setDeepCheckBusy(true);
-      setDeepCheckNotice(null);
-      try {
-        const resp = await requestDeepCheck({
-          strippedBytes: bundle.strippedBytes,
-          sha256: bundle.sha256,
-          width: bundle.width,
-          height: bundle.height,
-          mediaType: bundle.verdict.mediaType,
-          localScore: bundle.localMl.aiProbability,
-          embedding: bundle.embedding,
-          sourceMode: bundle.sourceMode,
-          filename: bundle.fileName,
-          settings,
-        });
-        if (resp.ok && resp.result) {
-          setDeepCheckResult(resp.result);
-          setDeepCheckLatency(resp.latencyMs ?? 0);
-          updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
-          if (!isAutomatic) {
-            pushToast({
-              tone: 'success',
-              title: 'Deep Check complete',
-              detail: 'Evaluated in ephemeral RAM and discarded.',
-            });
-          }
-        } else {
-          setDeepCheckNotice(
-            resp.error || 'Deep Check endpoint unreachable — keeping local on-device result.',
-          );
-          if (!isAutomatic) {
-            pushToast({
-              tone: 'warning',
-              title: 'Local fallback active',
-              detail: resp.error || 'Online endpoint unreachable.',
-            });
-          }
-        }
-      } finally {
-        setDeepCheckBusy(false);
-      }
-    },
-    [isOnline, pushToast, quotaRemaining, settings, updateSettings],
-  );
-
   const runLocalImageScan = useCallback(
     async (
       bytes: Uint8Array,
@@ -319,12 +212,9 @@ export const ScanView: React.FC = () => {
       hintPhotoOfScreen = false,
     ) => {
       setAnalyzing(true);
-      setAnalyzeStatus('Extracting provenance & running local model…');
       setVideoAnalysis(null);
       setDeepCheckResult(null);
-      setDeepCheckNotice(null);
       setSavedCurrentScan(false);
-      setZoomActual(false);
       try {
         const bundle = await analyzeImageLocally({
           bytes,
@@ -336,7 +226,7 @@ export const ScanView: React.FC = () => {
           hintPhotoOfScreen,
         });
         setImageAnalysis(bundle);
-        setInputMode('upload');
+        setCameraOpen(false);
 
         const esc = settings.localOnlyLocked
           ? { shouldEscalate: false, reason: 'local_first_mode' as const, effectiveMode: 'local_first' as const }
@@ -348,22 +238,12 @@ export const ScanView: React.FC = () => {
             );
         if (esc.shouldEscalate) {
           void executeDeepCheck(bundle, true);
-        } else if (
-          !settings.localOnlyLocked &&
-          settings.deepCheckMode !== 'local_first' &&
-          (esc.reason === 'offline_fallback' || esc.reason === 'quota_exhausted_fallback')
-        ) {
-          setDeepCheckNotice(
-            esc.reason === 'offline_fallback'
-              ? 'Offline — fell back to local on-device analysis.'
-              : 'Daily Deep Check quota reached — using local on-device analysis.',
-          );
         }
       } catch (err: unknown) {
         pushToast({
           tone: 'danger',
-          title: 'Could not inspect image',
-          detail: err instanceof Error ? err.message : 'Select a valid JPEG, PNG, WebP, or AVIF.',
+          title: 'Could not open image',
+          detail: err instanceof Error ? err.message : 'Try a JPEG, PNG, or WebP.',
         });
       } finally {
         setAnalyzing(false);
@@ -376,6 +256,7 @@ export const ScanView: React.FC = () => {
       quotaRemaining,
       settings.deepCheckMode,
       settings.installedModelVersion,
+      settings.localOnlyLocked,
       settings.modelTier,
     ],
   );
@@ -383,10 +264,8 @@ export const ScanView: React.FC = () => {
   const runLocalVideoScan = useCallback(
     async (file: File) => {
       setAnalyzing(true);
-      setAnalyzeStatus('Extracting video keyframes (1/8)…');
       setImageAnalysis(null);
       setDeepCheckResult(null);
-      setDeepCheckNotice(null);
       setSavedCurrentScan(false);
       try {
         const bundle = await analyzeVideoLocally({
@@ -394,15 +273,14 @@ export const ScanView: React.FC = () => {
           modelTier: settings.modelTier,
           modelVersion: settings.installedModelVersion || '1.0.0',
           maxFrames: 8,
-          onProgress: (cur, total) => setAnalyzeStatus(`Analyzing video keyframe ${cur}/${total}…`),
         });
         setVideoAnalysis(bundle);
-        setInputMode('upload');
+        setCameraOpen(false);
       } catch (err: unknown) {
         pushToast({
           tone: 'danger',
-          title: 'Could not inspect video',
-          detail: err instanceof Error ? err.message : 'Select a supported MP4, WebM, or MOV video.',
+          title: 'Could not open video',
+          detail: err instanceof Error ? err.message : 'Try an MP4, WebM, or MOV file.',
         });
       } finally {
         setAnalyzing(false);
@@ -415,7 +293,7 @@ export const ScanView: React.FC = () => {
     async (file: File) => {
       if (file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name)) {
         if (file.size > 120 * 1024 * 1024) {
-          pushToast({ tone: 'warning', title: 'Video exceeds 120 MB browser limit' });
+          pushToast({ tone: 'warning', title: 'Video must be under 120 MB' });
           return;
         }
         await runLocalVideoScan(file);
@@ -423,68 +301,32 @@ export const ScanView: React.FC = () => {
       }
 
       if (!file.type.startsWith('image/')) {
-        pushToast({
-          tone: 'warning',
-          title: 'Unsupported file format',
-          detail: 'Select a JPEG, PNG, WebP, AVIF image or MP4, WebM, MOV video.',
-        });
+        pushToast({ tone: 'warning', title: 'Please choose an image or video' });
         return;
       }
       if (file.size > 25 * 1024 * 1024) {
-        pushToast({ tone: 'warning', title: 'Image exceeds 25 MB limit' });
+        pushToast({ tone: 'warning', title: 'Image must be under 25 MB' });
         return;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await runLocalImageScan(bytes, file.name || 'pasted-image.png', file.type, 'upload');
+      await runLocalImageScan(bytes, file.name || 'image.png', file.type, 'upload');
     },
     [pushToast, runLocalImageScan, runLocalVideoScan],
   );
 
-  const handleLoadSpecimen = async (specimen: TestSpecimen) => {
+  const handleSampleClick = async (sample: SampleItem) => {
     setAnalyzing(true);
-    setAnalyzeStatus(`Loading ${specimen.fileName}…`);
     try {
-      const resp = await fetch(specimen.url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await fetch(sample.url);
+      if (!resp.ok) throw new Error('Sample unavailable');
       const bytes = new Uint8Array(await resp.arrayBuffer());
-      await runLocalImageScan(bytes, specimen.fileName, specimen.mimeType, 'upload');
+      await runLocalImageScan(bytes, sample.fileName, sample.mimeType, 'upload');
     } catch {
       setAnalyzing(false);
-      pushToast({ tone: 'danger', title: 'Failed to load test specimen' });
+      pushToast({ tone: 'danger', title: 'Could not load sample' });
     }
   };
 
-  const handlePasteButton = async () => {
-    if (!navigator.clipboard?.read) {
-      pushToast({
-        tone: 'info',
-        title: 'Use keyboard paste',
-        detail: 'Press Ctrl+V or ⌘V anywhere on this page to inspect a copied image.',
-      });
-      return;
-    }
-    try {
-      const items = await navigator.clipboard.read();
-      for (const item of items) {
-        const imgType = item.types.find((t) => t.startsWith('image/'));
-        if (imgType) {
-          const blob = await item.getType(imgType);
-          const file = new File([blob], 'clipboard-image.png', { type: imgType });
-          await handleFileObject(file);
-          return;
-        }
-      }
-      pushToast({ tone: 'warning', title: 'No image found on clipboard' });
-    } catch {
-      pushToast({
-        tone: 'info',
-        title: 'Press Ctrl+V / ⌘V to paste',
-        detail: 'Browser clipboard read requires keyboard paste permission.',
-      });
-    }
-  };
-
-  // Global keyboard paste listener
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -523,51 +365,33 @@ export const ScanView: React.FC = () => {
         verdict: verdictBand,
         aiProbability: Number(aiProbability.toFixed(4)),
         mediaType,
-        provenanceSummary: (provenanceSummary || 'No embedded provenance signals').slice(0, 1000),
+        provenanceSummary: (provenanceSummary || 'No provenance').slice(0, 1000),
         usedDeepCheck,
         createdAt: new Date().toISOString(),
       };
       try {
         await addDoc(collection(db, 'scanHistory'), record);
         setSavedCurrentScan(true);
-        pushToast({
-          tone: 'success',
-          title: 'Saved to history',
-          detail: 'Verdict summary recorded; raw media was not uploaded.',
-        });
+        pushToast({ tone: 'success', title: 'Saved' });
       } catch (err: unknown) {
         handleFirestoreError(err, OperationType.CREATE, 'scanHistory');
       }
     } catch {
-      pushToast({ tone: 'warning', title: 'Could not save scan history' });
+      pushToast({ tone: 'warning', title: 'Could not save' });
     } finally {
       setSavingHistory(false);
     }
   };
 
-  const handleDeleteHistoryItem = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, 'scanHistory', id));
-      pushToast({ tone: 'info', title: 'History entry removed' });
-    } catch (err: unknown) {
-      try {
-        handleFirestoreError(err, OperationType.DELETE, `scanHistory/${id}`);
-      } catch {
-        pushToast({ tone: 'warning', title: 'Unable to delete history entry' });
-      }
-    }
-  };
-
-  const resetToIdle = () => {
+  const resetScan = () => {
     setImageAnalysis(null);
     setVideoAnalysis(null);
     setDeepCheckResult(null);
-    setDeepCheckNotice(null);
     setSavedCurrentScan(false);
-    setZoomActual(false);
+    setCameraOpen(false);
   };
 
-  const handleReportContribute = () => {
+  const handleReportWrong = () => {
     if (!imageAnalysis || !effectiveVerdict) return;
     openContributeWithDraft({
       fileName: imageAnalysis.fileName,
@@ -577,219 +401,34 @@ export const ScanView: React.FC = () => {
       sourceMode: imageAnalysis.sourceMode,
       suggestedLabel:
         effectiveVerdict.band === 'VERIFIED_AI' || effectiveVerdict.band === 'LIKELY_AI'
-          ? 'ai'
-          : effectiveVerdict.band === 'LIKELY_REAL'
-            ? 'real'
-            : undefined,
+          ? 'real'
+          : 'ai',
       generatorHint: imageAnalysis.provenance.generators[0],
     });
   };
 
-  const isActiveWorkbench = Boolean(imageAnalysis || videoAnalysis);
+  const fileInputEl = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm,video/quicktime"
+      className="sr-only"
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (file) void handleFileObject(file);
+        e.target.value = '';
+      }}
+    />
+  );
 
-  return (
-    <div className={isActiveWorkbench ? 'page-wide' : 'page-narrow'}>
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm,video/quicktime"
-        className="sr-only"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleFileObject(file);
-          e.target.value = '';
-        }}
-      />
-
-      {/* IDLE STATE */}
-      {!isActiveWorkbench && (
-        <div>
-          <header>
-            <h1 className="page-h1">Inspect image &amp; video authenticity.</h1>
-            <p className="page-subtitle">
-              Cryptographic C2PA credentials and on-device neural forensics. Media stays in your
-              browser unless you opt into Deep Check.
-            </p>
-          </header>
-
-          {/* Hairline Input Mode Bar */}
-          <div className="hairline-tabs" style={{ marginTop: '24px', marginBottom: '16px' }}>
-            <div className="hairline-tablist" role="tablist" aria-label="Inspection input source">
-              <button
-                type="button"
-                role="tab"
-                className="hairline-tab"
-                aria-selected={inputMode === 'upload'}
-                onClick={() => setInputMode('upload')}
-              >
-                <Upload size={15} strokeWidth={1.5} /> Upload / Paste
-              </button>
-              <button
-                type="button"
-                role="tab"
-                className="hairline-tab"
-                aria-selected={inputMode === 'camera'}
-                onClick={() => setInputMode('camera')}
-              >
-                <Camera size={15} strokeWidth={1.5} /> Live Camera
-              </button>
-            </div>
-            <span className="mono paste-hint" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-              ⌘V / Ctrl+V to paste
-            </span>
-          </div>
-
-          {inputMode === 'camera' ? (
-            <CameraScanner
-              onCaptureAnalyzed={(bytes, name, hintScreen) => {
-                void runLocalImageScan(bytes, name, 'image/jpeg', 'camera', hintScreen);
-              }}
-              onCancel={() => setInputMode('upload')}
-            />
-          ) : (
-            <>
-              <div
-                className={`dropzone ${dragging ? 'dragging' : ''}`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) void handleFileObject(file);
-                }}
-              >
-                <div className="dropzone-reticle" aria-hidden="true">
-                  <Crosshair size={24} strokeWidth={1.5} />
-                </div>
-                <p className="dropzone-title">
-                  {analyzing ? analyzeStatus : 'Drop an image or video here to inspect'}
-                </p>
-
-                <div className="dropzone-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={analyzing}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    Select File
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={analyzing}
-                    onClick={() => void handlePasteButton()}
-                  >
-                    <ClipboardPaste size={14} strokeWidth={1.5} /> Paste from Clipboard
-                  </button>
-                </div>
-
-                <div className="format-ledger">
-                  IMAGES: JPEG · PNG · WebP · AVIF &nbsp;|&nbsp; VIDEO: MP4 · WebM · MOV
-                </div>
-              </div>
-
-              {/* 3 Real Clickable Forensic Test Specimens */}
-              <section className="specimens-section" aria-label="Forensic test specimens">
-                <div className="instrument-label">
-                  TEST SPECIMENS — CLICK TO RUN REAL LOCAL INSPECTION
-                </div>
-                <div className="specimens-grid">
-                  {TEST_SPECIMENS.map((sp) => (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      className="specimen-btn"
-                      disabled={analyzing}
-                      onClick={() => void handleLoadSpecimen(sp)}
-                    >
-                      <img src={sp.url} alt={sp.title} className="specimen-thumb" loading="lazy" />
-                      <div className="specimen-meta">
-                        <span className="specimen-tag">{sp.tag}</span>
-                        <span className="specimen-title">{sp.title}</span>
-                        <span className="specimen-desc">{sp.description}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              {/* Recent Saved Inspections (Rendered ONLY when signed in AND non-empty) */}
-              {user && history.length > 0 && (
-                <section className="section-rule" style={{ marginTop: '36px' }} aria-label="Recent inspections">
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'baseline',
-                      marginBottom: '12px',
-                    }}
-                  >
-                    <h2 className="section-h2">Recent Inspections</h2>
-                    <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                      {history.length} saved
-                    </span>
-                  </div>
-
-                  <div className="editorial-table-wrap">
-                    <table className="editorial-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">Date</th>
-                          <th scope="col">Verdict</th>
-                          <th scope="col">Score</th>
-                          <th scope="col">Media Type</th>
-                          <th scope="col" aria-label="Remove" />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {history.map((item) => (
-                          <tr key={item.id}>
-                            <td className="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                              {new Date(item.createdAt).toLocaleDateString()} ·{' '}
-                              {new Date(item.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </td>
-                            <td>
-                              <span className={stampClassFor(item.verdict)}>
-                                {stampLabelFor(item.verdict)}
-                              </span>
-                            </td>
-                            <td className="mono">{Math.round(item.aiProbability * 100)}% AI</td>
-                            <td>{MEDIA_TYPE_LABELS[item.mediaType]}</td>
-                            <td style={{ textAlign: 'right' }}>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                aria-label="Delete history entry"
-                                onClick={() => void handleDeleteHistoryItem(item.id)}
-                              >
-                                <Trash2 size={14} strokeWidth={1.5} />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* ACTIVE VIDEO WORKBENCH */}
-      {videoAnalysis && (
+  // ACTIVE VIDEO RESULT
+  if (videoAnalysis) {
+    return (
+      <>
+        {fileInputEl}
         <VideoInspector
           bundle={videoAnalysis}
-          onNewScan={resetToIdle}
+          onNewScan={resetScan}
           savingHistory={savingHistory}
           savedHistory={savedCurrentScan}
           onSaveHistory={(band, prob, usedDeep) => {
@@ -802,445 +441,335 @@ export const ScanView: React.FC = () => {
             );
           }}
         />
-      )}
+      </>
+    );
+  }
 
-      {/* ACTIVE IMAGE WORKBENCH */}
-      {imageAnalysis && effectiveVerdict && (
-        <div className="workbench-grid">
-          {/* Left Column — Interactive Proofing Canvas */}
-          <div className="proofing-frame">
-            <div className="proofing-bar">
-              <div className="proofing-bar-left">
-                <span className="proofing-filename" title={imageAnalysis.fileName}>
-                  {imageAnalysis.fileName}
+  // ACTIVE IMAGE RESULT
+  if (imageAnalysis && effectiveVerdict) {
+    const isVerifiedC2pa =
+      effectiveVerdict.band === 'VERIFIED_AI' && imageAnalysis.provenance.hasVerifiedAiProvenance;
+    const displayPct =
+      effectiveVerdict.band === 'LIKELY_REAL'
+        ? Math.round((1 - effectiveVerdict.aiProbability) * 100)
+        : Math.round(effectiveVerdict.aiProbability * 100);
+    const statLabel = isVerifiedC2pa
+      ? 'Verified by C2PA'
+      : effectiveVerdict.band === 'LIKELY_REAL'
+        ? `${displayPct}% real`
+        : `${displayPct}% AI`;
+
+    return (
+      <div className="result-shell">
+        {fileInputEl}
+        <div className="result-grid">
+          {/* Left: Distraction-Free Preview */}
+          <div className="media-stage">
+            <img src={imageAnalysis.previewDataUrl} alt={imageAnalysis.fileName} />
+
+            <button
+              type="button"
+              className="floating-pill floating-close"
+              onClick={resetScan}
+              aria-label="Check another"
+            >
+              <X size={14} /> New
+            </button>
+
+            {imageAnalysis.provenance.hasC2pa && (
+              <button
+                type="button"
+                className="floating-pill floating-c2pa"
+                onClick={() => {
+                  if (detailsRef.current) detailsRef.current.open = true;
+                }}
+              >
+                <span className="c2pa-dot" aria-hidden="true">
+                  cr
                 </span>
-                <span className="proofing-dims">
-                  {imageAnalysis.width}×{imageAnalysis.height} · {formatBytes(imageAnalysis.byteLength)}
-                </span>
-              </div>
-              <div className="proofing-bar-right">
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => setZoomActual((v) => !v)}
-                >
-                  {zoomActual ? 'Fit' : '1:1'}
-                </button>
-                <button type="button" className="btn btn-xs" onClick={resetToIdle}>
-                  New Scan
-                </button>
-              </div>
-            </div>
-
-            <div className="proofing-mat">
-              <img
-                src={imageAnalysis.previewDataUrl}
-                alt={`Inspected specimen: ${imageAnalysis.fileName}`}
-                className={zoomActual ? 'actual' : 'fit'}
-              />
-
-              {/* C2PA L1 Indicator (Conditional — only when C2PA present) */}
-              {imageAnalysis.provenance.hasC2pa && (
-                <button
-                  type="button"
-                  className="c2pa-l1-badge"
-                  onClick={() => {
-                    if (l3DetailsRef.current) l3DetailsRef.current.open = true;
-                    provenanceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }}
-                >
-                  <span className="c2pa-monogram" aria-hidden="true">cr</span>
-                  <span>Content Credentials · Signed</span>
-                </button>
-              )}
-
-              {(analyzing || deepCheckBusy) && (
-                <>
-                  <div className="progress-rule-track" aria-hidden="true">
-                    <div className="progress-rule-bar" />
-                  </div>
-                  <span className="analyzing-pill">
-                    {deepCheckBusy ? 'Running ephemeral Deep Check…' : analyzeStatus}
-                  </span>
-                </>
-              )}
-            </div>
+                <span>C2PA</span>
+              </button>
+            )}
           </div>
 
-          {/* Right Column — Single Flat Hairline-Divided Forensic Dossier */}
-          <aside className="dossier" aria-label="Forensic Dossier">
-            {/* Row 01 — Calibrated 4-State Verdict Band */}
-            <div className={`dossier-row verdict-band ${effectiveVerdict.band}`}>
-              <div className="verdict-top">
-                <span className={stampClassFor(effectiveVerdict.band)}>
-                  {stampLabelFor(effectiveVerdict.band)}
-                </span>
-                <div className="verdict-score-block">
-                  <div className={`verdict-score ${effectiveVerdict.band}`}>
-                    {effectiveVerdict.band === 'VERIFIED_AI' &&
-                    imageAnalysis.provenance.hasVerifiedAiProvenance
-                      ? 'C2PA'
-                      : effectiveVerdict.band === 'LIKELY_REAL'
-                        ? `${Math.round((1 - effectiveVerdict.aiProbability) * 100)}%`
-                        : `${Math.round(effectiveVerdict.aiProbability * 100)}%`}
-                  </div>
-                  <span className="verdict-score-sub">
-                    {effectiveVerdict.band === 'VERIFIED_AI' &&
-                    imageAnalysis.provenance.hasVerifiedAiProvenance
-                      ? 'Signed AI origin'
-                      : effectiveVerdict.band === 'LIKELY_REAL'
-                        ? 'Real likelihood'
-                        : 'AI likelihood'}
-                  </span>
-                </div>
+          {/* Right: Clean Uncluttered Verdict Column */}
+          <div className="verdict-column">
+            <h1 className={`verdict-heading ${effectiveVerdict.band}`}>
+              {humanVerdictTitle(effectiveVerdict.band)}
+            </h1>
+
+            <div className="verdict-stat-block">
+              <span className="verdict-stat-text">{statLabel}</span>
+              <div className="bar-track">
+                <div
+                  className={`bar-fill ${effectiveVerdict.band}`}
+                  style={{ width: `${isVerifiedC2pa ? 100 : Math.max(4, displayPct)}%` }}
+                />
               </div>
-              <p className="verdict-summary">{plainVerdictSummary(effectiveVerdict)}</p>
             </div>
 
-            {/* Row 02 — Cryptographic Provenance & C2PA (Strictly Separate from Neural Score) */}
-            <div className="dossier-row" ref={provenanceSectionRef}>
-              <div className="dossier-row-head">
-                <span className="instrument-label">01 · PROVENANCE &amp; CONTENT CREDENTIALS</span>
-                <span
-                  className="mono"
-                  style={{
-                    fontSize: '11.5px',
-                    fontWeight: 500,
-                    color:
-                      imageAnalysis.provenanceL2.state === 'valid_ai'
-                        ? 'var(--verdict-ai)'
-                        : 'var(--text-secondary)',
-                  }}
-                >
-                  {imageAnalysis.provenanceL2.statusLabel}
-                </span>
-              </div>
+            <p className="verdict-caption">
+              {shortSummaryLine(effectiveVerdict, imageAnalysis)}
+            </p>
 
-              {imageAnalysis.provenanceL2.state !== 'absent' ? (
-                <dl className="kv-grid">
-                  {imageAnalysis.provenanceL2.signer && (
-                    <>
-                      <dt>Signer</dt>
-                      <dd>{imageAnalysis.provenanceL2.signer}</dd>
-                    </>
-                  )}
-                  {imageAnalysis.provenanceL2.generator && (
-                    <>
-                      <dt>Generator</dt>
-                      <dd>{imageAnalysis.provenanceL2.generator}</dd>
-                    </>
-                  )}
-                  {imageAnalysis.provenanceL2.digitalSourceType && (
-                    <>
-                      <dt>Digital Source</dt>
-                      <dd className="mono" style={{ fontSize: '12px' }}>
-                        {imageAnalysis.provenanceL2.digitalSourceType}
-                      </dd>
-                    </>
-                  )}
-                  {imageAnalysis.provenanceL2.timestamp && (
-                    <>
-                      <dt>Timestamp</dt>
-                      <dd className="mono" style={{ fontSize: '12px' }}>
-                        {imageAnalysis.provenanceL2.timestamp}
-                      </dd>
-                    </>
-                  )}
-                </dl>
-              ) : (
-                <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)' }}>
-                  No embedded C2PA manifest found. Screenshots and social platforms routinely strip
-                  metadata.
-                  {imageAnalysis.provenanceL2.cameraHint && (
-                    <>
-                      {' '}
-                      Informational EXIF camera hint:{' '}
-                      <span className="mono" style={{ fontSize: '12px', color: 'var(--text)' }}>
-                        {imageAnalysis.provenanceL2.cameraHint}
-                      </span>
-                      .
-                    </>
-                  )}
-                </p>
-              )}
+            {hasConflict && (
+              <p className="verdict-override-note">
+                {imageAnalysis.provenance.hasVerifiedAiProvenance
+                  ? 'C2PA signature overrides pixel estimate.'
+                  : 'Camera metadata disagrees with pixel estimate.'}
+              </p>
+            )}
 
-              {/* L3 Expandable Metadata, EXIF & SHA-256 */}
-              <details className="l3-disclosure" ref={l3DetailsRef}>
-                <summary>
-                  <span>Inspect full metadata, EXIF &amp; SHA-256</span>
-                  <ChevronDown size={14} strokeWidth={1.5} />
-                </summary>
-                <div className="l3-body">
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px',
-                    }}
-                  >
-                    <span
-                      className="mono"
-                      style={{ fontSize: '11.5px', color: 'var(--text-muted)', wordBreak: 'break-all' }}
-                    >
-                      SHA-256: {imageAnalysis.sha256}
-                    </span>
+            <div className="verdict-actions">
+              <button
+                type="button"
+                className={deepCheckResult ? 'btn' : 'btn btn-primary'}
+                disabled={
+                  Boolean(deepCheckResult) ||
+                  deepCheckBusy ||
+                  !isOnline ||
+                  settings.localOnlyLocked
+                }
+                aria-disabled={
+                  Boolean(deepCheckResult) ||
+                  deepCheckBusy ||
+                  !isOnline ||
+                  settings.localOnlyLocked
+                }
+                onClick={triggerManualDeepCheck}
+              >
+                {deepCheckResult ? (
+                  <>
+                    <Check size={15} /> Deep checked
+                  </>
+                ) : deepCheckBusy ? (
+                  'Checking…'
+                ) : (
+                  'Deep Check'
+                )}
+              </button>
+
+              <button type="button" className="btn" onClick={resetScan}>
+                Check another
+              </button>
+            </div>
+
+            {settings.localOnlyLocked && (
+              <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                Deep Check off in Settings
+              </span>
+            )}
+
+            {/* Collapsed Details Drawer (Closed by Default!) */}
+            <details className="details-drawer" ref={detailsRef}>
+              <summary>
+                Details <ChevronDown size={15} />
+              </summary>
+
+              <div className="details-content">
+                <dl className="details-kv">
+                  <dt>Provenance</dt>
+                  <dd>
+                    {imageAnalysis.provenance.hasVerifiedAiProvenance
+                      ? `C2PA AI (${imageAnalysis.provenance.generators.join(', ') || 'signed'})`
+                      : imageAnalysis.provenance.hasC2pa
+                        ? 'C2PA present'
+                        : imageAnalysis.provenance.cameraHints.length > 0
+                          ? `EXIF (${imageAnalysis.provenance.cameraHints[0]})`
+                          : 'None'}
+                  </dd>
+
+                  <dt>Local model</dt>
+                  <dd>
+                    {imageAnalysis.engineLabel} · {Math.round(imageAnalysis.localMl.aiProbability * 100)}% AI
+                  </dd>
+
+                  <dt>Deep Check</dt>
+                  <dd>
+                    {deepCheckResult
+                      ? `${Math.round(deepCheckResult.aiProbability * 100)}% AI`
+                      : 'Not run'}
+                  </dd>
+
+                  <dt>SynthID</dt>
+                  <dd>
+                    {deepCheckResult
+                      ? deepCheckResult.hasSynthId
+                        ? 'Detected'
+                        : 'Not detected'
+                      : '—'}
+                  </dd>
+
+                  <dt>Type</dt>
+                  <dd>{MEDIA_TYPE_LABELS[effectiveVerdict.mediaType]}</dd>
+
+                  <dt>Size</dt>
+                  <dd className="mono" style={{ fontSize: '12px' }}>
+                    {imageAnalysis.width}×{imageAnalysis.height}
+                  </dd>
+
+                  <dt>SHA-256</dt>
+                  <dd className="mono" style={{ fontSize: '11.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>{imageAnalysis.sha256.slice(0, 16)}…</span>
                     <button
                       type="button"
-                      className="btn btn-xs"
+                      className="quiet-link"
+                      aria-label="Copy SHA-256"
                       onClick={() => {
                         void navigator.clipboard?.writeText(imageAnalysis.sha256);
-                        pushToast({ tone: 'info', title: 'SHA-256 copied' });
+                        pushToast({ tone: 'info', title: 'Copied' });
                       }}
                     >
-                      <Copy size={12} strokeWidth={1.5} /> Copy
+                      <Copy size={12} />
                     </button>
-                  </div>
+                  </dd>
+                </dl>
 
-                  {imageAnalysis.provenance.signals.length > 0 && (
-                    <dl className="kv-grid" style={{ fontSize: '12px' }}>
-                      {imageAnalysis.provenance.signals.map((sig, i) => (
-                        <React.Fragment key={i}>
-                          <dt className="mono" style={{ fontSize: '11px' }}>
-                            {sig.kind}
-                          </dt>
-                          <dd>
-                            {sig.label}
-                            {sig.generator ? ` (${sig.generator})` : ''}
-                            {sig.value ? ` — ${sig.value.slice(0, 120)}` : ''}
-                          </dd>
-                        </React.Fragment>
-                      ))}
-                    </dl>
-                  )}
+                <div className="details-links">
+                  <a
+                    href="https://synthid.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="quiet-link"
+                  >
+                    Check on synthid.com <ExternalLink size={12} />
+                  </a>
 
-                  {imageAnalysis.provenance.cameraHints.length > 0 && (
-                    <div style={{ color: 'var(--text-secondary)' }}>
-                      Camera EXIF (informational only; can be stripped or forged):{' '}
-                      <span className="mono">{imageAnalysis.provenance.cameraHints.join(', ')}</span>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    className="quiet-link"
+                    disabled={savingHistory || savedCurrentScan}
+                    onClick={() =>
+                      void persistScanHistory(
+                        effectiveVerdict.band,
+                        effectiveVerdict.aiProbability,
+                        effectiveVerdict.mediaType,
+                        effectiveVerdict.provenance.summary,
+                        effectiveVerdict.usedDeepCheck,
+                      )
+                    }
+                  >
+                    {savedCurrentScan ? 'Saved' : 'Save'}
+                  </button>
+
+                  <button type="button" className="quiet-link" onClick={handleReportWrong}>
+                    Report wrong
+                  </button>
                 </div>
-              </details>
-            </div>
 
-            {/* Row 03 — Neural Forensics (Local ONNX / Fallback vs Online Deep Check) */}
-            <div className="dossier-row">
-              <div className="dossier-row-head">
-                <span className="instrument-label">02 · NEURAL ANALYSIS</span>
-                <span className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  {imageAnalysis.durationMs} ms
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Probabilistic estimate, not legal proof.
                 </span>
               </div>
-
-              <div className="meter-row">
-                <div className="meter-head">
-                  <span style={{ fontWeight: 500 }}>{imageAnalysis.engineLabel}</span>
-                  <span className="mono">
-                    {Math.round(imageAnalysis.localMl.aiProbability * 100)}% AI
-                  </span>
-                </div>
-                <div className="meter-track">
-                  <div
-                    className="meter-fill"
-                    style={{
-                      width: `${Math.max(3, Math.round(imageAnalysis.localMl.aiProbability * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="meter-row">
-                <div className="meter-head">
-                  <span style={{ fontWeight: 500 }}>Online Analytic Head</span>
-                  <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-                    {deepCheckResult
-                      ? `${Math.round(deepCheckResult.aiProbability * 100)}% AI · ${deepCheckLatency} ms`
-                      : 'Not run — local result only'}
-                  </span>
-                </div>
-                {deepCheckResult && (
-                  <>
-                    <div className="meter-track">
-                      <div
-                        className="meter-fill"
-                        style={{
-                          width: `${Math.max(3, Math.round(deepCheckResult.aiProbability * 100))}%`,
-                        }}
-                      />
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: '12px',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <span>
-                        {Math.abs(deepCheckResult.aiProbability - imageAnalysis.localMl.aiProbability) < 0.2
-                          ? 'Agrees with local'
-                          : 'Refined score'}
-                      </span>
-                      <span className="mono">
-                        SynthID: {deepCheckResult.hasSynthId ? 'Detected' : 'Not detected'}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Dynamic Evidence Discrepancy Guard */}
-              {evidenceDiscrepancy && (
-                <div className="discrepancy-note">
-                  <strong>Evidence discrepancy:</strong>{' '}
-                  {imageAnalysis.provenance.hasVerifiedAiProvenance
-                    ? 'Cryptographic Content Credentials assert AI-generated origin while probabilistic pixel heuristics scored low. Cryptographic credentials take precedence over statistical pixel signals.'
-                    : 'Camera metadata / provenance and probabilistic pixel heuristics disagree. Review full L3 metadata before concluding.'}
-                </div>
-              )}
-            </div>
-
-            {/* Row 04 — Media Type & Calibration Caveat */}
-            <div className="dossier-row">
-              <div className="dossier-row-head">
-                <span className="instrument-label">03 · MEDIA CLASSIFICATION &amp; LIMITATIONS</span>
-                <span className="stamp stamp-neutral">
-                  {MEDIA_TYPE_LABELS[effectiveVerdict.mediaType]}
-                </span>
-              </div>
-              <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)' }}>
-                {effectiveVerdict.caveats[0] ||
-                  'Probabilistic indicator, not legal proof. Heavy social-media recompression or resizing can reduce forensic reliability.'}
-              </p>
-            </div>
-
-            {/* Row 05 — Forensic Actions */}
-            <div className="dossier-row">
-              {deepCheckNotice && (
-                <div className="notice-bar warning" style={{ marginBottom: '10px' }}>
-                  <span>{deepCheckNotice}</span>
-                </div>
-              )}
-
-              {settings.localOnlyLocked && (
-                <p
-                  className="mono"
-                  style={{
-                    margin: '0 0 10px',
-                    fontSize: '11.5px',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  Disabled by Local Only policy (adjust in Settings).
-                </p>
-              )}
-
-              <div className="dossier-actions-primary">
-                <button
-                  type="button"
-                  className={deepCheckResult ? 'btn' : 'btn btn-primary'}
-                  disabled={
-                    Boolean(deepCheckResult) ||
-                    deepCheckBusy ||
-                    !isOnline ||
-                    settings.localOnlyLocked
-                  }
-                  aria-disabled={
-                    Boolean(deepCheckResult) ||
-                    deepCheckBusy ||
-                    !isOnline ||
-                    settings.localOnlyLocked
-                  }
-                  onClick={triggerManualDeepCheck}
-                  title={
-                    settings.localOnlyLocked
-                      ? 'Disabled by Local Only policy'
-                      : !isOnline
-                        ? 'Reconnect to run online Deep Check'
-                        : undefined
-                  }
-                >
-                  {deepCheckResult ? (
-                    <>
-                      <Check size={14} strokeWidth={1.5} /> Deep Check Complete
-                    </>
-                  ) : (
-                    <>
-                      <Cloud size={14} strokeWidth={1.5} />
-                      {deepCheckBusy
-                        ? 'Running Deep Check…'
-                        : `Run Deep Check (${quotaRemaining}/${settings.dailyDeepCheckLimit})`}
-                    </>
-                  )}
-                </button>
-
-                <a
-                  href="https://synthid.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn"
-                >
-                  Check on synthid.com <ExternalLink size={13} strokeWidth={1.5} />
-                </a>
-              </div>
-
-              <div className="dossier-actions-secondary">
-                <button
-                  type="button"
-                  className="text-action-btn"
-                  disabled={savingHistory || savedCurrentScan}
-                  onClick={() =>
-                    void persistScanHistory(
-                      effectiveVerdict.band,
-                      effectiveVerdict.aiProbability,
-                      effectiveVerdict.mediaType,
-                      effectiveVerdict.provenance.summary,
-                      effectiveVerdict.usedDeepCheck,
-                    )
-                  }
-                >
-                  {savedCurrentScan
-                    ? 'Saved to History'
-                    : savingHistory
-                      ? 'Saving…'
-                      : 'Save to History'}
-                </button>
-
-                <button
-                  type="button"
-                  className="text-action-btn"
-                  onClick={handleReportContribute}
-                >
-                  Report / Contribute Sample →
-                </button>
-              </div>
-            </div>
-          </aside>
+            </details>
+          </div>
         </div>
-      )}
 
-      <ConfirmDialog
-        open={consentDialogOpen}
-        title="Confirm Ephemeral EU Deep Check"
-        description="Send EXIF-stripped image bytes to ImaCheck EU (europe-west1) for ephemeral RAM neural & SynthID verification? Bytes are discarded immediately after scoring."
-        confirmLabel="Send for Deep Check"
-        checkboxLabel="Don't ask again for this session"
-        checkboxChecked={rememberSessionConsent}
-        onCheckboxChange={setRememberSessionConsent}
-        onConfirm={() => {
-          if (rememberSessionConsent) {
-            try {
-              sessionStorage.setItem('imacheck-deepcheck-consent-session', '1');
-            } catch {
-              // ignore
+        <ConfirmDialog
+          open={consentDialogOpen}
+          title="Run Deep Check?"
+          description="Sends an EXIF-stripped copy to our EU server for ephemeral RAM analysis and discards it immediately."
+          confirmLabel="Continue"
+          checkboxLabel="Don't ask again this session"
+          checkboxChecked={rememberSessionConsent}
+          onCheckboxChange={setRememberSessionConsent}
+          onConfirm={() => {
+            if (rememberSessionConsent) {
+              try {
+                sessionStorage.setItem('imacheck-deepcheck-consent-session', '1');
+              } catch {
+                // ignore
+              }
             }
-          }
-          setConsentDialogOpen(false);
-          if (imageAnalysis) void executeDeepCheck(imageAnalysis, false);
+            setConsentDialogOpen(false);
+            if (imageAnalysis) void executeDeepCheck(imageAnalysis, false);
+          }}
+          onClose={() => setConsentDialogOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  // CAMERA MODE
+  if (cameraOpen) {
+    return (
+      <div className="idle-shell" style={{ justifyContent: 'flex-start', paddingTop: '20px' }}>
+        {fileInputEl}
+        <CameraScanner
+          onCaptureAnalyzed={(bytes, name, hintScreen) => {
+            void runLocalImageScan(bytes, name, 'image/jpeg', 'camera', hintScreen);
+          }}
+          onCancel={() => setCameraOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  // IDLE HOME SCREEN — Ultra-calm, <= 20 visible words total!
+  return (
+    <div className="idle-shell">
+      {fileInputEl}
+
+      <h1 className="idle-title">Real or AI?</h1>
+
+      <div
+        className={`drop-canvas ${dragging ? 'dragging' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
         }}
-        onClose={() => setConsentDialogOpen(false)}
-      />
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file) void handleFileObject(file);
+        }}
+      >
+        <Upload size={26} strokeWidth={1.75} className="drop-icon" aria-hidden="true" />
+        <p className="drop-heading">
+          {analyzing ? 'Checking…' : 'Drop an image or video'}
+        </p>
+
+        <div className="drop-buttons">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={analyzing}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            Choose file
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={analyzing}
+            onClick={() => setCameraOpen(true)}
+          >
+            <Camera size={16} strokeWidth={1.75} /> Camera
+          </button>
+        </div>
+
+        <p className="drop-paste-hint">or paste</p>
+      </div>
+
+      <div className="try-row">
+        <span className="try-label">Try:</span>
+        <div className="try-thumbs">
+          {SAMPLES.map((sample) => (
+            <button
+              key={sample.id}
+              type="button"
+              className="sample-thumb-btn"
+              disabled={analyzing}
+              onClick={() => void handleSampleClick(sample)}
+            >
+              <img src={sample.url} alt={sample.label} className="sample-thumb-img" />
+              <span className="sample-thumb-caption">{sample.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };

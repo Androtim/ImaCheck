@@ -1,9 +1,12 @@
-const CACHE_NAME = 'imacheck-pwa-v3';
+const CACHE_NAME = 'imacheck-pwa-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/icon.svg',
+  '/samples/specimen-c2pa-ai.png',
+  '/samples/specimen-real-photo.jpg',
+  '/samples/specimen-ui-meme.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -42,7 +45,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Let API & binary ONNX model downloads bypass SW cache directly
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/models/')) {
     event.respondWith(
       fetch(request).catch(
@@ -50,7 +52,7 @@ self.addEventListener('fetch', (event) => {
           new Response(
             JSON.stringify({
               error: 'offline',
-              message: 'Network unavailable. Local on-device inspector remains active.',
+              message: 'Offline — local check remains active.',
             }),
             {
               status: 503,
@@ -62,7 +64,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // SPA navigation routes (/ /contribute /admin /settings /legal)
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -72,22 +73,6 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() => caches.match('/index.html').then((r) => r || caches.match('/'))),
-    );
-    return;
-  }
-
-  // Network-first for test specimens so refreshed assets never serve stale cache
-  if (url.pathname.startsWith('/samples/')) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request)),
     );
     return;
   }

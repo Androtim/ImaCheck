@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Ban, Check, X } from 'lucide-react';
+import { ArrowLeft, Ban, Check } from 'lucide-react';
 import {
   collection,
   limit,
@@ -28,8 +28,6 @@ interface ApplicationRecord {
   displayName?: string;
   reason: string;
   status: 'pending' | 'approved' | 'rejected';
-  reviewedBy?: string;
-  reviewedAt?: string;
   createdAt: string;
 }
 
@@ -39,16 +37,11 @@ interface SubmissionRecordDoc {
   label: 'ai' | 'real';
   mediaType: MediaType;
   sourceMode: 'upload' | 'camera' | 'extension' | 'overlay';
-  platformTag?: string;
   generatorHint?: string;
   imageHash: string;
   thumbnailDataUrl?: string;
   status: 'pending' | 'approved' | 'auto_approved' | 'denied' | 'revoked_gdpr';
   appliedToOnlineModel: boolean;
-  gdprConsent: boolean;
-  exifStripped: boolean;
-  reviewedBy?: string;
-  reviewedAt?: string;
   createdAt: string;
 }
 
@@ -61,11 +54,7 @@ export const AdminView: React.FC = () => {
   const [users, setUsers] = useState<UserProfileDoc[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [mediaFilter, setMediaFilter] = useState<string>('all');
-  const [labelFilter, setLabelFilter] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [unlearnNotice, setUnlearnNotice] = useState<string | null>(null);
-
   const [pendingDenySub, setPendingDenySub] = useState<SubmissionRecordDoc | null>(null);
   const [pendingBanUser, setPendingBanUser] = useState<UserProfileDoc | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
@@ -81,7 +70,6 @@ export const AdminView: React.FC = () => {
     }
 
     const unsubs: Unsubscribe[] = [];
-
     unsubs.push(
       onSnapshot(
         query(collection(db, 'contributorApplications'), orderBy('createdAt', 'desc'), limit(60)),
@@ -142,468 +130,293 @@ export const AdminView: React.FC = () => {
     };
   }, [isAdmin]);
 
-  const kpis = useMemo(() => {
-    const pendingSubs = submissions.filter((s) => s.status === 'pending').length;
-    const pendingApps = applications.filter((a) => a.status === 'pending').length;
-    const onlineActive = submissions.filter((s) => s.appliedToOnlineModel).length;
-    const activeContribs = users.filter(
-      (u) => !u.banned && (u.role === 'contributor' || u.role === 'core_trusted' || u.role === 'admin'),
-    ).length;
-    return { pendingSubs, pendingApps, onlineActive, activeContribs };
-  }, [applications, submissions, users]);
+  const stats = useMemo(
+    () => ({
+      pendingSubs: submissions.filter((s) => s.status === 'pending').length,
+      pendingApps: applications.filter((a) => a.status === 'pending').length,
+      onlineActive: submissions.filter((s) => s.appliedToOnlineModel).length,
+      contributors: users.filter(
+        (u) => !u.banned && (u.role === 'contributor' || u.role === 'core_trusted' || u.role === 'admin'),
+      ).length,
+    }),
+    [applications, submissions, users],
+  );
 
-  const filteredSubmissions = useMemo(() => {
-    return submissions.filter((s) => {
-      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-      if (mediaFilter !== 'all' && s.mediaType !== mediaFilter) return false;
-      if (labelFilter !== 'all' && s.label !== labelFilter) return false;
-      return true;
-    });
-  }, [labelFilter, mediaFilter, statusFilter, submissions]);
+  const filteredSubmissions = useMemo(
+    () => submissions.filter((s) => statusFilter === 'all' || s.status === statusFilter),
+    [statusFilter, submissions],
+  );
 
-  const contributorRows = useMemo(() => {
-    const userById = new Map(users.map((u) => [u.ownerId, u]));
-    return users.map((u) => {
-      const userSubs = submissions.filter((s) => s.ownerId === u.ownerId);
-      const approved = userSubs.filter(
-        (s) => s.status === 'approved' || s.status === 'auto_approved',
-      ).length;
-      const denied = userSubs.filter(
-        (s) => s.status === 'denied' || s.status === 'revoked_gdpr',
-      ).length;
-      return { profile: u, approved, denied, total: userSubs.length, exists: userById.has(u.ownerId) };
-    });
-  }, [submissions, users]);
-
-  const handleReviewApplication = async (
+  const handleDecideApp = async (
     app: ApplicationRecord,
     decision: 'approve_contributor' | 'approve_core_trusted' | 'reject',
   ) => {
-    if (!user) return;
     setBusyId(app.id);
     try {
-      const apiRes = await postAdminDecideApplication(app.id, decision, settings);
-      if (!apiRes.ok) {
-        pushToast({
-          tone: 'danger',
-          title: 'Application decision failed',
-          detail: apiRes.error || 'Server rejected the moderation request.',
-        });
+      const res = await postAdminDecideApplication(app.id, decision, settings);
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: 'Update failed', detail: res.error });
         return;
       }
-      pushToast({
-        tone: decision === 'reject' ? 'info' : 'success',
-        title:
-          decision === 'approve_core_trusted'
-            ? 'Granted Core Auto-Trusted (Tier 2)'
-            : decision === 'approve_contributor'
-              ? 'Approved Trusted Contributor (Tier 1)'
-              : 'Application rejected',
-        detail: app.email,
-      });
+      pushToast({ tone: 'success', title: decision === 'reject' ? 'Rejected' : 'Approved' });
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleReviewSubmission = async (
-    sub: SubmissionRecordDoc,
-    decision: 'approve' | 'deny',
-  ) => {
-    if (!user) return;
+  const handleDecideSub = async (sub: SubmissionRecordDoc, decision: 'approve' | 'deny') => {
     setBusyId(sub.id);
     try {
-      const apiRes = await postAdminDecideSubmission(sub.id, decision, settings);
-      if (!apiRes.ok) {
-        pushToast({
-          tone: 'danger',
-          title: 'Moderation update failed',
-          detail: apiRes.error || 'Server rejected the submission decision.',
-        });
+      const res = await postAdminDecideSubmission(sub.id, decision, settings);
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: 'Update failed', detail: res.error });
         return;
       }
-
-      if (decision === 'deny') {
-        const msg = apiRes.unlearned
-          ? `Specimen #${sub.imageHash.slice(0, 8)} denied and mathematically unlearned via exact RLS rank-1 downdate + k-NN removal.`
-          : `Specimen #${sub.imageHash.slice(0, 8)} denied and excluded from future checkpoint manifests.`;
-        setUnlearnNotice(msg);
-        pushToast({
-          tone: 'success',
-          title: apiRes.unlearned ? 'Denied & Mathematically Unlearned' : 'Specimen Denied',
-        });
-      } else {
-        pushToast({
-          tone: 'success',
-          title: 'Specimen approved & applied to online head',
-        });
-      }
+      pushToast({
+        tone: 'success',
+        title:
+          decision === 'deny'
+            ? res.unlearned
+              ? 'Denied & unlearned'
+              : 'Denied'
+            : 'Approved',
+      });
     } finally {
       setBusyId(null);
       setPendingDenySub(null);
     }
   };
 
-  const handleModerateUser = async (
+  const handleModerate = async (
     target: UserProfileDoc,
     updates: { banned?: boolean; rateLimitPerDay?: number; role?: UserRole },
-    successTitle: string,
+    msg: string,
   ) => {
     setBusyId(target.ownerId);
     try {
-      const apiRes = await postAdminModerateUser(target.ownerId, updates, settings);
-      if (!apiRes.ok) {
-        pushToast({
-          tone: 'danger',
-          title: 'Moderation update failed',
-          detail: apiRes.error || 'Server rejected the moderation request.',
-        });
+      const res = await postAdminModerateUser(target.ownerId, updates, settings);
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: 'Update failed', detail: res.error });
         return;
       }
-      pushToast({ tone: 'success', title: successTitle, detail: target.email });
+      pushToast({ tone: 'success', title: msg });
     } finally {
       setBusyId(null);
       setPendingBanUser(null);
     }
   };
 
-  // Clean 403 Editorial Plate for non-admins / signed-out visitors
   if (!isAdmin) {
     return (
-      <div className="page-narrow">
-        <div
-          className="panel panel-pad"
-          style={{ maxWidth: '520px', margin: '32px auto', display: 'grid', gap: '12px' }}
-        >
-          <span className="instrument-label">403 · RESTRICTED CONSOLE</span>
-          <h1 className="page-h1" style={{ fontSize: '26px' }}>
-            Administrator privileges required.
-          </h1>
-          <p style={{ margin: 0, fontSize: '14px', color: 'var(--text-secondary)' }}>
-            This operational console is restricted to authorized ImaCheck administrators for
-            specimen moderation, exact unlearning, and abuse rate-limiting.
-          </p>
-          <div style={{ marginTop: '6px' }}>
-            <button type="button" className="btn" onClick={() => navigate('inspector')}>
-              <ArrowLeft size={14} strokeWidth={1.5} /> Return to Inspector
-            </button>
-          </div>
+      <div className="page-centered" style={{ textAlign: 'center', paddingTop: '72px' }}>
+        <h1 className="page-title">Admin access required</h1>
+        <p className="page-sub">Sign in with an administrator account to view this page.</p>
+        <div style={{ marginTop: '24px' }}>
+          <button type="button" className="btn" onClick={() => navigate('inspector')}>
+            <ArrowLeft size={15} /> Back to Check
+          </button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="page-wide">
-      <header>
-        <h1 className="page-h1">Moderation &amp; Forensic Operations</h1>
-        <p className="page-subtitle">
-          Review community specimens, manage exact unlearning on the online analytic head, and
-          enforce contributor quotas.
-        </p>
-      </header>
+    <div className="page-admin">
+      <h1 className="page-title">Admin</h1>
 
-      {/* Monochrome 4-Cell KPI Telemetry Strip */}
-      <div className="kpi-strip" aria-label="Operational metrics">
-        <div className="kpi-cell">
-          <div className="instrument-label">PENDING SPECIMENS</div>
-          <div className="kpi-val">{kpis.pendingSubs}</div>
+      <div className="stat-row">
+        <div className="stat-tile">
+          <div className="stat-label">Pending samples</div>
+          <div className="stat-val">{stats.pendingSubs}</div>
         </div>
-        <div className="kpi-cell">
-          <div className="instrument-label">PENDING APPLICATIONS</div>
-          <div className="kpi-val">{kpis.pendingApps}</div>
+        <div className="stat-tile">
+          <div className="stat-label">Applications</div>
+          <div className="stat-val">{stats.pendingApps}</div>
         </div>
-        <div className="kpi-cell">
-          <div className="instrument-label">ONLINE HEAD SAMPLES</div>
-          <div className="kpi-val">{kpis.onlineActive}</div>
+        <div className="stat-tile">
+          <div className="stat-label">In online model</div>
+          <div className="stat-val">{stats.onlineActive}</div>
         </div>
-        <div className="kpi-cell">
-          <div className="instrument-label">ACTIVE CONTRIBUTORS</div>
-          <div className="kpi-val">{kpis.activeContribs}</div>
+        <div className="stat-tile">
+          <div className="stat-label">Contributors</div>
+          <div className="stat-val">{stats.contributors}</div>
         </div>
       </div>
 
-      {unlearnNotice && (
-        <div className="notice-bar success" style={{ marginTop: '16px' }} role="status">
-          <span>
-            <strong>Exact Unlearning Confirmed:</strong> {unlearnNotice}
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => setUnlearnNotice(null)}
-            aria-label="Dismiss notice"
-          >
-            <X size={14} strokeWidth={1.5} />
-          </button>
+      <div className="legal-tabs" role="tablist" aria-label="Admin tabs" style={{ marginBottom: '18px' }}>
+        <button
+          type="button"
+          role="tab"
+          className="legal-tab"
+          aria-selected={activeTab === 'submissions'}
+          onClick={() => setActiveTab('submissions')}
+        >
+          Samples ({submissions.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="legal-tab"
+          aria-selected={activeTab === 'applications'}
+          onClick={() => setActiveTab('applications')}
+        >
+          Applications ({applications.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="legal-tab"
+          aria-selected={activeTab === 'contributors'}
+          onClick={() => setActiveTab('contributors')}
+        >
+          Users ({users.length})
+        </button>
+      </div>
+
+      {activeTab === 'submissions' && (
+        <div style={{ display: 'grid', gap: '12px' }}>
+          <div>
+            <select
+              aria-label="Filter status"
+              className="select"
+              style={{ width: 'auto', padding: '7px 12px' }}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="auto_approved">Auto-approved</option>
+              <option value="approved">Approved</option>
+              <option value="denied">Denied</option>
+              <option value="revoked_gdpr">Revoked</option>
+            </select>
+          </div>
+
+          <div className="table-scroll">
+            <table className="clean-table">
+              <thead>
+                <tr>
+                  <th>Sample</th>
+                  <th>Label</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSubmissions.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                      No samples
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSubmissions.map((sub) => (
+                    <tr key={sub.id}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          {sub.thumbnailDataUrl && (
+                            <img
+                              src={sub.thumbnailDataUrl}
+                              alt=""
+                              style={{ width: 40, height: 40, borderRadius: '8px', objectFit: 'cover' }}
+                            />
+                          )}
+                          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                            {sub.imageHash.slice(0, 8)}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`pill-tag ${sub.label === 'ai' ? 'ai' : 'real'}`}>
+                          {sub.label.toUpperCase()}
+                        </span>
+                      </td>
+                      <td>{MEDIA_TYPE_LABELS[sub.mediaType]}</td>
+                      <td>
+                        <span className="pill-tag">{sub.status.replace('_', ' ')}</span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-approve btn-xs"
+                            disabled={busyId === sub.id || sub.status === 'approved'}
+                            onClick={() => void handleDecideSub(sub, 'approve')}
+                          >
+                            <Check size={12} /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-xs"
+                            disabled={busyId === sub.id || sub.status === 'denied'}
+                            onClick={() => setPendingDenySub(sub)}
+                          >
+                            <Ban size={12} /> Deny &amp; Unlearn
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {/* Hairline Sub-Navigation Tabs */}
-      <div className="hairline-tabs" style={{ marginTop: '24px', marginBottom: '16px' }}>
-        <div className="hairline-tablist" role="tablist" aria-label="Admin sections">
-          <button
-            type="button"
-            role="tab"
-            id="admin-tab-submissions"
-            className="hairline-tab"
-            aria-selected={activeTab === 'submissions'}
-            onClick={() => setActiveTab('submissions')}
-          >
-            Review Queue ({submissions.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="admin-tab-applications"
-            className="hairline-tab"
-            aria-selected={activeTab === 'applications'}
-            onClick={() => setActiveTab('applications')}
-          >
-            Applications ({applications.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="admin-tab-contributors"
-            className="hairline-tab"
-            aria-selected={activeTab === 'contributors'}
-            onClick={() => setActiveTab('contributors')}
-          >
-            Contributors &amp; Limits ({users.length})
-          </button>
-        </div>
-      </div>
-
-      {/* Tab 1: Review Queue */}
-      <div role="tabpanel" aria-labelledby="admin-tab-submissions" hidden={activeTab !== 'submissions'}>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
-          <select
-            aria-label="Filter by status"
-            className="select"
-            style={{ width: 'auto', fontSize: '13px', padding: '6px 10px' }}
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="all">Status: All</option>
-            <option value="pending">Pending</option>
-            <option value="auto_approved">Auto-Approved</option>
-            <option value="approved">Approved</option>
-            <option value="denied">Denied</option>
-            <option value="revoked_gdpr">Revoked (GDPR)</option>
-          </select>
-
-          <select
-            aria-label="Filter by media type"
-            className="select"
-            style={{ width: 'auto', fontSize: '13px', padding: '6px 10px' }}
-            value={mediaFilter}
-            onChange={(e) => setMediaFilter(e.target.value)}
-          >
-            <option value="all">Media: All</option>
-            {(Object.keys(MEDIA_TYPE_LABELS) as MediaType[]).map((mt) => (
-              <option key={mt} value={mt}>
-                {MEDIA_TYPE_LABELS[mt]}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filter by ground truth"
-            className="select"
-            style={{ width: 'auto', fontSize: '13px', padding: '6px 10px' }}
-            value={labelFilter}
-            onChange={(e) => setLabelFilter(e.target.value)}
-          >
-            <option value="all">Label: All</option>
-            <option value="ai">AI</option>
-            <option value="real">Real</option>
-          </select>
-        </div>
-
-        <div className="editorial-table-wrap">
-          <table className="editorial-table">
+      {activeTab === 'applications' && (
+        <div className="table-scroll">
+          <table className="clean-table">
             <thead>
               <tr>
-                <th scope="col">Specimen</th>
-                <th scope="col">Ground Truth</th>
-                <th scope="col">Media &amp; Source</th>
-                <th scope="col">Status &amp; Head Sync</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredSubmissions.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ color: 'var(--text-muted)', textAlign: 'center' }}>
-                    No specimens match the selected filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredSubmissions.map((sub) => (
-                  <tr key={sub.id}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        {sub.thumbnailDataUrl ? (
-                          <img
-                            src={sub.thumbnailDataUrl}
-                            alt=""
-                            style={{
-                              width: 44,
-                              height: 44,
-                              objectFit: 'cover',
-                              borderRadius: 'var(--radius-xs)',
-                              border: '1px solid var(--border)',
-                              flexShrink: 0,
-                            }}
-                          />
-                        ) : (
-                          <div
-                            style={{
-                              width: 44,
-                              height: 44,
-                              borderRadius: 'var(--radius-xs)',
-                              border: '1px solid var(--border)',
-                              background: 'var(--surface-subtle)',
-                              flexShrink: 0,
-                            }}
-                          />
-                        )}
-                        <div style={{ display: 'grid', gap: '2px' }}>
-                          <span className="mono" style={{ fontSize: '12px' }}>
-                            #{sub.imageHash.slice(0, 8)}
-                          </span>
-                          <span className="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {new Date(sub.createdAt).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span
-                        className={
-                          sub.label === 'ai' ? 'stamp stamp-likely-ai' : 'stamp stamp-likely-real'
-                        }
-                      >
-                        {sub.label.toUpperCase()}
-                      </span>
-                    </td>
-                    <td>
-                      <div>{MEDIA_TYPE_LABELS[sub.mediaType]}</div>
-                      <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                        {sub.sourceMode}
-                        {sub.generatorHint ? ` · ${sub.generatorHint}` : ''}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span className="stamp stamp-neutral">{sub.status.replace('_', ' ')}</span>
-                        {sub.appliedToOnlineModel && (
-                          <span className="mono" style={{ fontSize: '11px', color: 'var(--verdict-real)' }}>
-                            ● Applied
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'nowrap' }}>
-                        <button
-                          type="button"
-                          className="btn btn-approve btn-sm"
-                          disabled={busyId === sub.id || sub.status === 'approved'}
-                          onClick={() => void handleReviewSubmission(sub, 'approve')}
-                        >
-                          <Check size={13} strokeWidth={1.5} /> Approve
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={busyId === sub.id || sub.status === 'denied'}
-                          onClick={() => setPendingDenySub(sub)}
-                        >
-                          <Ban size={13} strokeWidth={1.5} /> Deny &amp; Unlearn
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Tab 2: Applications */}
-      <div role="tabpanel" aria-labelledby="admin-tab-applications" hidden={activeTab !== 'applications'}>
-        <div className="editorial-table-wrap">
-          <table className="editorial-table">
-            <thead>
-              <tr>
-                <th scope="col">Applicant</th>
-                <th scope="col">Motivation</th>
-                <th scope="col">Submitted</th>
-                <th scope="col">Status</th>
-                <th scope="col">Decision</th>
+                <th>Applicant</th>
+                <th>Note</th>
+                <th>Status</th>
+                <th>Decision</th>
               </tr>
             </thead>
             <tbody>
               {applications.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ color: 'var(--text-muted)', textAlign: 'center' }}>
-                    No contributor applications yet.
+                  <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                    No applications
                   </td>
                 </tr>
               ) : (
                 applications.map((app) => (
                   <tr key={app.id}>
                     <td>
-                      <div style={{ fontWeight: 500 }}>{app.displayName || 'Applicant'}</div>
-                      <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                        {app.email}
-                      </div>
+                      <div style={{ fontWeight: 600 }}>{app.displayName || 'User'}</div>
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{app.email}</div>
                     </td>
-                    <td style={{ maxWidth: '340px', fontSize: '13px', color: 'var(--text-secondary)' }}>
-                      {app.reason}
-                    </td>
-                    <td className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                      {new Date(app.createdAt).toLocaleDateString()}
-                    </td>
+                    <td style={{ maxWidth: '300px', color: 'var(--text-secondary)' }}>{app.reason}</td>
                     <td>
-                      <span
-                        className={
-                          app.status === 'approved'
-                            ? 'stamp stamp-likely-real'
-                            : app.status === 'rejected'
-                              ? 'stamp stamp-likely-ai'
-                              : 'stamp stamp-uncertain'
-                        }
-                      >
-                        {app.status}
-                      </span>
+                      <span className="pill-tag">{app.status}</span>
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                         <button
                           type="button"
-                          className="btn btn-approve btn-sm"
+                          className="btn btn-approve btn-xs"
                           disabled={busyId === app.id}
-                          onClick={() => void handleReviewApplication(app, 'approve_contributor')}
+                          onClick={() => void handleDecideApp(app, 'approve_contributor')}
                         >
-                          Approve Tier 1
+                          Contributor
                         </button>
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className="btn btn-primary btn-xs"
                           disabled={busyId === app.id}
-                          onClick={() => void handleReviewApplication(app, 'approve_core_trusted')}
+                          onClick={() => void handleDecideApp(app, 'approve_core_trusted')}
                         >
-                          Grant Core Tier 2
+                          Auto-trusted
                         </button>
                         <button
                           type="button"
-                          className="btn btn-danger btn-sm"
+                          className="btn btn-danger btn-xs"
                           disabled={busyId === app.id}
-                          onClick={() => void handleReviewApplication(app, 'reject')}
+                          onClick={() => void handleDecideApp(app, 'reject')}
                         >
                           Reject
                         </button>
@@ -615,147 +428,122 @@ export const AdminView: React.FC = () => {
             </tbody>
           </table>
         </div>
-      </div>
+      )}
 
-      {/* Tab 3: Contributors & Rate Limits */}
-      <div role="tabpanel" aria-labelledby="admin-tab-contributors" hidden={activeTab !== 'contributors'}>
-        <div className="editorial-table-wrap">
-          <table className="editorial-table">
+      {activeTab === 'contributors' && (
+        <div className="table-scroll">
+          <table className="clean-table">
             <thead>
               <tr>
-                <th scope="col">Contributor</th>
-                <th scope="col">Role</th>
-                <th scope="col">Volume</th>
-                <th scope="col">Daily Quota</th>
-                <th scope="col">Access</th>
+                <th>User</th>
+                <th>Role</th>
+                <th>Daily limit</th>
+                <th>Access</th>
               </tr>
             </thead>
             <tbody>
-              {contributorRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ color: 'var(--text-muted)', textAlign: 'center' }}>
-                    No user profiles loaded yet.
-                  </td>
-                </tr>
-              ) : (
-                contributorRows.map((row) => {
-                  const u = row.profile;
-                  const draftVal = rateDrafts[u.ownerId] ?? String(u.rateLimitPerDay ?? 25);
-                  return (
-                    <tr key={u.ownerId}>
-                      <td>
-                        <div style={{ fontWeight: 500 }}>{u.displayName || 'Member'}</div>
-                        <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                          {u.email}
-                        </div>
-                      </td>
-                      <td>
-                        <select
-                          aria-label={`Role for ${u.email}`}
-                          className="select"
-                          style={{ width: 'auto', fontSize: '12.5px', padding: '5px 8px' }}
-                          value={u.role}
-                          disabled={busyId === u.ownerId || u.ownerId === user?.uid}
-                          onChange={(e) => {
-                            const nextRole = e.target.value as UserRole;
-                            void handleModerateUser(u, { role: nextRole }, `Role updated to ${nextRole}`);
-                          }}
-                        >
-                          <option value="user">user</option>
-                          <option value="contributor">contributor</option>
-                          <option value="core_trusted">core_trusted</option>
-                          <option value="admin">admin</option>
-                        </select>
-                      </td>
-                      <td className="mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
-                        {row.approved} approved · {row.denied} denied
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <input
-                            type="number"
-                            min={0}
-                            max={10000}
-                            aria-label={`Daily quota for ${u.email}`}
-                            className="input mono"
-                            style={{ width: '68px', padding: '5px 6px', fontSize: '12.5px' }}
-                            value={draftVal}
-                            onChange={(e) =>
-                              setRateDrafts((prev) => ({ ...prev, [u.ownerId]: e.target.value }))
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={busyId === u.ownerId}
-                            onClick={() => {
-                              const parsed = Math.max(0, Math.min(10000, Math.round(Number(draftVal) || 0)));
-                              void handleModerateUser(
-                                u,
-                                { rateLimitPerDay: parsed },
-                                `Daily quota set to ${parsed}`,
-                              );
-                            }}
-                          >
-                            Save
-                          </button>
-                        </div>
-                      </td>
-                      <td>
+              {users.map((u) => {
+                const draftVal = rateDrafts[u.ownerId] ?? String(u.rateLimitPerDay ?? 25);
+                return (
+                  <tr key={u.ownerId}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{u.displayName || 'Member'}</div>
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{u.email}</div>
+                    </td>
+                    <td>
+                      <select
+                        aria-label={`Role for ${u.email}`}
+                        className="select"
+                        style={{ width: 'auto', padding: '5px 8px', fontSize: '13px' }}
+                        value={u.role}
+                        disabled={busyId === u.ownerId || u.ownerId === user?.uid}
+                        onChange={(e) =>
+                          void handleModerate(u, { role: e.target.value as UserRole }, 'Role updated')
+                        }
+                      >
+                        <option value="user">user</option>
+                        <option value="contributor">contributor</option>
+                        <option value="core_trusted">core_trusted</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          className="input mono"
+                          style={{ width: '72px', padding: '5px 8px', fontSize: '13px' }}
+                          value={draftVal}
+                          onChange={(e) =>
+                            setRateDrafts((prev) => ({ ...prev, [u.ownerId]: e.target.value }))
+                          }
+                        />
                         <button
                           type="button"
-                          className={`btn btn-sm ${u.banned ? 'btn-approve' : 'btn-danger'}`}
-                          disabled={busyId === u.ownerId || u.ownerId === user?.uid}
-                          onClick={() => setPendingBanUser(u)}
+                          className="btn btn-xs"
+                          disabled={busyId === u.ownerId}
+                          onClick={() =>
+                            void handleModerate(
+                              u,
+                              { rateLimitPerDay: Math.max(0, Math.round(Number(draftVal) || 0)) },
+                              'Limit updated',
+                            )
+                          }
                         >
-                          {u.banned ? 'Unban' : 'Ban'}
+                          Save
                         </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${u.banned ? 'btn-approve' : 'btn-danger'}`}
+                        disabled={busyId === u.ownerId || u.ownerId === user?.uid}
+                        onClick={() => setPendingBanUser(u)}
+                      >
+                        {u.banned ? 'Unban' : 'Ban'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
-      </div>
+      )}
 
-      {/* Confirm Deny & Unlearn */}
       <ConfirmDialog
         open={Boolean(pendingDenySub)}
-        title="Deny & Mathematically Unlearn Specimen?"
-        description={
-          pendingDenySub?.appliedToOnlineModel
-            ? 'This specimen is currently active in the online analytic head. Denying it will immediately execute an exact Sherman-Morrison RLS rank-1 downdate + k-NN removal and exclude it from future checkpoint builds.'
-            : 'This marks the specimen denied and permanently prevents it from entering the online analytic head or future checkpoints.'
-        }
+        title="Deny & unlearn sample?"
+        description="Removes this sample from the online model via exact rank-1 downdate and excludes it from future checkpoints."
         confirmLabel="Deny & Unlearn"
         danger
         busy={Boolean(pendingDenySub && busyId === pendingDenySub.id)}
         onConfirm={async () => {
-          if (pendingDenySub) await handleReviewSubmission(pendingDenySub, 'deny');
+          if (pendingDenySub) await handleDecideSub(pendingDenySub, 'deny');
         }}
         onClose={() => setPendingDenySub(null)}
       />
 
-      {/* Confirm Ban / Unban */}
       <ConfirmDialog
         open={Boolean(pendingBanUser)}
-        title={pendingBanUser?.banned ? 'Restore Account Access?' : 'Ban Contributor Account?'}
+        title={pendingBanUser?.banned ? 'Unban user?' : 'Ban user?'}
         description={
           pendingBanUser?.banned
-            ? `Re-enable Deep Check and submission privileges for ${pendingBanUser.email}.`
-            : `Immediately suspend Deep Check and specimen submission access for ${pendingBanUser?.email}.`
+            ? `Restore access for ${pendingBanUser.email}.`
+            : `Suspend submissions and Deep Check for ${pendingBanUser?.email}.`
         }
-        confirmLabel={pendingBanUser?.banned ? 'Unban Account' : 'Ban Account'}
+        confirmLabel={pendingBanUser?.banned ? 'Unban' : 'Ban'}
         danger={!pendingBanUser?.banned}
         busy={Boolean(pendingBanUser && busyId === pendingBanUser.ownerId)}
         onConfirm={async () => {
           if (pendingBanUser) {
-            await handleModerateUser(
+            await handleModerate(
               pendingBanUser,
               { banned: !pendingBanUser.banned },
-              pendingBanUser.banned ? 'Account unbanned' : 'Account banned',
+              pendingBanUser.banned ? 'Unbanned' : 'Banned',
             );
           }
         }}

@@ -1,13 +1,13 @@
 {
-  "name": "ImaCheck — Media Authenticity Inspector",
+  "name": "ImaCheck",
   "short_name": "ImaCheck",
-  "description": "Local-first C2PA provenance and on-device neural media forensics for images and video.",
+  "description": "Check if an image or video is real or AI-generated.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F6F5F0",
-  "theme_color": "#F6F5F0",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
   "orientation": "any",
-  "categories": ["utilities", "photo", "security"],
+  "categories": ["utilities", "photo"],
   "icons": [
     {
       "src": "/icon.svg",

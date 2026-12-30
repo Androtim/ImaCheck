@@ -31,7 +31,6 @@ export const ModelUpdateBanner: React.FC = () => {
 
   const decision: UpdatePromptDecision | null = useMemo(() => {
     if (!latestManifest || !bundle?.fromServer) return null;
-    // Never interrupt first-time idle visitor if they haven't dismissed/installed yet unless >= 5 updates behind or >= 12h elapsed after an installed version
     if (!settings.hasCachedOnnxWeights && settings.installedModelSequence === 0) {
       return null;
     }
@@ -71,14 +70,14 @@ export const ModelUpdateBanner: React.FC = () => {
       });
       pushToast({
         tone: 'success',
-        title: `ONNX ${activeTier === 'standard' ? 'Standard' : 'Lite'} v${latestManifest.version} verified`,
-        detail: `${formatBytes(result.sizeBytes)} · SHA-256 ${result.sha256.slice(0, 12)}…`,
+        title: `Model updated to v${latestManifest.version}`,
+        detail: `${formatBytes(result.sizeBytes)} verified`,
       });
     } catch (err: unknown) {
       pushToast({
         tone: 'warning',
-        title: 'Model update incomplete',
-        detail: err instanceof Error ? err.message : 'Unable to download .onnx artifact.',
+        title: 'Update failed',
+        detail: err instanceof Error ? err.message : 'Try again later.',
       });
     } finally {
       setDownloading(false);
@@ -86,28 +85,22 @@ export const ModelUpdateBanner: React.FC = () => {
   };
 
   return (
-    <aside className="update-banner" aria-label="Local ONNX model update available">
+    <aside className="update-banner" aria-label="Model update available">
       <div className="update-banner-inner">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <span className="instrument-label" style={{ color: 'var(--text)' }}>
-            MODEL UPDATE · +{decision.updatesBehind} {decision.updatesBehind === 1 ? 'UPDATE' : 'UPDATES'}
-          </span>
-          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-            {activeTier === 'standard' ? 'Standard' : 'Lite'} v{latestManifest.version} ·{' '}
-            {formatBytes(latestManifest.sizeBytes)}
-          </span>
-        </div>
+        <span>
+          New local model <strong>v{latestManifest.version}</strong> ({formatBytes(latestManifest.sizeBytes)})
+        </span>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {downloading && progress ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px' }}>
-              <div className="meter-track" style={{ width: '110px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div className="bar-track" style={{ width: '96px' }}>
                 <div
-                  className="meter-fill"
-                  style={{ width: `${progress.percent}%`, transition: 'width 120ms linear' }}
+                  className="bar-fill"
+                  style={{ width: `${progress.percent}%`, background: 'var(--text)' }}
                 />
               </div>
-              <span className="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                 {progress.percent}%
               </span>
             </div>
@@ -117,16 +110,16 @@ export const ModelUpdateBanner: React.FC = () => {
               className="btn btn-primary btn-xs"
               onClick={() => void handleDownload()}
             >
-              <Download size={13} strokeWidth={1.5} /> Update now
+              <Download size={12} /> Update
             </button>
           )}
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="btn btn-xs"
             onClick={handleDismiss}
             disabled={downloading}
           >
-            Later (12h)
+            Later
           </button>
         </div>
       </div>

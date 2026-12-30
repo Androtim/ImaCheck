@@ -7,30 +7,31 @@ export const AuthFallbackNotice: React.FC = () => {
   if (!authFallback.visible) return null;
 
   return (
-    <div style={{ maxWidth: 'var(--container-max)', margin: '12px auto 0', padding: '0 24px' }}>
-      <div className="notice-bar warning" role="alert">
-        <div>
-          <strong style={{ display: 'block', marginBottom: '2px' }}>
-            Open in a full browser tab to sign in
-          </strong>
-          <span style={{ color: 'var(--text-secondary)' }}>{authFallback.message}</span>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+    <div style={{ maxWidth: '560px', width: '100%', margin: '12px auto 0', padding: '0 20px' }}>
+      <div
+        className="group-list"
+        role="alert"
+        style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}
+      >
+        <span style={{ fontSize: '13.5px', color: 'var(--text-secondary)' }}>
+          {authFallback.message}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <a
             href={authFallback.url}
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-primary btn-sm"
           >
-            <ExternalLink size={14} strokeWidth={1.5} /> Open in Browser to Sign In
+            <ExternalLink size={14} /> Open in Browser to Sign In
           </a>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="icon-btn"
             onClick={clearAuthFallback}
-            aria-label="Dismiss sign-in notice"
+            aria-label="Dismiss"
           >
-            <X size={15} strokeWidth={1.5} />
+            <X size={15} />
           </button>
         </div>
       </div>

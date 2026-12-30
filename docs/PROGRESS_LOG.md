@@ -47,3 +47,16 @@ Completed the initial **ImaCheck** modular monorepo (`main` branch, remote `http
 | `extension/` (Chrome + Firefox) | `bun run typecheck && bun run build:all` | **PASS** — `tsc --noEmit` clean; built `dist/chrome/` (`background.js:457ae1f571b2`, `content.js:125872ada84e`) and `dist/firefox/` (`background.js:457ae1f571b2`, `content.js:125872ada84e`) |
 | `android/` (Gradle / Kotlin) | `ANDROID_HOME=/opt/android-sdk ./gradlew testDebugUnitTest --no-daemon` | **PASS** — `BUILD SUCCESSFUL`; **12/12** JUnit 4 tests (`ImaCheckCoreTest`) passing; `app-debug.apk` (`93,174,519` bytes) verified |
 | `firestore.rules` & Design Audit | Independent Security Audit & Design Critic | **PASS** — Firestore rules **5/5 (0 findings)** live; Editorial Web & Extension redesign **15/15 PASS** on `imacheck-00004-fn8` |
+
+---
+
+## Radical Minimal Utility UI Redesign & GitHub Attachment (2026-12-30)
+
+- **Web PWA Redesign (`web/`)**: Rebuilt the Web PWA around an Apple Photos / Squoosh-inspired minimal utility aesthetic:
+  - Ultra-clean `/` main canvas (**17 words** total on the landing state) keeping the primary upload/drop/camera action front-and-center.
+  - Collapsed **`Details`** drawer for Layer 0 provenance, multi-head probabilities, and forensic breakdowns (disclosed cleanly on demand without cluttering the verdict card).
+  - **iOS-style grouped Settings** (`SettingsView.tsx`) for Escalation Mode, Custom Self-Hosted Server URL, Wi-Fi-only model updates, and legal links.
+  - Service Worker bumped to **`imacheck-pwa-v4`** (`web/public/sw.js`).
+- **Live Verification (`imacheck-00005-5mg`)**: Deployed to Cloud Run revision **`imacheck-00005-5mg`** (`https://imacheck-855271205467.europe-west1.run.app`) with **zero console errors**.
+- **GitHub Sync**: `Androtim/ImaCheck` attached for write access and pushing cleanly to `https://github.com/Androtim/ImaCheck.git` on `main`.
+

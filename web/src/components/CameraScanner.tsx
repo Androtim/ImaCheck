@@ -51,7 +51,6 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
   const [autoFrameOn, setAutoFrameOn] = useState(true);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
-  const [detectedRect, setDetectedRect] = useState<DetectedRect | null>(null);
 
   const [frozenImage, setFrozenImage] = useState<{
     canvas: HTMLCanvasElement;
@@ -96,9 +95,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     stopCamera();
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(
-        'Camera capture requires a secure browser context (HTTPS or localhost) with camera hardware.',
-      );
+      setCameraError('Camera unavailable in this browser.');
       return;
     }
     try {
@@ -116,12 +113,8 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         await videoRef.current.play();
       }
       setCameraActive(true);
-    } catch (err: unknown) {
-      setCameraError(
-        err instanceof Error
-          ? `Camera unavailable: ${err.message}`
-          : 'Camera permission was denied or no camera device was found.',
-      );
+    } catch {
+      setCameraError('Camera permission needed.');
     }
   }, [facingMode, stopCamera]);
 
@@ -130,7 +123,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     return () => stopCamera();
   }, [facingMode, frozenImage, startCamera, stopCamera]);
 
-  // Real-time Sobel edge bounding-box detector with crisp monochrome optical brackets
+  // Live Sobel screen-frame auto-detector
   useEffect(() => {
     if (!cameraActive || frozenImage) return;
     const detectCanvas = detectCanvasRef.current ?? document.createElement('canvas');
@@ -161,7 +154,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
           if (rawRect) {
             const prev = smoothRectRef.current;
             const alpha = 0.32;
-            const smoothed: DetectedRect = prev
+            smoothRectRef.current = prev
               ? {
                   x: prev.x + (rawRect.x - prev.x) * alpha,
                   y: prev.y + (rawRect.y - prev.y) * alpha,
@@ -170,8 +163,6 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
                   confidence: prev.confidence + (rawRect.confidence - prev.confidence) * alpha,
                 }
               : rawRect;
-            smoothRectRef.current = smoothed;
-            setDetectedRect(smoothed);
           } else if (smoothRectRef.current) {
             smoothRectRef.current = {
               ...smoothRectRef.current,
@@ -179,7 +170,6 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
             };
             if (smoothRectRef.current.confidence < 0.14) {
               smoothRectRef.current = null;
-              setDetectedRect(null);
             }
           }
         } else if (!autoFrameOn) {
@@ -196,34 +186,9 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
             const rw = rect.w * overlay.width;
             const rh = rect.h * overlay.height;
 
-            oCtx.fillStyle = 'rgba(11, 11, 10, 0.32)';
-            oCtx.fillRect(0, 0, overlay.width, ry);
-            oCtx.fillRect(0, ry + rh, overlay.width, overlay.height - (ry + rh));
-            oCtx.fillRect(0, ry, rx, rh);
-            oCtx.fillRect(rx + rw, ry, overlay.width - (rx + rw), rh);
-
-            // Crisp optical hairline + white corner brackets with dark halo
-            oCtx.strokeStyle = 'rgba(242, 240, 234, 0.5)';
-            oCtx.lineWidth = Math.max(1.5, overlay.width * 0.002);
+            oCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            oCtx.lineWidth = Math.max(2.5, overlay.width * 0.004);
             oCtx.strokeRect(rx, ry, rw, rh);
-
-            const cornerLen = Math.min(rw, rh) * 0.15;
-            const drawCorner = (cx: number, cy: number, dx: number, dy: number) => {
-              oCtx.beginPath();
-              oCtx.moveTo(cx + dx * cornerLen, cy);
-              oCtx.lineTo(cx, cy);
-              oCtx.lineTo(cx, cy + dy * cornerLen);
-              oCtx.strokeStyle = '#111110';
-              oCtx.lineWidth = Math.max(5, overlay.width * 0.009);
-              oCtx.stroke();
-              oCtx.strokeStyle = '#F2F0EA';
-              oCtx.lineWidth = Math.max(2.5, overlay.width * 0.0045);
-              oCtx.stroke();
-            };
-            drawCorner(rx, ry, 1, 1);
-            drawCorner(rx + rw, ry, -1, 1);
-            drawCorner(rx + rw, ry + rh, -1, -1);
-            drawCorner(rx, ry + rh, 1, -1);
           }
         }
       }
@@ -273,7 +238,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     stopCamera();
   };
 
-  // Draw frozen image + monochrome optical crop handles (white stroke + dark outer halo)
+  // Draw frozen crop overlay
   useEffect(() => {
     if (!frozenImage || !cropCanvasRef.current) return;
     const canvas = cropCanvasRef.current;
@@ -288,7 +253,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     ctx.drawImage(frozenImage.canvas, 0, 0, W, H);
 
     ctx.save();
-    ctx.fillStyle = 'rgba(11, 11, 10, 0.58)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
     ctx.fillRect(0, 0, W, H);
 
     ctx.globalCompositeOperation = 'destination-out';
@@ -321,31 +286,19 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
       const r = Math.max(11, Math.min(W, H) * 0.02);
       ctx.beginPath();
       ctx.arc(hx, hy, r + 1.5, 0, Math.PI * 2);
-      ctx.strokeStyle = '#111110';
+      ctx.strokeStyle = 'rgba(0,0,0,0.65)';
       ctx.lineWidth = Math.max(3, W * 0.005);
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(hx, hy, r, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(17, 17, 16, 0.45)';
+      ctx.fillStyle = '#FFFFFF';
       ctx.fill();
-      ctx.strokeStyle = '#F2F0EA';
-      ctx.lineWidth = Math.max(2, W * 0.003);
-      ctx.stroke();
-
-      // Inner crosshair
-      const tick = r * 0.45;
-      ctx.beginPath();
-      ctx.moveTo(hx - tick, hy);
-      ctx.lineTo(hx + tick, hy);
-      ctx.moveTo(hx, hy - tick);
-      ctx.lineTo(hx, hy + tick);
-      ctx.strokeStyle = '#F2F0EA';
-      ctx.lineWidth = Math.max(1.5, W * 0.002);
-      ctx.stroke();
     };
 
     ctx.save();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(2.5, W * 0.0035);
     if (cropMode === 'quad') {
       ctx.beginPath();
       ctx.moveTo(quad[0].x * W, quad[0].y * H);
@@ -353,22 +306,12 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
       ctx.lineTo(quad[2].x * W, quad[2].y * H);
       ctx.lineTo(quad[3].x * W, quad[3].y * H);
       ctx.closePath();
-      ctx.strokeStyle = '#111110';
-      ctx.lineWidth = Math.max(4, W * 0.0055);
-      ctx.stroke();
-      ctx.strokeStyle = '#F2F0EA';
-      ctx.lineWidth = Math.max(2, W * 0.003);
       ctx.stroke();
       for (const pt of quad) drawHandle(pt.x * W, pt.y * H);
     } else if (cropMode === 'circle') {
       const rPx = circle.r * Math.min(W, H);
       ctx.beginPath();
       ctx.arc(circle.cx * W, circle.cy * H, rPx, 0, Math.PI * 2);
-      ctx.strokeStyle = '#111110';
-      ctx.lineWidth = Math.max(4, W * 0.0055);
-      ctx.stroke();
-      ctx.strokeStyle = '#F2F0EA';
-      ctx.lineWidth = Math.max(2, W * 0.003);
       ctx.stroke();
       drawHandle(circle.cx * W, circle.cy * H);
       drawHandle(circle.cx * W + rPx, circle.cy * H);
@@ -379,17 +322,12 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         ctx.lineTo(lassoPoints[i]!.x * W, lassoPoints[i]!.y * H);
       }
       if (lassoPoints.length >= 3) ctx.closePath();
-      ctx.strokeStyle = '#111110';
-      ctx.lineWidth = Math.max(4, W * 0.0055);
-      ctx.stroke();
-      ctx.strokeStyle = '#F2F0EA';
-      ctx.lineWidth = Math.max(2, W * 0.003);
       ctx.stroke();
     }
     ctx.restore();
   }, [circle, cropMode, frozenImage, lassoPoints, quad]);
 
-  // Draw 2x Touch Magnification Loupe when dragging a corner or lasso
+  // 2x Touch Magnification Loupe
   useEffect(() => {
     if (!loupePos || !frozenImage || !loupeCanvasRef.current) return;
     const lc = loupeCanvasRef.current;
@@ -404,16 +342,15 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     ctx.clearRect(0, 0, 76, 76);
     ctx.drawImage(frozenImage.canvas, sx, sy, srcSize, srcSize, 0, 0, 76, 76);
 
-    // 1px crosshair reticle
-    ctx.strokeStyle = '#111110';
+    ctx.strokeStyle = 'rgba(0,0,0,0.65)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(38, 22);
-    ctx.lineTo(38, 54);
-    ctx.moveTo(22, 38);
-    ctx.lineTo(54, 38);
+    ctx.moveTo(38, 24);
+    ctx.lineTo(38, 52);
+    ctx.moveTo(24, 38);
+    ctx.lineTo(52, 38);
     ctx.stroke();
-    ctx.strokeStyle = '#F2F0EA';
+    ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 1;
     ctx.stroke();
   }, [frozenImage, loupePos]);
@@ -453,10 +390,10 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     if (!frozenImage) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const { pt, relX, relY } = pointerToNormalized(e);
-
-    // 44px equivalent normalized hit threshold
     const canvas = cropCanvasRef.current;
-    const hitNorm = canvas ? Math.max(0.06, 26 / Math.min(canvas.clientWidth || 400, canvas.clientHeight || 300)) : 0.08;
+    const hitNorm = canvas
+      ? Math.max(0.06, 26 / Math.min(canvas.clientWidth || 400, canvas.clientHeight || 300))
+      : 0.08;
 
     if (cropMode === 'quad') {
       const hitIdx = quad.findIndex((c) => Math.hypot(c.x - pt.x, c.y - pt.y) < hitNorm);
@@ -473,8 +410,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     } else if (cropMode === 'circle') {
       const aspect = frozenImage.width / frozenImage.height;
       const rx = circle.r * (aspect > 1 ? 1 / aspect : 1);
-      const distEdge = Math.hypot(pt.x - (circle.cx + rx), pt.y - circle.cy);
-      if (distEdge < hitNorm) {
+      if (Math.hypot(pt.x - (circle.cx + rx), pt.y - circle.cy) < hitNorm) {
         setActiveDrag({ type: 'circle-resize' });
       } else {
         setActiveDrag({
@@ -594,13 +530,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
       ctx.clip();
     } else if (cropMode === 'circle') {
       ctx.beginPath();
-      ctx.arc(
-        circle.cx * W - minX,
-        circle.cy * H - minY,
-        circle.r * Math.min(W, H),
-        0,
-        Math.PI * 2,
-      );
+      ctx.arc(circle.cx * W - minX, circle.cy * H - minY, circle.r * Math.min(W, H), 0, Math.PI * 2);
       ctx.clip();
     } else if (cropMode === 'lasso' && lassoPoints.length >= 3) {
       ctx.beginPath();
@@ -621,58 +551,53 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     const bytes = new Uint8Array(await blob.arrayBuffer());
     onCaptureAnalyzed(
       bytes,
-      `camera-capture-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`,
+      `camera-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`,
       frozenImage.autoDetected,
     );
   };
 
   return (
-    <div className="camera-frame">
-      <div className="camera-stage" ref={stageRef}>
+    <div className="camera-wrap">
+      <div className="camera-viewport" ref={stageRef}>
         {!frozenImage ? (
           <>
             <video ref={videoRef} playsInline muted autoPlay />
             <canvas ref={overlayCanvasRef} />
 
-            {/* Top High-Contrast Scrim Bar (>= 7:1 contrast) */}
-            <div className="camera-scrim-top">
-              <button
-                type="button"
-                className={`scrim-btn ${autoFrameOn ? 'active' : ''}`}
-                onClick={() => setAutoFrameOn((v) => !v)}
-                aria-pressed={autoFrameOn}
-              >
-                <Scan size={14} strokeWidth={1.5} />
-                <span className="mono" style={{ fontSize: '11.5px' }}>
-                  Screen Lock: {autoFrameOn ? 'ON' : 'OFF'}
-                </span>
-              </button>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div className="camera-bar-top">
+              <div style={{ display: 'flex', gap: '8px' }}>
                 <button
                   type="button"
-                  className="scrim-btn"
+                  className={`cam-pill ${autoFrameOn ? 'active' : ''}`}
+                  onClick={() => setAutoFrameOn((v) => !v)}
+                  aria-pressed={autoFrameOn}
+                >
+                  <Scan size={15} /> Auto
+                </button>
+                <button
+                  type="button"
+                  className="cam-pill"
                   onClick={() =>
                     setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))
                   }
-                  aria-label="Flip camera"
                 >
-                  <FlipHorizontal2 size={14} strokeWidth={1.5} /> Flip
+                  <FlipHorizontal2 size={15} /> Flip
                 </button>
-                {onCancel && (
-                  <button
-                    type="button"
-                    className="scrim-btn"
-                    onClick={() => {
-                      stopCamera();
-                      onCancel();
-                    }}
-                    aria-label="Close camera"
-                  >
-                    <X size={14} strokeWidth={1.5} /> Cancel
-                  </button>
-                )}
               </div>
+
+              {onCancel && (
+                <button
+                  type="button"
+                  className="cam-pill"
+                  onClick={() => {
+                    stopCamera();
+                    onCancel();
+                  }}
+                  aria-label="Close camera"
+                >
+                  <X size={16} /> Close
+                </button>
+              )}
             </div>
 
             {cameraError && (
@@ -682,50 +607,35 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
                   inset: 0,
                   display: 'grid',
                   placeItems: 'center',
-                  padding: '64px 20px 88px',
+                  padding: '24px',
                   textAlign: 'center',
-                  background: '#0B0B0A',
-                  color: '#F2F0EA',
+                  background: '#0B0B0D',
+                  color: '#F4F4F5',
                 }}
               >
-                <div style={{ maxWidth: '38ch', display: 'grid', gap: '12px', justifyItems: 'center' }}>
-                  <span className="mono" style={{ fontSize: '11px', color: '#B8B4AA', letterSpacing: '0.08em' }}>
-                    VIEWFINDER OFFLINE
-                  </span>
-                  <p style={{ margin: 0, fontSize: '14px', lineHeight: 1.5 }}>{cameraError}</p>
+                <div style={{ display: 'grid', gap: '14px', justifyItems: 'center' }}>
+                  <p style={{ margin: 0, fontSize: '15px' }}>{cameraError}</p>
                   <button
                     type="button"
-                    className="scrim-btn scrim-btn-primary"
+                    className="cam-pill cam-pill-primary"
                     onClick={() => void startCamera()}
                   >
-                    Retry Camera
+                    Try again
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Bottom High-Contrast Shutter Bar */}
-            <div className="camera-scrim-bottom" style={{ justifyContent: 'space-between' }}>
-              <span className="mono" style={{ fontSize: '11px', color: 'var(--scrim-muted)', letterSpacing: '0.06em' }}>
-                {detectedRect && autoFrameOn && detectedRect.confidence >= 0.2
-                  ? `FRAME LOCKED · ${Math.round(detectedRect.confidence * 100)}%`
-                  : 'PHOTO-OF-SCREEN MODE'}
-              </span>
-
+            <div className="camera-bar-bottom">
               <button
                 type="button"
-                className="shutter-btn"
+                className="shutter-ring"
                 disabled={!cameraActive}
                 onClick={handleSnapFrame}
-                aria-label="Freeze frame for cropping"
-                title="Freeze frame"
+                aria-label="Take photo"
               >
-                <span className="shutter-btn-inner" />
+                <span className="shutter-disc" />
               </button>
-
-              <span className="mono" style={{ fontSize: '11px', color: 'var(--scrim-muted)' }}>
-                FREEZE &amp; CROP
-              </span>
             </div>
           </>
         ) : (
@@ -739,30 +649,31 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
               style={{ cursor: cropMode === 'lasso' ? 'crosshair' : 'grab' }}
             />
 
-            {/* Top instruction scrim */}
-            <div className="camera-scrim-top">
-              <span className="mono" style={{ fontSize: '11.5px', color: 'var(--scrim-text)' }}>
-                {cropMode === 'quad'
-                  ? 'DRAG 4 CORNERS TO ISOLATE SPECIMEN'
-                  : cropMode === 'circle'
-                    ? 'DRAG CENTER OR EDGE TO RESIZE CIRCLE'
-                    : 'DRAW FREEHAND LASSO AROUND SUBJECT'}
-              </span>
+            <div className="camera-bar-top">
+              <button
+                type="button"
+                className="cam-pill"
+                onClick={() => {
+                  setFrozenImage(null);
+                  setLassoPoints([]);
+                }}
+              >
+                <RotateCcw size={14} /> Retake
+              </button>
               {onCancel && (
                 <button
                   type="button"
-                  className="scrim-btn"
+                  className="cam-pill"
                   onClick={() => {
                     setFrozenImage(null);
                     onCancel();
                   }}
                 >
-                  <X size={14} strokeWidth={1.5} /> Close
+                  <X size={15} /> Close
                 </button>
               )}
             </div>
 
-            {/* 2x Touch Magnification Loupe positioned 68px above active drag */}
             {loupePos && (
               <div
                 className="camera-loupe"
@@ -775,58 +686,42 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
               </div>
             )}
 
-            {/* Bottom High-Contrast Crop Toolbar */}
-            <div className="camera-scrim-bottom">
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }} role="group" aria-label="Crop mode">
+            <div className="camera-bar-bottom" style={{ justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: '6px' }} role="group" aria-label="Crop tool">
                 <button
                   type="button"
-                  className={`scrim-btn ${cropMode === 'quad' ? 'active' : ''}`}
-                  aria-pressed={cropMode === 'quad'}
+                  className={`cam-pill ${cropMode === 'quad' ? 'active' : ''}`}
                   onClick={() => setCropMode('quad')}
                 >
-                  <Crop size={14} strokeWidth={1.5} /> 4-Corner
+                  <Crop size={14} /> Crop
                 </button>
                 <button
                   type="button"
-                  className={`scrim-btn ${cropMode === 'circle' ? 'active' : ''}`}
-                  aria-pressed={cropMode === 'circle'}
+                  className={`cam-pill ${cropMode === 'circle' ? 'active' : ''}`}
                   onClick={() => setCropMode('circle')}
                 >
-                  <Circle size={14} strokeWidth={1.5} /> Circle
+                  <Circle size={14} /> Circle
                 </button>
                 <button
                   type="button"
-                  className={`scrim-btn ${cropMode === 'lasso' ? 'active' : ''}`}
-                  aria-pressed={cropMode === 'lasso'}
+                  className={`cam-pill ${cropMode === 'lasso' ? 'active' : ''}`}
                   onClick={() => {
                     setCropMode('lasso');
                     setLassoPoints([]);
                   }}
                 >
-                  <Lasso size={14} strokeWidth={1.5} /> Lasso
+                  <Lasso size={14} /> Lasso
                 </button>
               </div>
 
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="scrim-btn"
-                  onClick={() => {
-                    setFrozenImage(null);
-                    setLassoPoints([]);
-                  }}
-                >
-                  <RotateCcw size={14} strokeWidth={1.5} /> Retake
-                </button>
-                <button
-                  type="button"
-                  className="scrim-btn scrim-btn-primary"
-                  disabled={cropMode === 'lasso' && lassoPoints.length < 3}
-                  onClick={() => void handleAnalyzeCropped()}
-                >
-                  <Check size={14} strokeWidth={1.5} /> Inspect Crop
-                </button>
-              </div>
+              <button
+                type="button"
+                className="cam-pill cam-pill-primary"
+                disabled={cropMode === 'lasso' && lassoPoints.length < 3}
+                onClick={() => void handleAnalyzeCropped()}
+              >
+                <Check size={15} /> Check
+              </button>
             </div>
           </>
         )}

@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
-        var pref = localStorage.getItem('imacheck-color-scheme') || 'light';
+        var pref = localStorage.getItem('imacheck-color-scheme') || 'system';
         var resolved =
           pref === 'dark' ||
           (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -19,15 +19,12 @@
         document.documentElement.dataset.theme = 'light';
       }
     </script>
-    <meta name="theme-color" content="#F6F5F0" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)" />
-    <meta
-      name="description"
-      content="ImaCheck — Forensic media authenticity inspector for C2PA Content Credentials and on-device neural analysis across images and video."
-    />
+    <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0D0D0F" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="ImaCheck — Check if an image or video is real or AI-generated." />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <title>ImaCheck — Media Authenticity Inspector</title>
+    <title>ImaCheck</title>
   </head>
   <body>
     <div id="root"></div>

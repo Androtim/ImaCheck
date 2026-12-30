@@ -8,8 +8,8 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 
 - **Local Cloud Workspace**: `/home/antigravity/ImaCheck`
 - **Git Branch**: `main`
-- **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git`
-- **Current Phase**: **Phase 1 Complete, Verified & Live on Cloud Run (`imacheck-00004-fn8`)** — Real OpenFake ONNX v1.0.0 artifact shipped (`public/models/imacheck-lite-v1.0.0.onnx`), end-to-end video forensics across all 5 layers, 15/15 Independent Design Critic PASS on editorial Web PWA & Chrome/Firefox extension, and compiled Android `app-debug.apk` with 12/12 JUnit tests passing.
+- **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git` (attached & pushing cleanly on `main`)
+- **Current Phase**: **Phase 1 Complete, Verified & Live on Cloud Run (`imacheck-00005-5mg`)** — Real OpenFake ONNX v1.0.0 artifact shipped (`public/models/imacheck-lite-v1.0.0.onnx`), end-to-end video forensics across all 5 layers, Apple/Squoosh-inspired radical minimal Web PWA redesign (`17` words on `/` main canvas, collapsed `Details` drawer, iOS-style grouped Settings, `imacheck-pwa-v4`, zero console errors), 15/15 Chrome/Firefox extension & design validation, and compiled Android `app-debug.apk` with 12/12 JUnit tests passing.
 - **Architecture & Decisions**: Read [ARCHITECTURE.md](ARCHITECTURE.md), [DECISIONS.md](DECISIONS.md), and [UI_DESIGN_SPEC.md](UI_DESIGN_SPEC.md) before making structural or UI changes.
 - **Guardrails**: Read [../AGENTS.md](../AGENTS.md) before touching any code or training scripts.
 
@@ -23,7 +23,7 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 | `shared/` (`@imacheck/core`) | Verified | `bun run typecheck && bun run build && bun test` -> **19 pass / 0 fail** (`378 expect()` calls) |
 | `ml/` (`imacheck_ml` + Colab notebooks) | Verified | `.venv/bin/python -m pytest` -> **26 passed** (`3.71s`) |
 | Root / `backend/` (`server.js` + `backend/`) | Verified | `node --check server.js && npm test` -> **5 pass / 0 fail** (`1530.82ms`) |
-| `web/` (Editorial PWA) | Verified & 15/15 Critic PASS | `bun run typecheck && bun run build` -> **1644 modules**, self-hosted `@fontsource` fonts (zero GDPR font CDN leaks), `8.54s` |
+| `web/` (Minimal Utility PWA) | Live (`imacheck-pwa-v4`, 0 console errors) | Apple/Squoosh-inspired minimal layout (`17` words on `/`), collapsed `Details` drawer, iOS-style grouped Settings; `bun run typecheck && bun run build` clean |
 | `extension/` (Chrome + Firefox MV3) | Verified & 15/15 Critic PASS | `bun run typecheck && bun run build:all` -> Built `dist/chrome/` + `dist/firefox/` |
 | `android/` (Kotlin + Jetpack Compose) | Compiled & Verified | `ANDROID_HOME=/opt/android-sdk ./gradlew testDebugUnitTest --no-daemon` -> **12/12 JUnit 4 tests** (`ImaCheckCoreTest`); `app-debug.apk` = **`93,174,519` bytes (`88.9 MB`)**; zero `AccessibilityService` |
 
@@ -35,7 +35,7 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 |---|---|---|
 | **GCP Project** | `gen-lang-client-0686305779` | Active (`BYOP`, billing enabled) |
 | **Canonical Region** | `europe-west1` (Belgium, EU) | Required for EU/France GDPR & CNIL alignment |
-| **Cloud Run Service** | `imacheck` (revision **`imacheck-00004-fn8`**) | **LIVE (`Ready: True`)** at `https://imacheck-855271205467.europe-west1.run.app` (`onnxLoaded: true`, `onnxModelVersion: "1.0.0"`, `firestoreConnected: true`) and `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
+| **Cloud Run Service** | `imacheck` in `europe-west1` (revision **`imacheck-00005-5mg`**) | **LIVE (`Ready: True`, zero console errors)** at `https://imacheck-855271205467.europe-west1.run.app` (`imacheck-pwa-v4`, `onnxLoaded: true`, `onnxModelVersion: "1.0.0"`, `firestoreConnected: true`) and `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
 | **Firebase Web App** | `ImaCheck` (`appId: 1:855271205467:web:ea4757e7231cc5cfe76d7e`) | Active (`firebase-applet-config.json` & `web/src/firebase-applet-config.json`) |
 | **Firestore Database** | `imacheck-db` (Firestore Enterprise) in `europe-west1` | Provisioned & Connected (`firestoreConnected: true`) |
 | **Firebase Auth** | Google Sign-In enabled | Authorized domains / redirect URIs: `http://localhost`, `gen-lang-client-0686305779.firebaseapp.com`, `gen-lang-client-0686305779.web.app`, `https://imacheck-855271205467.europe-west1.run.app`, `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
@@ -46,14 +46,7 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 
 ---
 
-## 4. Resuming From a Local Computer (`git clone` + Push)
-
-If pushing from the local machine (or after granting **Antigravity for GitHub** write access to `Androtim/ImaCheck` at `https://github.com/apps/antigravity-for-github/installations/new`):
-
-```bash
-# Push main to GitHub (if not yet pushed from cloud sandbox)
-git push -u origin main
-```
+## 4. Resuming From a Local Computer (`git clone`)
 
 To clone and run every check on a fresh local workstation:
 
