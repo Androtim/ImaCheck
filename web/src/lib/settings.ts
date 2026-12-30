@@ -1,15 +1,19 @@
 import type { DeepCheckMode, LocalModelState, ModelTier } from '@imacheck/core';
 
-export type ThemePreference = 'system' | 'dark' | 'light';
+export type ThemePreference = 'light' | 'dark' | 'system';
 
 export interface AppSettings {
   deepCheckMode: DeepCheckMode;
+  localOnlyLocked: boolean;
   modelTier: ModelTier;
   wifiOnly: boolean;
   customServerUrl: string;
   customApiKey: string;
   installedModelVersion: string | null;
   installedModelSequence: number;
+  installedModelSha256: string | null;
+  installedModelSizeBytes: number;
+  hasCachedOnnxWeights: boolean;
   lastModelPromptAtMs: number | null;
   dismissedModelVersion: string | null;
   dailyDeepCheckLimit: number;
@@ -17,7 +21,7 @@ export interface AppSettings {
   quotaDate: string;
 }
 
-const SETTINGS_KEY = 'imacheck-web-settings-v1';
+const SETTINGS_KEY = 'imacheck-web-settings-v2';
 export const COLOR_SCHEME_KEY = 'imacheck-color-scheme';
 
 function todayUtc(): string {
@@ -26,12 +30,16 @@ function todayUtc(): string {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   deepCheckMode: 'local_first',
+  localOnlyLocked: false,
   modelTier: 'lite',
   wifiOnly: true,
   customServerUrl: '',
   customApiKey: '',
-  installedModelVersion: '1.0.0-local',
-  installedModelSequence: 1,
+  installedModelVersion: null,
+  installedModelSequence: 0,
+  installedModelSha256: null,
+  installedModelSizeBytes: 0,
+  hasCachedOnnxWeights: false,
   lastModelPromptAtMs: null,
   dismissedModelVersion: null,
   dailyDeepCheckLimit: 25,
@@ -61,7 +69,7 @@ export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch {
-    // Ignore restricted storage mode gracefully.
+    // Ignore restricted storage gracefully.
   }
 }
 
@@ -85,37 +93,21 @@ export function getApiBaseUrl(settings: Pick<AppSettings, 'customServerUrl'>): s
 }
 
 export function getSystemColorScheme(): 'dark' | 'light' {
-  if (typeof window === 'undefined') return 'dark';
+  if (typeof window === 'undefined') return 'light';
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+/**
+ * Light Mode (Archival Paper #F6F5F0) is the authoritative default per UI_DESIGN_SPEC.md.
+ */
 export function readStoredThemePreference(): ThemePreference {
   try {
     const v = localStorage.getItem(COLOR_SCHEME_KEY);
-    if (v === 'dark' || v === 'light') return v;
+    if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
     // ignore
   }
-  return 'system';
-}
-
-export function applyThemePreference(pref: ThemePreference): void {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  if (pref === 'system') {
-    if (meta) meta.content = 'light dark';
-    try {
-      localStorage.removeItem(COLOR_SCHEME_KEY);
-    } catch {
-      // ignore
-    }
-  } else {
-    if (meta) meta.content = pref;
-    try {
-      localStorage.setItem(COLOR_SCHEME_KEY, pref);
-    } catch {
-      // ignore
-    }
-  }
+  return 'light';
 }
 
 export function getResolvedColorScheme(pref: ThemePreference): 'dark' | 'light' {
@@ -123,12 +115,23 @@ export function getResolvedColorScheme(pref: ThemePreference): 'dark' | 'light' 
   return getSystemColorScheme();
 }
 
-export function toggleTwoStateColorScheme(currentPref: ThemePreference): ThemePreference {
-  const rendered = getResolvedColorScheme(currentPref);
-  const target: 'dark' | 'light' = rendered === 'dark' ? 'light' : 'dark';
-  const sys = getSystemColorScheme();
-  // Per Modern Web Guidance: if target matches system preference, remove stored override.
-  const nextPref: ThemePreference = target === sys ? 'system' : target;
+export function applyThemePreference(pref: ThemePreference): void {
+  const resolved = getResolvedColorScheme(pref);
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = resolved;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) meta.content = resolved;
+  }
+  try {
+    localStorage.setItem(COLOR_SCHEME_KEY, pref);
+  } catch {
+    // ignore
+  }
+}
+
+export function toggleHeaderColorScheme(currentPref: ThemePreference): ThemePreference {
+  const resolved = getResolvedColorScheme(currentPref);
+  const nextPref: ThemePreference = resolved === 'light' ? 'dark' : 'light';
   applyThemePreference(nextPref);
   return nextPref;
 }

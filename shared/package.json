@@ -29,6 +29,14 @@
     "./analyticOnlineHead": {
       "types": "./dist/analyticOnlineHead.d.ts",
       "import": "./dist/analyticOnlineHead.js"
+    },
+    "./video": {
+      "types": "./dist/video.d.ts",
+      "import": "./dist/video.js"
+    },
+    "./onnxPreprocess": {
+      "types": "./dist/onnxPreprocess.d.ts",
+      "import": "./dist/onnxPreprocess.js"
     }
   },
   "files": [

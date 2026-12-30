@@ -1,0 +1,489 @@
+package io.imacheck.android
+
+import io.imacheck.android.ml.OnnxDetectorEngine
+import io.imacheck.android.ml.VideoTemporalAggregator
+import io.imacheck.android.model.AppPreferences
+import io.imacheck.android.model.CalibratedState
+import io.imacheck.android.model.MediaType
+import io.imacheck.android.model.MlScoreResult
+import io.imacheck.android.model.ModelManifestInfo
+import io.imacheck.android.model.ProvenanceReport
+import io.imacheck.android.model.VideoFrameScore
+import io.imacheck.android.provenance.LocalProvenanceReader
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.zip.CRC32
+
+class ImaCheckCoreTest {
+
+    private val provenanceReader = LocalProvenanceReader()
+
+    // -------------------------------------------------------------------------
+    // 1. LocalProvenanceReader: ComfyUI PNG tEXt, C2PA caBX, EXIF/GPS Stripping
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun provenanceReader_detectsSyntheticComfyUiPngTextChunk() {
+        val workflowJson = """{"3":{"class_type":"KSampler","inputs":{"seed":42,"model":"ComfyUI_flux"}}}"""
+        val pngBytes = buildSyntheticPng(
+            extraChunks = listOf(
+                "tEXt" to ("workflow\u0000$workflowJson").toByteArray(StandardCharsets.UTF_8),
+            ),
+        )
+
+        val report = provenanceReader.inspectBytes(pngBytes)
+
+        assertEquals("png", report.format)
+        assertTrue("Expected PNG generation metadata flag", report.hasPngGenMetadata)
+        assertTrue("Expected aiVerified=true for ComfyUI PNG chunk", report.aiVerified)
+        assertEquals("ComfyUI", report.generatorName)
+        assertTrue(report.findings.any { it.kind == "png_ai_chunk" && it.isAiVerified })
+    }
+
+    @Test
+    fun provenanceReader_detectsSyntheticC2paCabxChunk() {
+        val cabxPayload = "jumb\u0000c2pa.assertions\u0000http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
+            .toByteArray(StandardCharsets.ISO_8859_1)
+        val pngBytes = buildSyntheticPng(
+            extraChunks = listOf("caBX" to cabxPayload),
+        )
+
+        val report = provenanceReader.inspectBytes(pngBytes)
+
+        assertEquals("png", report.format)
+        assertTrue("Expected hasC2pa=true for caBX chunk", report.hasC2pa)
+        assertEquals("trainedalgorithmicmedia", report.digitalSourceType)
+        assertTrue("Expected aiVerified=true for trainedAlgorithmicMedia", report.aiVerified)
+        assertTrue(report.findings.any { it.kind == "c2pa" && it.isAiVerified })
+    }
+
+    @Test
+    fun provenanceReader_detectsAndStripsExifAndGpsFromJpeg() {
+        val jpegWithExifGps = buildSyntheticJpegWithExifAndGps()
+
+        val before = provenanceReader.inspectBytes(jpegWithExifGps)
+        assertEquals("jpeg", before.format)
+        assertEquals("Leica M11", before.cameraMakeModel)
+        assertTrue("Expected GPS EXIF to be detected before stripping", before.hasGpsExif)
+
+        val stripped = provenanceReader.stripMetadataForContribution(jpegWithExifGps)
+        assertNotNull("Expected stripped JPEG bytes", stripped)
+
+        val after = provenanceReader.inspectBytes(stripped!!)
+        assertEquals("jpeg", after.format)
+        assertNull("Expected camera EXIF to be stripped", after.cameraMakeModel)
+        assertFalse("Expected GPS EXIF to be stripped", after.hasGpsExif)
+        assertTrue("Expected stripped output smaller than raw EXIF JPEG", stripped.size < jpegWithExifGps.size)
+    }
+
+    @Test
+    fun provenanceReader_stripsPngTextAndC2paChunksCleanly() {
+        val pngWithMeta = buildSyntheticPng(
+            extraChunks = listOf(
+                "tEXt" to "prompt\u0000{\"class_type\":\"CLIPTextEncode\"}".toByteArray(StandardCharsets.UTF_8),
+                "caBX" to "c2pa trainedAlgorithmicMedia".toByteArray(StandardCharsets.ISO_8859_1),
+            ),
+        )
+
+        val before = provenanceReader.inspectBytes(pngWithMeta)
+        assertTrue(before.hasC2pa)
+        assertTrue(before.hasPngGenMetadata)
+
+        val stripped = provenanceReader.stripMetadataForContribution(pngWithMeta)
+        assertNotNull(stripped)
+
+        val after = provenanceReader.inspectBytes(stripped!!)
+        assertEquals("png", after.format)
+        assertFalse("Expected caBX chunk stripped", after.hasC2pa)
+        assertFalse("Expected PNG gen metadata stripped", after.hasPngGenMetadata)
+        assertFalse("Expected aiVerified cleared after metadata strip", after.aiVerified)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Verdict Calibration Math
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun calibration_verifiedAiProvenanceOverridesLowMlScore() {
+        val provenance = ProvenanceReport(
+            format = "png",
+            hasPngGenMetadata = true,
+            generatorName = "ComfyUI",
+            aiVerified = true,
+            aiHint = true,
+            summary = "Verified AI provenance · ComfyUI",
+        )
+        val ml = MlScoreResult(
+            engineName = "ONNX Lite",
+            aiProbability = 0.12f,
+            confidence = 0.80f,
+            mediaType = MediaType.PHOTO,
+            delegateUsed = "NNAPI/NPU",
+            elapsedMs = 18L,
+        )
+
+        val verdict = OnnxDetectorEngine.calibrateVerdict(provenance, ml)
+
+        assertEquals(CalibratedState.VERIFIED_AI, verdict.state)
+        assertEquals("Verified AI", verdict.pillLabel)
+        assertEquals(99, verdict.aiPercent)
+    }
+
+    @Test
+    fun calibration_appliesThresholdsAndMetadataHintBoost() {
+        val cleanProv = ProvenanceReport(format = "jpeg")
+        val hintProv = ProvenanceReport(format = "jpeg", aiHint = true, generatorName = "Midjourney")
+
+        val likelyReal = OnnxDetectorEngine.calibrateVerdict(
+            cleanProv,
+            sampleMl(0.22f),
+        )
+        assertEquals(CalibratedState.LIKELY_REAL, likelyReal.state)
+        assertEquals("Likely Real", likelyReal.pillLabel)
+
+        val uncertain = OnnxDetectorEngine.calibrateVerdict(
+            cleanProv,
+            sampleMl(0.51f),
+        )
+        assertEquals(CalibratedState.UNCERTAIN, uncertain.state)
+
+        val likelyAi = OnnxDetectorEngine.calibrateVerdict(
+            cleanProv,
+            sampleMl(0.84f),
+        )
+        assertEquals(CalibratedState.LIKELY_AI, likelyAi.state)
+        assertEquals("Likely AI 84%", likelyAi.pillLabel)
+
+        // Hint boosts 0.52 + 0.22 = 0.74 -> LIKELY_AI
+        val hinted = OnnxDetectorEngine.calibrateVerdict(
+            hintProv,
+            sampleMl(0.52f),
+        )
+        assertEquals(CalibratedState.LIKELY_AI, hinted.state)
+        assertEquals(74, hinted.aiPercent)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Video Temporal Voting & Suspicious Segment Extraction
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun videoAggregator_computesUpToEightEvenlySpacedKeyframes() {
+        val timestamps = VideoTemporalAggregator.computeSampleTimestampsMs(durationMs = 20_000L)
+        assertEquals(8, timestamps.size)
+        assertTrue("Expected first sample inset from 0ms", timestamps.first() > 0L)
+        assertTrue("Expected last sample inset from end", timestamps.last() < 20_000L)
+        for (i in 1 until timestamps.size) {
+            assertTrue("Expected strictly increasing timestamps", timestamps[i] > timestamps[i - 1])
+        }
+
+        val shortClip = VideoTemporalAggregator.computeSampleTimestampsMs(durationMs = 600L)
+        assertEquals(listOf(300L), shortClip)
+    }
+
+    @Test
+    fun videoAggregator_trimmedMeanRejectsIsolatedOutliers() {
+        // One extreme outlier (0.99) and one low outlier (0.02) dropped in 6-frame trimmed mean
+        val probs = listOf(0.02f, 0.20f, 0.22f, 0.24f, 0.26f, 0.99f)
+        val trimmed = VideoTemporalAggregator.computeTrimmedMean(probs)
+        assertEquals(0.23f, trimmed, 0.001f)
+    }
+
+    @Test
+    fun videoAggregator_peakSuspicionVotingFlagsLocalizedDeepfakeSplice() {
+        // 8-frame video (16s) with a localized 3-frame AI splice from 6s to 10s
+        val frames = listOf(
+            frame(1_000L, 0.18f),
+            frame(3_000L, 0.21f),
+            frame(5_000L, 0.24f),
+            frame(7_000L, 0.86f),
+            frame(9_000L, 0.91f),
+            frame(11_000L, 0.82f),
+            frame(13_000L, 0.25f),
+            frame(15_000L, 0.19f),
+        )
+
+        val result = VideoTemporalAggregator.aggregate(frames, durationMs = 16_000L)
+
+        assertEquals(8, result.sampledFrames)
+        assertEquals(0.91f, result.peakAiProb, 0.001f)
+        assertEquals(CalibratedState.LIKELY_AI, result.verdict.state)
+        assertEquals(1, result.suspiciousSegments.size)
+        val seg = result.suspiciousSegments.first()
+        assertEquals(3, seg.frameCount)
+        assertEquals(0.91f, seg.peakAiProbability, 0.001f)
+        assertTrue("Expected segment start <= 7000ms", seg.startMs <= 7_000L)
+        assertTrue("Expected segment end >= 11000ms", seg.endMs >= 11_000L)
+    }
+
+    @Test
+    fun videoAggregator_realVideoYieldsLikelyRealAndNoSuspiciousSegments() {
+        val frames = List(8) { i ->
+            frame((i + 1) * 1_500L, 0.14f + (i % 3) * 0.03f)
+        }
+
+        val result = VideoTemporalAggregator.aggregate(frames, durationMs = 13_500L)
+
+        assertEquals(CalibratedState.LIKELY_REAL, result.verdict.state)
+        assertTrue("Expected zero suspicious segments for real video", result.suspiciousSegments.isEmpty())
+    }
+
+    @Test
+    fun videoAggregator_singleIsolatedSpikeProducesUncertainNotFalseAi() {
+        val frames = listOf(
+            frame(1_000L, 0.14f),
+            frame(3_000L, 0.16f),
+            frame(5_000L, 0.15f),
+            frame(7_000L, 0.88f), // single isolated glitch/transition spike
+            frame(9_000L, 0.15f),
+            frame(11_000L, 0.17f),
+            frame(13_000L, 0.14f),
+            frame(15_000L, 0.16f),
+        )
+
+        val result = VideoTemporalAggregator.aggregate(frames, durationMs = 16_000L)
+
+        assertEquals(CalibratedState.UNCERTAIN, result.verdict.state)
+        assertEquals(1, result.suspiciousSegments.size)
+        assertEquals(1, result.suspiciousSegments.first().frameCount)
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. 5-Update / 12-Hour Smart Model Update Policy
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun smartUpdatePolicy_respectsFiveUpdatesAndTwelveHourCadence() {
+        val now = 1_750_000_000_000L
+        val sixHoursAgo = now - (6L * 60L * 60L * 1000L)
+        val thirteenHoursAgo = now - (13L * 60L * 60L * 1000L)
+
+        val minorUpdateManifest = ModelManifestInfo(
+            latestVersion = "2.1.0",
+            updatesBehind = 2,
+            releaseNotes = "Minor calibration",
+            liteUrl = "https://models.imacheck.org/lite.onnx",
+            liteSha256 = "",
+            standardUrl = "https://models.imacheck.org/std.onnx",
+            standardSha256 = "",
+        )
+        val majorBehindManifest = minorUpdateManifest.copy(latestVersion = "2.5.0", updatesBehind = 5)
+
+        // Case A: <5 updates behind AND prompted 6h ago -> do NOT nag user
+        val recentPrefs = AppPreferences(
+            installedModelVersion = "2.0.0",
+            lastUpdatePromptAtMs = sixHoursAgo,
+        )
+        assertFalse(
+            "Should suppress banner when <5 updates behind and <12h since last prompt",
+            OnnxDetectorEngine.shouldShowSmartUpdateBanner(recentPrefs, minorUpdateManifest, nowMs = now),
+        )
+
+        // Case B: >=5 updates behind -> show banner immediately even if prompted 6h ago
+        assertTrue(
+            "Should show banner when >=5 updates behind regardless of 12h cooldown",
+            OnnxDetectorEngine.shouldShowSmartUpdateBanner(recentPrefs, majorBehindManifest, nowMs = now),
+        )
+
+        // Case C: <5 updates behind BUT >=12h elapsed -> show banner
+        val stalePrefs = recentPrefs.copy(lastUpdatePromptAtMs = thirteenHoursAgo)
+        assertTrue(
+            "Should show banner after 12h cooldown elapses",
+            OnnxDetectorEngine.shouldShowSmartUpdateBanner(stalePrefs, minorUpdateManifest, nowMs = now),
+        )
+
+        // Case D: Dismissed or already installed -> never show banner
+        val dismissedPrefs = stalePrefs.copy(dismissedUpdateVersion = "2.5.0")
+        assertFalse(
+            OnnxDetectorEngine.shouldShowSmartUpdateBanner(dismissedPrefs, majorBehindManifest, nowMs = now),
+        )
+        val installedPrefs = stalePrefs.copy(installedModelVersion = "2.5.0")
+        assertFalse(
+            OnnxDetectorEngine.shouldShowSmartUpdateBanner(installedPrefs, majorBehindManifest, nowMs = now),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers for spec-compliant synthetic PNG and JPEG+EXIF+GPS fixtures
+    // -------------------------------------------------------------------------
+
+    private fun sampleMl(prob: Float) = MlScoreResult(
+        engineName = "Builtin Forensic Scorer",
+        aiProbability = prob,
+        confidence = 0.72f,
+        mediaType = MediaType.PHOTO,
+        delegateUsed = "CPU",
+        elapsedMs = 15L,
+    )
+
+    private fun frame(timestampMs: Long, prob: Float): VideoFrameScore {
+        val state = when {
+            prob >= 0.68f -> CalibratedState.LIKELY_AI
+            prob <= 0.34f -> CalibratedState.LIKELY_REAL
+            else -> CalibratedState.UNCERTAIN
+        }
+        return VideoFrameScore(
+            timestampMs = timestampMs,
+            aiProbability = prob,
+            state = state,
+            mediaType = MediaType.PHOTO,
+            elapsedMs = 22L,
+        )
+    }
+
+    private fun buildSyntheticPng(extraChunks: List<Pair<String, ByteArray>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        // PNG magic signature
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+
+        // Minimal 1x1 RGB IHDR chunk
+        val ihdr = ByteBuffer.allocate(13).order(ByteOrder.BIG_ENDIAN).apply {
+            putInt(1) // width
+            putInt(1) // height
+            put(8)    // bit depth
+            put(2)    // color type: RGB
+            put(0)    // compression
+            put(0)    // filter
+            put(0)    // interlace
+        }.array()
+        writePngChunk(out, "IHDR", ihdr)
+
+        extraChunks.forEach { (type, data) ->
+            writePngChunk(out, type, data)
+        }
+
+        writePngChunk(out, "IEND", ByteArray(0))
+        return out.toByteArray()
+    }
+
+    private fun writePngChunk(out: ByteArrayOutputStream, type: String, data: ByteArray) {
+        val typeBytes = type.toByteArray(StandardCharsets.US_ASCII)
+        val lenBuf = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(data.size).array()
+        val crc = CRC32().apply {
+            update(typeBytes)
+            update(data)
+        }
+        val crcBuf = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(crc.value.toInt()).array()
+        out.write(lenBuf)
+        out.write(typeBytes)
+        out.write(data)
+        out.write(crcBuf)
+    }
+
+    /**
+     * Builds a minimal valid JPEG containing an APP1 EXIF segment with IFD0 Make="Leica",
+     * Model="M11", and a GPSInfo sub-IFD with Latitude/Longitude rationals (San Francisco).
+     */
+    private fun buildSyntheticJpegWithExifAndGps(): ByteArray {
+        val makeBytes = "Leica\u0000".toByteArray(StandardCharsets.US_ASCII) // 6 bytes
+        val ifd0Offset = 8
+        val ifd0Entries = 3
+        val makeOffset = ifd0Offset + 2 + ifd0Entries * 12 + 4 // 50
+        val gpsIfdOffset = makeOffset + makeBytes.size // 56
+        val gpsEntries = 4
+        val gpsLatOffset = gpsIfdOffset + 2 + gpsEntries * 12 + 4 // 110
+        val gpsLonOffset = gpsLatOffset + 24 // 134
+        val tiffSize = gpsLonOffset + 24 // 158
+
+        val tiff = ByteBuffer.allocate(tiffSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            // TIFF header
+            put('I'.code.toByte())
+            put('I'.code.toByte())
+            putShort(42)
+            putInt(ifd0Offset)
+
+            // IFD0 (offset 8)
+            putShort(ifd0Entries.toShort())
+            // Entry 1: Make (0x010F), ASCII (2), count 6, offset=makeOffset
+            putShort(0x010F)
+            putShort(2)
+            putInt(makeBytes.size)
+            putInt(makeOffset)
+            // Entry 2: Model (0x0110), ASCII (2), count 4, inline "M11\0"
+            putShort(0x0110)
+            putShort(2)
+            putInt(4)
+            put('M'.code.toByte())
+            put('1'.code.toByte())
+            put('1'.code.toByte())
+            put(0)
+            // Entry 3: GPSInfoIFDPointer (0x8825), LONG (4), count 1, offset=gpsIfdOffset
+            putShort(0x8825.toShort())
+            putShort(4)
+            putInt(1)
+            putInt(gpsIfdOffset)
+            // Next IFD0 offset = 0
+            putInt(0)
+
+            // Make string (offset 50)
+            put(makeBytes)
+
+            // GPS IFD (offset 56)
+            putShort(gpsEntries.toShort())
+            // GPSLatitudeRef (0x0001), ASCII (2), count 2, inline "N\0\0\0"
+            putShort(0x0001)
+            putShort(2)
+            putInt(2)
+            put('N'.code.toByte())
+            put(0)
+            put(0)
+            put(0)
+            // GPSLatitude (0x0002), RATIONAL (5), count 3, offset=gpsLatOffset
+            putShort(0x0002)
+            putShort(5)
+            putInt(3)
+            putInt(gpsLatOffset)
+            // GPSLongitudeRef (0x0003), ASCII (2), count 2, inline "W\0\0\0"
+            putShort(0x0003)
+            putShort(2)
+            putInt(2)
+            put('W'.code.toByte())
+            put(0)
+            put(0)
+            put(0)
+            // GPSLongitude (0x0004), RATIONAL (5), count 3, offset=gpsLonOffset
+            putShort(0x0004)
+            putShort(5)
+            putInt(3)
+            putInt(gpsLonOffset)
+            // Next GPS IFD offset = 0
+            putInt(0)
+
+            // GPSLatitude rationals: 37° 46' 30" (offset 110)
+            putInt(37); putInt(1)
+            putInt(46); putInt(1)
+            putInt(30); putInt(1)
+
+            // GPSLongitude rationals: 122° 25' 10" (offset 134)
+            putInt(122); putInt(1)
+            putInt(25); putInt(1)
+            putInt(10); putInt(1)
+        }.array()
+
+        val exifHeader = "Exif\u0000\u0000".toByteArray(StandardCharsets.US_ASCII)
+        val app1Length = 2 + exifHeader.size + tiff.size
+
+        val jpeg = ByteArrayOutputStream()
+        // SOI
+        jpeg.write(0xFF); jpeg.write(0xD8)
+        // APP1 (EXIF + GPS)
+        jpeg.write(0xFF); jpeg.write(0xE1)
+        jpeg.write((app1Length shr 8) and 0xFF)
+        jpeg.write(app1Length and 0xFF)
+        jpeg.write(exifHeader)
+        jpeg.write(tiff)
+        // Minimal SOS + dummy payload + EOI
+        jpeg.write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00))
+        jpeg.write(byteArrayOf(0x00, 0x11, 0x22))
+        jpeg.write(0xFF); jpeg.write(0xD9)
+        return jpeg.toByteArray()
+    }
+}

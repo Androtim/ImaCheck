@@ -42,7 +42,7 @@ function renderSiteRules(settings: ImaCheckSettings): void {
 
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
-    removeBtn.className = 'btn-ghost';
+    removeBtn.className = 'btn-outline';
     removeBtn.textContent = 'Remove';
     removeBtn.addEventListener('click', async () => {
       const latest = await getSettings();
@@ -93,7 +93,7 @@ async function initOptions(): Promise<void> {
   if (tierRadio) tierRadio.checked = true;
 
   modelStatus.textContent = settings.installedModelVersion
-    ? `Installed ONNX model: ${settings.installedModelTier ?? settings.modelTier} v${settings.installedModelVersion}`
+    ? `Installed: ${settings.installedModelFilename ?? `ONNX ${settings.installedModelTier ?? settings.modelTier}`} v${settings.installedModelVersion}${settings.installedModelSha256 ? ` (${settings.installedModelSha256.slice(0, 10)}…)` : ''}`
     : 'Using built-in zero-dependency Canvas 2D forensic + C2PA/PNG checker.';
 
   if (shouldShowSmartUpdateBanner(settings) && settings.latestManifest) {
@@ -156,10 +156,12 @@ async function initOptions(): Promise<void> {
     const dlResp = await sendRuntimeMessage<{
       version: string;
       tier: ModelTier;
+      filename: string;
+      sha256: string;
     }>({ type: 'DOWNLOAD_MODEL', tier: selectedTier });
 
     if (dlResp.ok) {
-      modelStatus.textContent = `Installed ONNX ${dlResp.data.tier} v${dlResp.data.version}`;
+      modelStatus.textContent = `Installed: ${dlResp.data.filename} v${dlResp.data.version} (sha256:${dlResp.data.sha256.slice(0, 10)}…)`;
       smartBanner.hidden = true;
     } else {
       modelStatus.textContent = dlResp.error;
@@ -185,6 +187,8 @@ async function initOptions(): Promise<void> {
     await updateSettings({
       installedModelVersion: null,
       installedModelTier: null,
+      installedModelFilename: null,
+      installedModelSha256: null,
     });
     modelStatus.textContent =
       'Cleared cached ONNX weights. Reverted to built-in forensic scorer.';

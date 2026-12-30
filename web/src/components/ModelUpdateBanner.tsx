@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, Sparkles, Wifi, X } from 'lucide-react';
-import {
-  evaluateModelUpdatePrompt,
-  type ModelTier,
-  type UpdatePromptDecision,
-} from '@imacheck/core';
+import { Download } from 'lucide-react';
+import { evaluateModelUpdatePrompt, type UpdatePromptDecision } from '@imacheck/core';
 import { useApp } from '../context/AppContext';
-import {
-  downloadAndCacheModel,
-  fetchModelManifestBundle,
-  type ManifestBundle,
-} from '../lib/api';
+import { fetchModelManifestBundle, type ManifestBundle } from '../lib/api';
 import { formatBytes } from '../lib/forensics';
+import { downloadAndCacheOnnxModel, type OnnxDownloadProgress } from '../lib/onnxRuntime';
 import { toLocalModelState } from '../lib/settings';
 
 export const ModelUpdateBanner: React.FC = () => {
   const { settings, updateSettings, isOnline, isOnWifi, pushToast } = useApp();
   const [bundle, setBundle] = useState<ManifestBundle | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [progressPct, setProgressPct] = useState(0);
+  const [progress, setProgress] = useState<OnnxDownloadProgress | null>(null);
 
   useEffect(() => {
     if (!isOnline) return;
@@ -38,6 +31,10 @@ export const ModelUpdateBanner: React.FC = () => {
 
   const decision: UpdatePromptDecision | null = useMemo(() => {
     if (!latestManifest || !bundle?.fromServer) return null;
+    // Never interrupt first-time idle visitor if they haven't dismissed/installed yet unless >= 5 updates behind or >= 12h elapsed after an installed version
+    if (!settings.hasCachedOnnxWeights && settings.installedModelSequence === 0) {
+      return null;
+    }
     const localState = toLocalModelState(settings, isOnWifi);
     return evaluateModelUpdatePrompt(localState, latestManifest, Date.now());
   }, [bundle?.fromServer, isOnWifi, latestManifest, settings]);
@@ -45,10 +42,6 @@ export const ModelUpdateBanner: React.FC = () => {
   if (!decision || !decision.shouldPrompt || !latestManifest) {
     return null;
   }
-
-  const handleSelectTier = (tier: ModelTier) => {
-    updateSettings({ modelTier: tier });
-  };
 
   const handleDismiss = () => {
     updateSettings({
@@ -59,25 +52,33 @@ export const ModelUpdateBanner: React.FC = () => {
 
   const handleDownload = async () => {
     setDownloading(true);
-    setProgressPct(5);
+    setProgress({
+      receivedBytes: 0,
+      totalBytes: latestManifest.sizeBytes,
+      percent: 4,
+      stage: 'fetching',
+    });
     try {
-      const result = await downloadAndCacheModel(latestManifest, settings, setProgressPct);
+      const result = await downloadAndCacheOnnxModel(latestManifest, settings, setProgress);
       updateSettings({
         installedModelVersion: latestManifest.version,
         installedModelSequence: latestManifest.sequenceNumber,
+        installedModelSha256: result.sha256,
+        installedModelSizeBytes: result.sizeBytes,
+        hasCachedOnnxWeights: true,
         lastModelPromptAtMs: Date.now(),
         dismissedModelVersion: null,
       });
       pushToast({
         tone: 'success',
-        title: `Local ${activeTier === 'standard' ? 'Standard' : 'Lite'} model updated`,
-        detail: `v${latestManifest.version} verified (${formatBytes(result.sizeBytes)}).`,
+        title: `ONNX ${activeTier === 'standard' ? 'Standard' : 'Lite'} v${latestManifest.version} verified`,
+        detail: `${formatBytes(result.sizeBytes)} · SHA-256 ${result.sha256.slice(0, 12)}…`,
       });
     } catch (err: unknown) {
       pushToast({
         tone: 'warning',
-        title: 'Model download interrupted',
-        detail: err instanceof Error ? err.message : 'Unable to download model artifact.',
+        title: 'Model update incomplete',
+        detail: err instanceof Error ? err.message : 'Unable to download .onnx artifact.',
       });
     } finally {
       setDownloading(false);
@@ -85,69 +86,47 @@ export const ModelUpdateBanner: React.FC = () => {
   };
 
   return (
-    <aside className="update-banner" aria-label="Local model update available">
+    <aside className="update-banner" aria-label="Local ONNX model update available">
       <div className="update-banner-inner">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-          <span className="badge badge-accent">
-            <Sparkles size={13} /> Model Update
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <span className="instrument-label" style={{ color: 'var(--text)' }}>
+            MODEL UPDATE · +{decision.updatesBehind} {decision.updatesBehind === 1 ? 'UPDATE' : 'UPDATES'}
           </span>
-          <span>
-            <strong>v{latestManifest.version}</strong> is available (
-            {decision.updatesBehind} update{decision.updatesBehind === 1 ? '' : 's'} ahead •{' '}
-            {formatBytes(latestManifest.sizeBytes)})
+          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {activeTier === 'standard' ? 'Standard' : 'Lite'} v{latestManifest.version} ·{' '}
+            {formatBytes(latestManifest.sizeBytes)}
           </span>
-          {settings.wifiOnly && (
-            <span className="badge" title="Wi-Fi only downloads enabled in Settings">
-              <Wifi size={12} /> Wi-Fi only
-            </span>
-          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <div className="mode-switch" role="group" aria-label="Model tier">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {downloading && progress ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px' }}>
+              <div className="meter-track" style={{ width: '110px' }}>
+                <div
+                  className="meter-fill"
+                  style={{ width: `${progress.percent}%`, transition: 'width 120ms linear' }}
+                />
+              </div>
+              <span className="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                {progress.percent}%
+              </span>
+            </div>
+          ) : (
             <button
               type="button"
-              aria-pressed={activeTier === 'lite'}
-              onClick={() => handleSelectTier('lite')}
-              disabled={downloading}
+              className="btn btn-primary btn-xs"
+              onClick={() => void handleDownload()}
             >
-              Lite (~12MB)
+              <Download size={13} strokeWidth={1.5} /> Update now
             </button>
-            <button
-              type="button"
-              aria-pressed={activeTier === 'standard'}
-              onClick={() => handleSelectTier('standard')}
-              disabled={downloading}
-            >
-              Standard (~32MB)
-            </button>
-          </div>
-
+          )}
           <button
             type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => void handleDownload()}
-            disabled={downloading}
-          >
-            {downloading ? (
-              <>
-                <RefreshCw size={14} /> {progressPct}%
-              </>
-            ) : (
-              <>
-                <Download size={14} /> Download Latest Model
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
+            className="btn btn-ghost btn-xs"
             onClick={handleDismiss}
-            aria-label="Dismiss model update prompt"
             disabled={downloading}
           >
-            <X size={16} />
+            Later (12h)
           </button>
         </div>
       </div>

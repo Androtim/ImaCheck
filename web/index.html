@@ -1,26 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
-        var stored = localStorage.getItem('imacheck-color-scheme');
-        if (stored === 'dark' || stored === 'light') {
-          document.querySelector('meta[name="color-scheme"]').content = stored;
-        }
-      } catch (e) {}
+        var pref = localStorage.getItem('imacheck-color-scheme') || 'light';
+        var resolved =
+          pref === 'dark' ||
+          (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+            ? 'dark'
+            : 'light';
+        document.documentElement.dataset.theme = resolved;
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.content = resolved;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
     </script>
-    <meta name="theme-color" content="#090d14" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#F6F5F0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)" />
     <meta
       name="description"
-      content="ImaCheck — Privacy-first, on-device AI image authenticity scanner with C2PA provenance inspection, live camera screen detection, and calibrated forensic verdicts."
+      content="ImaCheck — Forensic media authenticity inspector for C2PA Content Credentials and on-device neural analysis across images and video."
     />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <title>ImaCheck — Privacy-First AI Image Authenticity Inspector</title>
+    <title>ImaCheck — Media Authenticity Inspector</title>
   </head>
   <body>
     <div id="root"></div>

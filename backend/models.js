@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const BASELINE_MODELS = {
   lite: {
     id: 'baseline_lite_v0_1_0',
@@ -67,6 +70,33 @@ export const BASELINE_MODELS = {
   },
 };
 
+const manifestCache = new Map(); // manifestPath -> { mtimeMs, data }
+
+/**
+ * Reads public/models/manifest.json (cached by mtime) so /api/models/manifest
+ * serves the exact real SHA-256, sizeBytes, OpenFake held-out metrics, and downloadUrl.
+ */
+export function readDiskModelManifest(modelsDir) {
+  if (!modelsDir) return null;
+  const manifestPath = path.join(modelsDir, 'manifest.json');
+  try {
+    if (!fs.existsSync(manifestPath)) {
+      manifestCache.delete(manifestPath);
+      return null;
+    }
+    const stat = fs.statSync(manifestPath);
+    const cached = manifestCache.get(manifestPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs) {
+      return cached.data;
+    }
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifestCache.set(manifestPath, { mtimeMs: stat.mtimeMs, data: parsed });
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeModelManifest(record) {
   const releasedAtMs =
     typeof record.releasedAtMs === 'number'
@@ -75,7 +105,7 @@ export function normalizeModelManifest(record) {
       ? Date.parse(record.createdAt) || Date.now()
       : Date.now();
 
-  return {
+  const normalized = {
     id: record.id,
     version: record.version,
     tier: record.tier,
@@ -92,9 +122,58 @@ export function normalizeModelManifest(record) {
     createdAt: record.createdAt || new Date(releasedAtMs).toISOString(),
     releasedAtMs,
   };
+
+  if (record.opsetVersion !== undefined) normalized.opsetVersion = record.opsetVersion;
+  if (record.input !== undefined) normalized.input = record.input;
+  if (record.outputs !== undefined) normalized.outputs = record.outputs;
+  if (record.mediaTypes !== undefined) normalized.mediaTypes = record.mediaTypes;
+
+  return normalized;
 }
 
-export async function buildModelsManifestResponse(store, serverVersion) {
+function extractDiskTierEntry(diskManifest, tier) {
+  if (!diskManifest || typeof diskManifest !== 'object') return null;
+
+  const nested = diskManifest[tier] || diskManifest.models?.[tier];
+  if (nested && typeof nested === 'object' && nested.sha256 && nested.downloadUrl) {
+    return normalizeModelManifest({
+      id: nested.id || `disk_${tier}_${nested.version || '1.0.0'}`,
+      tier,
+      isActive: true,
+      sequenceNumber: nested.sequenceNumber ?? diskManifest.sequenceNumber ?? 1,
+      ...nested,
+    });
+  }
+
+  // Support flat single-model manifest.json for lite tier
+  if (tier === 'lite' && diskManifest.sha256 && diskManifest.downloadUrl) {
+    return normalizeModelManifest({
+      id: diskManifest.id || `disk_lite_${diskManifest.version || '1.0.0'}`,
+      tier: 'lite',
+      version: diskManifest.version || '1.0.0',
+      sequenceNumber: diskManifest.sequenceNumber ?? 1,
+      architecture: diskManifest.architecture || 'mobilenet_v3_small-multihead-fp32-onnx',
+      sizeBytes: diskManifest.sizeBytes ?? 0,
+      sha256: diskManifest.sha256,
+      downloadUrl: diskManifest.downloadUrl,
+      metrics: diskManifest.metrics || {},
+      includedSubmissionCount: diskManifest.includedSubmissionCount ?? 0,
+      revokedSubmissionIds: diskManifest.revokedSubmissionIds || [],
+      isActive: true,
+      releaseNotes: diskManifest.releaseNotes || '',
+      createdAt: diskManifest.createdAt,
+      releasedAtMs: diskManifest.releasedAtMs,
+      opsetVersion: diskManifest.opsetVersion,
+      input: diskManifest.input,
+      outputs: diskManifest.outputs,
+      mediaTypes: diskManifest.mediaTypes,
+    });
+  }
+
+  return null;
+}
+
+export async function buildModelsManifestResponse(store, serverVersion, modelsDir = null) {
   let versions = [];
   try {
     versions = await store.listModelVersions();
@@ -102,21 +181,48 @@ export async function buildModelsManifestResponse(store, serverVersion) {
     versions = [];
   }
 
+  const diskManifest = readDiskModelManifest(modelsDir);
+
   const pickActive = (tier) => {
+    const diskEntry = extractDiskTierEntry(diskManifest, tier);
     const tierVersions = versions.filter((v) => v.tier === tier);
-    const active =
+    const fsActiveRaw =
       tierVersions.find((v) => v.isActive) ||
-      tierVersions.sort((a, b) => (b.sequenceNumber || 0) - (a.sequenceNumber || 0))[0];
-    return normalizeModelManifest(active || BASELINE_MODELS[tier]);
+      [...tierVersions].sort((a, b) => (b.sequenceNumber || 0) - (a.sequenceNumber || 0))[0];
+    const fsActive = fsActiveRaw ? normalizeModelManifest(fsActiveRaw) : null;
+
+    if (fsActive && diskEntry) {
+      // Prefer Firestore published version when it is newer by sequenceNumber or release timestamp
+      const fsNewer =
+        (fsActive.sequenceNumber || 0) > (diskEntry.sequenceNumber || 0) ||
+        (fsActive.releasedAtMs || 0) > (diskEntry.releasedAtMs || 0);
+      return fsNewer ? fsActive : diskEntry;
+    }
+
+    if (fsActive) return fsActive;
+    if (diskEntry) return diskEntry;
+    return normalizeModelManifest(BASELINE_MODELS[tier]);
   };
 
   const lite = pickActive('lite');
   const standard = pickActive('standard');
   const teacher = pickActive('teacher');
 
+  const historyMap = new Map();
+  for (const v of versions) {
+    const norm = normalizeModelManifest(v);
+    historyMap.set(`${norm.tier}:${norm.version}`, norm);
+  }
+  for (const tier of ['lite', 'standard']) {
+    const diskEntry = extractDiskTierEntry(diskManifest, tier);
+    if (diskEntry && !historyMap.has(`${diskEntry.tier}:${diskEntry.version}`)) {
+      historyMap.set(`${diskEntry.tier}:${diskEntry.version}`, diskEntry);
+    }
+  }
+
   const history =
-    versions.length > 0
-      ? versions.map(normalizeModelManifest)
+    historyMap.size > 0
+      ? Array.from(historyMap.values()).sort((a, b) => (b.releasedAtMs || 0) - (a.releasedAtMs || 0))
       : [normalizeModelManifest(BASELINE_MODELS.lite), normalizeModelManifest(BASELINE_MODELS.standard)];
 
   return {

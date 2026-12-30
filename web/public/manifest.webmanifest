@@ -1,11 +1,11 @@
 {
-  "name": "ImaCheck — AI Image Inspector",
+  "name": "ImaCheck — Media Authenticity Inspector",
   "short_name": "ImaCheck",
-  "description": "Privacy-first on-device AI image provenance and forensic scanner.",
+  "description": "Local-first C2PA provenance and on-device neural media forensics for images and video.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090d14",
-  "theme_color": "#090d14",
+  "background_color": "#F6F5F0",
+  "theme_color": "#F6F5F0",
   "orientation": "any",
   "categories": ["utilities", "photo", "security"],
   "icons": [

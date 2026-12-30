@@ -72,6 +72,33 @@ data class VerdictResult(
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
+data class VideoFrameScore(
+    val timestampMs: Long,
+    val aiProbability: Float,
+    val state: CalibratedState,
+    val mediaType: MediaType,
+    val elapsedMs: Long,
+)
+
+data class SuspiciousSegment(
+    val startMs: Long,
+    val endMs: Long,
+    val peakAiProbability: Float,
+    val meanAiProbability: Float,
+    val frameCount: Int,
+)
+
+data class VideoScanResult(
+    val durationMs: Long,
+    val sampledFrames: Int,
+    val frameScores: List<VideoFrameScore>,
+    val suspiciousSegments: List<SuspiciousSegment>,
+    val trimmedMeanAiProb: Float,
+    val peakAiProb: Float,
+    val aggregatedAiProb: Float,
+    val verdict: VerdictResult,
+)
+
 data class ModelManifestInfo(
     val latestVersion: String,
     val updatesBehind: Int,

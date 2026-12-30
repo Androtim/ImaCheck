@@ -21,7 +21,20 @@ shared/node_modules/
 shared/src/
 shared/tests/
 
-# Caches, build metadata & test coverage (NEVER exclude root node_modules/ or web/dist/)
+# Non-Linux-x64 native prebuilds & dev-only dependencies (keep Linux x64 glibc onnxruntime-node & sharp)
+node_modules/onnxruntime-node/bin/napi-v6/darwin/
+node_modules/onnxruntime-node/bin/napi-v6/win32/
+node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/
+node_modules/@img/sharp-libvips-linuxmusl-x64/
+node_modules/@img/sharp-linuxmusl-x64/
+node_modules/@imacheck/core/node_modules/
+node_modules/@imacheck/core/src/
+node_modules/@imacheck/core/tests/
+node_modules/typescript/
+node_modules/bun-types/
+node_modules/@types/
+
+# Caches, build metadata & test coverage (NEVER exclude root node_modules/, web/dist/, or public/models/)
 node_modules/.cache/
 .cache/
 .turbo/

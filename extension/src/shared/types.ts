@@ -15,14 +15,23 @@ export interface SiteRuleMap {
   [hostname: string]: boolean;
 }
 
+export interface ModelArtifactSpec {
+  filename: string;
+  url: string;
+  sizeMb: number;
+  sha256: string;
+}
+
 export interface ModelManifestInfo {
   latestVersion: string;
   updatesBehind: number;
   releasedAt: string;
   liteUrl: string;
+  liteFilename: string;
   liteSizeMb: number;
   liteSha256: string;
   standardUrl: string;
+  standardFilename: string;
   standardSizeMb: number;
   standardSha256: string;
   releaseNotes: string;
@@ -32,11 +41,11 @@ export interface ImaCheckSettings {
   masterEnabled: boolean;
   defaultMode: ScanMode;
   modelTier: ModelTier;
-  /** Default public or user self-hosted Deep Check endpoint */
+  /** Default Cloud Run or user self-hosted base/endpoint URL */
   deepCheckServerUrl: string;
   /** Explicit consent required before auto-sending images in Auto Uncertain / Always Deep Check */
   deepCheckAutoConsent: boolean;
-  /** Optional model manifest endpoint for OTA updates */
+  /** Model manifest endpoint for OTA updates */
   modelManifestUrl: string;
   /** Contribute / feedback portal URL */
   contributeUrl: string;
@@ -45,6 +54,8 @@ export interface ImaCheckSettings {
   /** Installed ONNX model version (null = built-in forensic scorer) */
   installedModelVersion: string | null;
   installedModelTier: ModelTier | null;
+  installedModelFilename: string | null;
+  installedModelSha256: string | null;
   /** Smart update prompt tracking: show banner when >=5 updates behind or >=12h since last prompt */
   lastModelCheckAt: number;
   lastUpdatePromptAt: number;
@@ -52,9 +63,11 @@ export interface ImaCheckSettings {
   latestManifest: ModelManifestInfo | null;
 }
 
-export const DEFAULT_DEEP_CHECK_URL = 'https://api.imacheck.org/v1/deep-check';
-export const DEFAULT_MODEL_MANIFEST_URL = 'https://models.imacheck.org/manifest.json';
-export const DEFAULT_CONTRIBUTE_URL = 'https://imacheck.org/contribute';
+export const DEFAULT_SERVER_BASE_URL =
+  'https://imacheck-855271205467.europe-west1.run.app';
+export const DEFAULT_DEEP_CHECK_URL = DEFAULT_SERVER_BASE_URL;
+export const DEFAULT_MODEL_MANIFEST_URL = `${DEFAULT_SERVER_BASE_URL}/api/models/manifest`;
+export const DEFAULT_CONTRIBUTE_URL = `${DEFAULT_SERVER_BASE_URL}/contribute`;
 export const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 export const UPDATES_BEHIND_THRESHOLD = 5;
 
@@ -69,6 +82,8 @@ export const DEFAULT_SETTINGS: ImaCheckSettings = {
   siteOverrides: {},
   installedModelVersion: null,
   installedModelTier: null,
+  installedModelFilename: null,
+  installedModelSha256: null,
   lastModelCheckAt: 0,
   lastUpdatePromptAt: 0,
   updateBannerDismissedForVersion: null,
@@ -85,7 +100,7 @@ export interface ProvenanceFinding {
 
 export interface ProvenanceResult {
   checked: boolean;
-  format: 'jpeg' | 'png' | 'webp' | 'isobmff' | 'unknown';
+  format: 'jpeg' | 'png' | 'webp' | 'isobmff' | 'video' | 'unknown';
   hasC2pa: boolean;
   hasPngGenMetadata: boolean;
   digitalSourceType: string | null;
@@ -113,6 +128,16 @@ export interface ForensicResult {
   mediaType: MediaType;
   signals: ForensicSignals;
   elapsedMs: number;
+  embeddingDim?: number;
+}
+
+export interface VideoFrameSample {
+  frameIndex: number;
+  timestampSec: number;
+  aiProbability: number;
+  confidence: number;
+  mediaType: MediaType;
+  engine: 'onnx' | 'canvas-forensic';
 }
 
 export interface DeepCheckResult {
@@ -125,6 +150,7 @@ export interface DeepCheckResult {
 }
 
 export interface CalibratedVerdict {
+  targetKind: 'image' | 'video';
   state: CalibratedState;
   pillLabel: string;
   aiPercent: number;
@@ -133,6 +159,7 @@ export interface CalibratedVerdict {
   deepCheck: DeepCheckResult | null;
   modeUsed: ScanMode;
   explanation: string;
+  videoFrames?: VideoFrameSample[];
 }
 
 export interface TabScanStats {

@@ -14,6 +14,7 @@ import {
   signOutCurrentUser,
   verifyAuthenticatedConnectivity,
 } from '../lib/firebase';
+import { hydrateCachedOnnxSession } from '../lib/onnxRuntime';
 import {
   applyThemePreference,
   COLOR_SCHEME_KEY,
@@ -21,12 +22,35 @@ import {
   loadSettings,
   readStoredThemePreference,
   saveSettings,
-  toggleTwoStateColorScheme,
+  toggleHeaderColorScheme,
   type AppSettings,
   type ThemePreference,
 } from '../lib/settings';
 
-export type ActiveView = 'scan' | 'contribute' | 'admin' | 'settings';
+export type AppRoute = 'inspector' | 'contribute' | 'admin' | 'settings' | 'legal';
+
+export function routeFromPathname(pathname: string): AppRoute {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/contribute') return 'contribute';
+  if (clean === '/admin') return 'admin';
+  if (clean === '/settings') return 'settings';
+  if (clean === '/legal' || clean === '/privacy') return 'legal';
+  return 'inspector';
+}
+
+export function pathFromRoute(route: AppRoute, hash = ''): string {
+  const base =
+    route === 'contribute'
+      ? '/contribute'
+      : route === 'admin'
+        ? '/admin'
+        : route === 'settings'
+          ? '/settings'
+          : route === 'legal'
+            ? '/legal'
+            : '/';
+  return hash ? `${base}${hash.startsWith('#') ? hash : `#${hash}`}` : base;
+}
 
 export interface UserProfileDoc {
   ownerId: string;
@@ -60,8 +84,9 @@ export interface ToastMessage {
 }
 
 interface AppContextValue {
-  activeView: ActiveView;
-  setActiveView: (view: ActiveView) => void;
+  route: AppRoute;
+  urlHash: string;
+  navigate: (to: AppRoute | string, hash?: string) => void;
   user: User | null;
   authReady: boolean;
   profile: UserProfileDoc | null;
@@ -87,7 +112,12 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeView, setActiveView] = useState<ActiveView>('scan');
+  const [route, setRoute] = useState<AppRoute>(() =>
+    typeof window === 'undefined' ? 'inspector' : routeFromPathname(window.location.pathname),
+  );
+  const [urlHash, setUrlHash] = useState<string>(() =>
+    typeof window === 'undefined' ? '' : window.location.hash.replace(/^#/, ''),
+  );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfileDoc | null>(null);
@@ -110,10 +140,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5200);
+    }, 4800);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -128,16 +158,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
+  const navigate = useCallback((to: AppRoute | string, hash = '') => {
+    let targetPath: string;
+    let targetRoute: AppRoute;
+    let targetHash = hash.replace(/^#/, '');
+
+    if (to.startsWith('/')) {
+      const [p, h = ''] = to.split('#');
+      targetRoute = routeFromPathname(p || '/');
+      targetHash = targetHash || h;
+      targetPath = pathFromRoute(targetRoute, targetHash);
+    } else {
+      targetRoute = to as AppRoute;
+      targetPath = pathFromRoute(targetRoute, targetHash);
+    }
+
+    if (typeof window !== 'undefined') {
+      const currentFull = `${window.location.pathname}${window.location.hash}`;
+      if (currentFull !== targetPath) {
+        window.history.pushState({ route: targetRoute, hash: targetHash }, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    setRoute(targetRoute);
+    setUrlHash(targetHash);
+  }, []);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      setRoute(routeFromPathname(window.location.pathname));
+      setUrlHash(window.location.hash.replace(/^#/, ''));
+    };
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
+  }, []);
+
+  // Ensure theme attribute stays synced on mount & system change
+  useEffect(() => {
+    applyThemePreference(themePref);
+    if (themePref !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyThemePreference('system');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [themePref]);
+
   const setThemePref = useCallback((pref: ThemePreference) => {
     applyThemePreference(pref);
     setThemePrefState(pref);
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setThemePrefState((prev) => toggleTwoStateColorScheme(prev));
+    setThemePrefState((prev) => toggleHeaderColorScheme(prev));
   }, []);
 
-  // Cross-tab theme sync per Modern Web Guidance
+  // Cross-tab theme sync
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === COLOR_SCHEME_KEY) {
@@ -165,6 +244,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  // Hydrate cached ONNX weights if already downloaded previously
+  useEffect(() => {
+    void hydrateCachedOnnxSession(settings.modelTier).then((res) => {
+      if (res.ready && res.version) {
+        updateSettings({
+          hasCachedOnnxWeights: true,
+          installedModelVersion: res.version,
+          ...(res.sha256 ? { installedModelSha256: res.sha256 } : {}),
+          ...(res.sizeBytes > 0 ? { installedModelSizeBytes: res.sizeBytes } : {}),
+        });
+      }
+    });
+    // Run once on initial boot
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const settingsRef = useRef(settings);
   useEffect(() => {
     settingsRef.current = settings;
@@ -184,10 +279,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      // Connectivity check strictly inside onAuthStateChanged on authenticated path
       void verifyAuthenticatedConnectivity(nextUser.uid);
 
-      // Bootstrap/sync server-owned profile via authenticated GET /api/me
       void fetchCurrentUserMe(settingsRef.current).then((res) => {
         if (res.ok && res.profile) {
           setProfile(res.profile);
@@ -224,7 +317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthFallback({ visible: false, url: outcome.standaloneUrl, message: '' });
       pushToast({
         tone: 'success',
-        title: 'Signed in with Google',
+        title: 'Signed in',
         detail: outcome.user.email ?? outcome.user.displayName ?? undefined,
       });
       return outcome.user;
@@ -250,20 +343,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signOut = useCallback(async () => {
     await signOutCurrentUser();
     setProfile(null);
-    if (activeView === 'admin') setActiveView('scan');
     pushToast({ tone: 'info', title: 'Signed out' });
-  }, [activeView, pushToast]);
+  }, [pushToast]);
 
-  const openContributeWithDraft = useCallback((draft: PendingContributionDraft) => {
-    setPendingContribution(draft);
-    setActiveView('contribute');
-  }, []);
+  const openContributeWithDraft = useCallback(
+    (draft: PendingContributionDraft) => {
+      setPendingContribution(draft);
+      navigate('contribute');
+    },
+    [navigate],
+  );
 
   return (
     <AppContext.Provider
       value={{
-        activeView,
-        setActiveView,
+        route,
+        urlHash,
+        navigate,
         user,
         authReady,
         profile,

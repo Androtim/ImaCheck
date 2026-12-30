@@ -1,5 +1,10 @@
-const CACHE_NAME = 'imacheck-pwa-v1';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'imacheck-pwa-v3';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -17,7 +22,12 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME && !key.startsWith('imacheck-models-'))
+            .filter(
+              (key) =>
+                key !== CACHE_NAME &&
+                !key.startsWith('imacheck-models-') &&
+                !key.startsWith('imacheck-onnx-'),
+            )
             .map((key) => caches.delete(key)),
         ),
       )
@@ -32,15 +42,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API calls; fail cleanly when offline so local-first fallback activates immediately.
-  if (url.pathname.startsWith('/api/')) {
+  // Let API & binary ONNX model downloads bypass SW cache directly
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/models/')) {
     event.respondWith(
       fetch(request).catch(
         () =>
           new Response(
             JSON.stringify({
               error: 'offline',
-              message: 'Network unavailable. Local on-device scanner remains active.',
+              message: 'Network unavailable. Local on-device inspector remains active.',
             }),
             {
               status: 503,
@@ -52,7 +62,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: network-first with cached app shell fallback for offline PWA boot.
+  // SPA navigation routes (/ /contribute /admin /settings /legal)
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -66,7 +76,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: stale-while-revalidate.
+  // Network-first for test specimens so refreshed assets never serve stale cache
+  if (url.pathname.startsWith('/samples/')) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request)),
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)

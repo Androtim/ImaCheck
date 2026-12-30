@@ -80,8 +80,8 @@ async function initPopup(): Promise<void> {
   if (tierRadio) tierRadio.checked = true;
 
   modelStatus.textContent = settings.installedModelVersion
-    ? `Active: ONNX ${settings.installedModelTier ?? settings.modelTier} v${settings.installedModelVersion}`
-    : 'Active: Built-in zero-dep Canvas 2D forensic + C2PA/PNG checker';
+    ? `Active: ${settings.installedModelFilename ?? `ONNX ${settings.installedModelTier ?? settings.modelTier}`} v${settings.installedModelVersion}`
+    : 'Active: Built-in Canvas 2D forensic + C2PA/PNG checker';
 
   if (shouldShowSmartUpdateBanner(settings) && settings.latestManifest) {
     updateBanner.hidden = false;
@@ -144,11 +144,13 @@ async function initPopup(): Promise<void> {
     const dlResp = await sendRuntimeMessage<{
       version: string;
       tier: ModelTier;
+      filename: string;
       sizeBytes: number;
+      sha256: string;
     }>({ type: 'DOWNLOAD_MODEL', tier: latest.modelTier });
 
     if (dlResp.ok) {
-      modelStatus.textContent = `Installed ONNX ${dlResp.data.tier} v${dlResp.data.version}`;
+      modelStatus.textContent = `Installed: ${dlResp.data.filename} v${dlResp.data.version}`;
       updateBanner.hidden = true;
     } else {
       modelStatus.textContent = dlResp.error;

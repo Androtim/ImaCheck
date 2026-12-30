@@ -9,12 +9,23 @@ import {
   type ModelTier,
   type ProvenanceResult,
 } from '@imacheck/core';
+import { runLocalOnnxInference } from './onnxRuntime';
 
 export interface ForensicSignalMetric {
   id: string;
   label: string;
-  score: number; // 0..100 visual intensity
+  score: number; // 0..100
   detail: string;
+}
+
+export interface ProvenanceL2Summary {
+  state: 'valid_ai' | 'present_unverified' | 'absent';
+  statusLabel: string;
+  signer: string | null;
+  generator: string | null;
+  digitalSourceType: string | null;
+  timestamp: string | null;
+  cameraHint: string | null;
 }
 
 export interface LocalAnalysisBundle {
@@ -30,20 +41,24 @@ export interface LocalAnalysisBundle {
   strippedBytes: Uint8Array;
   embedding: number[];
   provenance: ProvenanceResult;
+  provenanceL2: ProvenanceL2Summary;
   localMl: MlPrediction;
   verdict: CombinedVerdict;
   forensicMetrics: ForensicSignalMetric[];
+  inferenceEngine: 'onnx' | 'fallback';
+  engineLabel: string;
+  evidenceDiscrepancy: boolean;
   sourceMode: 'upload' | 'camera';
   analyzedAtMs: number;
   durationMs: number;
 }
 
 export interface DetectedRect {
-  x: number; // normalized 0..1
-  y: number; // normalized 0..1
-  w: number; // normalized 0..1
-  h: number; // normalized 0..1
-  confidence: number; // 0..1
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  confidence: number;
 }
 
 function clamp01(n: number): number {
@@ -112,17 +127,79 @@ export async function createThumbnailDataUrl(
   if (!ctx) return '';
   ctx.drawImage(img, 0, 0, w, h);
   let dataUrl = canvas.toDataURL('image/jpeg', quality);
-  // Ensure under firebase-blueprint.json maxLength (100,000 chars)
   if (dataUrl.length > 92000) {
     dataUrl = canvas.toDataURL('image/jpeg', 0.5);
   }
   return dataUrl;
 }
 
-/**
- * Estimates the 5-class domain MediaType from raw RGBA statistics,
- * 64-dim forensic features, and capture source context.
- */
+export function extractProvenanceL2(provenance: ProvenanceResult): ProvenanceL2Summary {
+  const generator = provenance.generators.length > 0 ? provenance.generators.join(' · ') : null;
+  const cameraHint = provenance.cameraHints.length > 0 ? provenance.cameraHints.join(' · ') : null;
+
+  let digitalSourceType: string | null = null;
+  for (const claim of provenance.c2paClaims) {
+    if (/trainedAlgorithmicMedia/i.test(claim)) {
+      digitalSourceType = 'Trained Algorithmic Media (IPTC)';
+      break;
+    }
+    if (/c2pa\.ai_generated/i.test(claim)) {
+      digitalSourceType = 'c2pa.ai_generated';
+      break;
+    }
+  }
+  if (!digitalSourceType && provenance.hasStrongAiMetadata) {
+    digitalSourceType = 'Embedded Generator Parameters';
+  }
+
+  let signer: string | null = null;
+  let timestamp: string | null = null;
+  for (const sig of provenance.signals) {
+    if (!signer && sig.value && /signer[:=]/i.test(sig.value)) {
+      signer = sig.value.replace(/^.*signer[:=]\s*/i, '').slice(0, 80);
+    }
+    if (!timestamp && sig.value) {
+      const m = sig.value.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z?/);
+      if (m) timestamp = m[0];
+    }
+  }
+  if (!signer && provenance.hasC2pa) {
+    signer = 'Embedded C2PA Manifest';
+  }
+
+  if (provenance.hasVerifiedAiProvenance) {
+    return {
+      state: 'valid_ai',
+      statusLabel: 'Present · Signed AI',
+      signer,
+      generator,
+      digitalSourceType,
+      timestamp,
+      cameraHint,
+    };
+  }
+  if (provenance.hasC2pa || provenance.hasStrongAiMetadata) {
+    return {
+      state: 'present_unverified',
+      statusLabel: 'Present · Metadata Only',
+      signer,
+      generator,
+      digitalSourceType,
+      timestamp,
+      cameraHint,
+    };
+  }
+  return {
+    state: 'absent',
+    statusLabel: 'Absent',
+    signer: null,
+    generator: null,
+    digitalSourceType: null,
+    timestamp: null,
+    cameraHint,
+  };
+}
+
 function estimateMediaType(
   rgba: Uint8ClampedArray,
   width: number,
@@ -133,13 +210,14 @@ function estimateMediaType(
 ): { mediaType: MediaType; flatRatio: number; moireScore: number; sharpTextRatio: number } {
   const pixelCount = width * height;
   const stride = Math.max(1, Math.floor(pixelCount / 16000));
+  const step = Math.max(1, Math.round(Math.sqrt(stride)));
   let flatCount = 0;
   let highContrastEdges = 0;
   let highSatCount = 0;
   let sampleCount = 0;
 
-  for (let y = 1; y < height - 1; y += Math.max(1, Math.round(Math.sqrt(stride)))) {
-    for (let x = 1; x < width - 1; x += Math.max(1, Math.round(Math.sqrt(stride)))) {
+  for (let y = 1; y < height - 1; y += step) {
+    for (let x = 1; x < width - 1; x += step) {
       const idx = (y * width + x) * 4;
       const r = rgba[idx]!;
       const g = rgba[idx + 1]!;
@@ -176,17 +254,17 @@ function estimateMediaType(
   const sharpTextRatio = highContrastEdges / denom;
   const highSatRatio = highSatCount / denom;
 
-  // Features 44..55 encode JPEG 8x8 blockiness, 4x4 periodicity, 2x2 checkerboard energy
-  const periodicEnergy = Math.abs(features[48] ?? 0) + Math.abs(features[49] ?? 0) + Math.abs(features[52] ?? 0);
+  const periodicEnergy =
+    Math.abs(features[48] ?? 0) + Math.abs(features[49] ?? 0) + Math.abs(features[52] ?? 0);
   const moireScore = clamp01(periodicEnergy * 0.45);
 
   if (hintPhotoOfScreen || (sourceMode === 'camera' && moireScore > 0.42)) {
     return { mediaType: 'photo_of_screen', flatRatio, moireScore, sharpTextRatio };
   }
-  if (flatRatio > 0.46 && sharpTextRatio > 0.03) {
+  if (flatRatio > 0.46 && sharpTextRatio > 0.025) {
     return { mediaType: 'screenshot_ui', flatRatio, moireScore, sharpTextRatio };
   }
-  if (sharpTextRatio > 0.065 && flatRatio > 0.16 && flatRatio <= 0.46) {
+  if (sharpTextRatio > 0.06 && flatRatio > 0.16 && flatRatio <= 0.46) {
     return { mediaType: 'meme_text', flatRatio, moireScore, sharpTextRatio };
   }
   if (highSatRatio > 0.42 && flatRatio > 0.22) {
@@ -195,10 +273,6 @@ function estimateMediaType(
   return { mediaType: 'photo', flatRatio, moireScore, sharpTextRatio };
 }
 
-/**
- * Calibrated on-device Layer 1 forensic estimator operating on the canonical
- * 64-dimensional feature vector from `@imacheck/core`.
- */
 function scoreFromForensicFeatures(
   features: Float32Array,
   mediaType: MediaType,
@@ -207,12 +281,6 @@ function scoreFromForensicFeatures(
   flatRatio: number,
   moireScore: number,
 ): { mlPrediction: MlPrediction; metrics: ForensicSignalMetric[] } {
-  // Feature slices from extractLightweightImageFeatures:
-  // [0..15]: Multi-scale Laplacian high-frequency stats
-  // [16..27]: RGB noise residual variances & cross-channel correlations
-  // [28..43]: 8-bin Saturation + 8-bin Luminance histograms
-  // [44..55]: 8x8 JPEG blockiness, 4x4 grid periodicity, 2x2 checkerboard energy
-  // [56..63]: Spatial 4x4 patch heterogeneity & noise-floor quantiles
   let hfEnergy = 0;
   for (let i = 0; i < 16; i++) hfEnergy += Math.abs(features[i] ?? 0);
   hfEnergy /= 16;
@@ -235,46 +303,42 @@ function scoreFromForensicFeatures(
   for (let i = 56; i < 64; i++) patchHetero += Math.abs(features[i] ?? 0);
   patchHetero /= 8;
 
-  // Calibrated conservative logit that stays honest (never claims 99% from pixels alone).
-  // Smooth high-frequency rolloff + uniform noise floor + strong 2x2/4x4 grid artifacts push score higher;
-  // organic multi-scale variance + natural patch heterogeneity push score lower.
-  const smoothnessSignal = clamp01(1 - hfEnergy * 1.35);
-  const uniformitySignal = clamp01(1 - patchHetero * 1.4);
+  const smoothnessSignal = clamp01(1 - hfEnergy * 1.45);
+  const uniformitySignal = clamp01(1 - patchHetero * 1.5);
   const gridSignal = clamp01(gridArtifact * 1.8);
-  const chromaSignal = clamp01(0.5 + chromaCorr * 0.6);
+  const chromaSignal = clamp01(0.5 + chromaCorr * 0.55);
 
   let rawLogit =
-    (smoothnessSignal - 0.5) * 1.45 +
-    (uniformitySignal - 0.48) * 1.15 +
-    (gridSignal - 0.45) * 0.95 +
-    (chromaSignal - 0.5) * 0.55;
+    (smoothnessSignal - 0.52) * 1.55 +
+    (uniformitySignal - 0.5) * 1.2 +
+    (gridSignal - 0.45) * 0.9 +
+    (chromaSignal - 0.5) * 0.5;
 
-  // Dampen toward uncertain for difficult non-photo domains so we avoid false accusations
   if (mediaType === 'photo_of_screen' || mediaType === 'screenshot_ui' || mediaType === 'meme_text') {
-    rawLogit *= 0.55;
+    rawLogit *= 0.48;
   } else if (mediaType === 'art_3d_game') {
     rawLogit *= 0.72;
   }
 
   const aiProbability = clamp01(sigmoid(rawLogit));
-  // Conservative confidence reflects on-device statistical uncertainty
   const distanceFromHalf = Math.abs(aiProbability - 0.5);
-  const baseConf = mediaType === 'photo' ? 0.56 + distanceFromHalf * 0.72 : 0.42 + distanceFromHalf * 0.52;
+  const baseConf =
+    mediaType === 'photo' ? 0.56 + distanceFromHalf * 0.72 : 0.42 + distanceFromHalf * 0.52;
   const confidence = clamp01(Math.min(0.88, baseConf));
 
   const metrics: ForensicSignalMetric[] = [
     {
       id: 'hf_residual',
-      label: 'High-Frequency Texture Roll-off',
+      label: 'High-frequency texture roll-off',
       score: Math.round(smoothnessSignal * 100),
       detail:
         smoothnessSignal > 0.62
           ? 'Unusually smooth micro-texture relative to natural optical noise.'
-          : 'Micro-texture variance consistent with organic detail.',
+          : 'Micro-texture variance consistent with organic camera detail.',
     },
     {
       id: 'spatial_uniformity',
-      label: 'Noise-Floor Homogeneity',
+      label: 'Noise-floor homogeneity',
       score: Math.round(uniformitySignal * 100),
       detail:
         uniformitySignal > 0.6
@@ -283,20 +347,23 @@ function scoreFromForensicFeatures(
     },
     {
       id: 'grid_periodicity',
-      label: 'Upsampling & Grid Periodicity',
+      label: 'Upsampling & grid periodicity',
       score: Math.round(gridSignal * 100),
       detail:
         moireScore > 0.4
-          ? 'Periodic subpixel/grid pattern detected (possible screen capture or upscaler).'
+          ? 'Periodic subpixel/grid pattern detected (screen capture or upscaler).'
           : gridSignal > 0.58
-            ? 'Mild periodic 2x2 / 4x4 spatial artifacts observed.'
+            ? 'Mild periodic 2×2 / 4×4 spatial artifacts observed.'
             : 'No strong upsampling checkerboard periodicity detected.',
     },
     {
       id: 'chromatic_balance',
-      label: 'Cross-Channel Color Residual',
+      label: 'Cross-channel color residual',
       score: Math.round(chromaSignal * 100),
-      detail: `Color channel correlation index (${flatRatio > 0.4 ? 'high flat UI regions' : `saturation entropy ${satEntropy.toFixed(2)}`}).`,
+      detail:
+        flatRatio > 0.4
+          ? 'High flat UI/vector fill proportion.'
+          : `Saturation entropy ${satEntropy.toFixed(2)} bits.`,
     },
   ];
 
@@ -316,6 +383,92 @@ function scoreFromForensicFeatures(
       },
     },
     metrics,
+  };
+}
+
+export interface FrameAnalysisOutput {
+  localMl: MlPrediction;
+  embedding: number[];
+  metrics: ForensicSignalMetric[];
+  inferenceEngine: 'onnx' | 'fallback';
+  engineLabel: string;
+  latencyMs: number;
+}
+
+export async function analyzeRgbaFrame(options: {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  modelTier: ModelTier;
+  modelVersion: string;
+  sourceMode: 'upload' | 'camera';
+  hintPhotoOfScreen?: boolean;
+}): Promise<FrameAnalysisOutput> {
+  const started = performance.now();
+  const {
+    rgba,
+    width,
+    height,
+    modelTier,
+    modelVersion,
+    sourceMode,
+    hintPhotoOfScreen = false,
+  } = options;
+
+  const features = extractLightweightImageFeatures(rgba, width, height);
+  const { mediaType: heuristicMediaType, flatRatio, moireScore } = estimateMediaType(
+    rgba,
+    width,
+    height,
+    features,
+    sourceMode,
+    hintPhotoOfScreen,
+  );
+
+  const fallback = scoreFromForensicFeatures(
+    features,
+    heuristicMediaType,
+    modelTier,
+    modelVersion,
+    flatRatio,
+    moireScore,
+  );
+
+  // Attempt real onnxruntime-web inference when weights are downloaded in Cache API
+  const onnxResult = await runLocalOnnxInference(rgba, width, height, modelTier);
+  if (onnxResult) {
+    const resolvedMediaType: MediaType = hintPhotoOfScreen
+      ? 'photo_of_screen'
+      : heuristicMediaType === 'screenshot_ui' || heuristicMediaType === 'meme_text'
+        ? heuristicMediaType
+        : onnxResult.prediction.mediaType ?? heuristicMediaType;
+
+    const mlPred: MlPrediction = {
+      ...onnxResult.prediction,
+      mediaType: resolvedMediaType,
+      modelTier: onnxResult.modelTier,
+      modelVersion: onnxResult.modelVersion,
+      embedding: onnxResult.embedding.length === 64 ? onnxResult.embedding : Array.from(features),
+    };
+
+    const tierTitle = onnxResult.modelTier === 'standard' ? 'Standard' : 'Lite';
+    return {
+      localMl: mlPred,
+      embedding: Array.from(features),
+      metrics: fallback.metrics,
+      inferenceEngine: 'onnx',
+      engineLabel: `Neural ONNX · ${tierTitle} v${onnxResult.modelVersion}`,
+      latencyMs: onnxResult.latencyMs,
+    };
+  }
+
+  return {
+    localMl: fallback.mlPrediction,
+    embedding: Array.from(features),
+    metrics: fallback.metrics,
+    inferenceEngine: 'fallback',
+    engineLabel: 'Fast Local Fallback',
+    latencyMs: Math.max(1, Math.round(performance.now() - started)),
   };
 }
 
@@ -339,12 +492,11 @@ export async function analyzeImageLocally(options: {
     hintPhotoOfScreen = false,
   } = options;
 
-  // Layer 0: 100% local C2PA / PNG / XMP / EXIF provenance parsing
   const provenance = parseProvenance(bytes);
+  const provenanceL2 = extractProvenanceL2(provenance);
   const strippedBytes = stripSensitiveMetadata(bytes);
   const sha256 = await computeSha256Hex(strippedBytes);
 
-  // Decode & extract 64-dim forensic feature vector
   const img = await decodeImageElement(bytes, mimeType);
   const naturalWidth = img.naturalWidth || 1;
   const naturalHeight = img.naturalHeight || 1;
@@ -362,30 +514,27 @@ export async function analyzeImageLocally(options: {
   ctx.drawImage(img, 0, 0, w, h);
 
   const imageData = ctx.getImageData(0, 0, w, h);
-  const features = extractLightweightImageFeatures(imageData.data, w, h);
-
-  const { mediaType, flatRatio, moireScore } = estimateMediaType(
-    imageData.data,
-    w,
-    h,
-    features,
-    sourceMode,
-    hintPhotoOfScreen,
-  );
-
-  const { mlPrediction, metrics } = scoreFromForensicFeatures(
-    features,
-    mediaType,
+  const frameRes = await analyzeRgbaFrame({
+    rgba: imageData.data,
+    width: w,
+    height: h,
     modelTier,
     modelVersion,
-    flatRatio,
-    moireScore,
-  );
+    sourceMode,
+    hintPhotoOfScreen,
+  });
 
-  const verdict = combineVerdict(provenance, mlPrediction);
+  const verdict = combineVerdict(provenance, frameRes.localMl);
 
-  // Build preview + compact EXIF-stripped thumbnail
-  const previewDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  // Evidence Discrepancy Guard: cryptographic AI provenance vs low pixel score, or camera EXIF vs high AI pixel score
+  const evidenceDiscrepancy =
+    (provenance.hasVerifiedAiProvenance && frameRes.localMl.aiProbability < 0.38) ||
+    (!provenance.hasVerifiedAiProvenance &&
+      !provenance.hasStrongAiMetadata &&
+      provenance.cameraHints.length > 0 &&
+      frameRes.localMl.aiProbability >= 0.72);
+
+  const previewDataUrl = canvas.toDataURL('image/jpeg', 0.9);
   const strippedThumbnailDataUrl = await createThumbnailDataUrl(strippedBytes, mimeType, 280, 0.72);
 
   return {
@@ -399,11 +548,15 @@ export async function analyzeImageLocally(options: {
     strippedThumbnailDataUrl,
     rawBytes: bytes,
     strippedBytes,
-    embedding: Array.from(features),
+    embedding: frameRes.embedding,
     provenance,
-    localMl: mlPrediction,
+    provenanceL2,
+    localMl: frameRes.localMl,
     verdict,
-    forensicMetrics: metrics,
+    forensicMetrics: frameRes.metrics,
+    inferenceEngine: frameRes.inferenceEngine,
+    engineLabel: frameRes.engineLabel,
+    evidenceDiscrepancy,
     sourceMode,
     analyzedAtMs: Date.now(),
     durationMs: Math.max(1, Math.round(performance.now() - started)),
@@ -449,7 +602,6 @@ export function detectScreenRectangle(
       const mag = absGx + absGy;
 
       if (mag > 95) {
-        // Horizontal edges contribute to top/bottom borders; vertical edges to left/right borders
         if (absGy > absGx * 1.15) rowEnergy[y] += absGy;
         if (absGx > absGy * 1.15) colEnergy[x] += absGx;
         totalEdge += mag;
@@ -459,7 +611,6 @@ export function detectScreenRectangle(
 
   if (totalEdge < width * height * 2.5) return null;
 
-  // Find strongest top, bottom, left, right border peaks in outer 5%..45% margins
   const findPeak = (arr: Float32Array, start: number, end: number): { idx: number; val: number } => {
     let bestIdx = start;
     let bestVal = -1;
@@ -517,10 +668,19 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function formatTimecode(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00.0';
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
+}
+
 export const MEDIA_TYPE_LABELS: Record<MediaType, string> = {
   photo: 'Photograph',
   screenshot_ui: 'Screenshot / UI',
   meme_text: 'Meme / Text Overlay',
-  art_3d_game: '3D Render / Illustration / Game',
+  art_3d_game: 'Digital Art / 3D',
   photo_of_screen: 'Photo of Screen',
 };

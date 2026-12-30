@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import io.imacheck.android.ml.OnnxDetectorEngine
+import io.imacheck.android.ml.VideoFrameScanner
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ModelTier
 import io.imacheck.android.model.ScanMode
@@ -18,6 +19,8 @@ class ImaCheckApp : Application() {
 
     lateinit var detectorEngine: OnnxDetectorEngine
         private set
+    lateinit var videoFrameScanner: VideoFrameScanner
+        private set
     lateinit var provenanceReader: LocalProvenanceReader
         private set
     lateinit var prefsRepo: PreferencesRepository
@@ -26,6 +29,7 @@ class ImaCheckApp : Application() {
     override fun onCreate() {
         super.onCreate()
         detectorEngine = OnnxDetectorEngine(this)
+        videoFrameScanner = VideoFrameScanner(this, detectorEngine)
         provenanceReader = LocalProvenanceReader()
         prefsRepo = PreferencesRepository(this)
         ensureNotificationChannel()

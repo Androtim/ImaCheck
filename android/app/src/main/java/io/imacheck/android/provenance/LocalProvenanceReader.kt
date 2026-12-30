@@ -71,7 +71,10 @@ class LocalProvenanceReader {
                     isAiVerified = false,
                 )
             }
-            if (exif.latLong != null) {
+            if (exif.latLong != null ||
+                !exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE).isNullOrBlank() ||
+                !exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE).isNullOrBlank()
+            ) {
                 hasGpsExif = true
             }
             if (software.isNotEmpty()) {
@@ -192,15 +195,98 @@ class LocalProvenanceReader {
     /**
      * Strips ALL EXIF, GPS coordinates, XMP, ICC profile, and PNG text chunks by decoding
      * to a clean pixel Bitmap and re-encoding as stripped JPEG (quality 92) before any
-     * user-consented contribution upload.
+     * user-consented contribution upload. Falls back to lossless binary container stripping
+     * when Bitmap decoding is unavailable (e.g., headless JVM tests or exotic streams).
      */
     fun stripMetadataForContribution(rawBytes: ByteArray): ByteArray? {
-        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
-        return try {
-            stripBitmapForContribution(bitmap)
-        } finally {
-            bitmap.recycle()
+        val bitmap = runCatching {
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+        }.getOrNull()
+        if (bitmap != null) {
+            return try {
+                stripBitmapForContribution(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
         }
+        return stripMetadataBinary(rawBytes)
+    }
+
+    /**
+     * Pure-JVM container-level metadata stripper for JPEG (removes APP1–APP15 & COM segments
+     * carrying EXIF/GPS/XMP/C2PA/ICC) and PNG (removes tEXt, iTXt, zTXt, caBX, eXIf chunks).
+     */
+    fun stripMetadataBinary(rawBytes: ByteArray): ByteArray? {
+        return when (detectFormat(rawBytes)) {
+            "jpeg" -> stripJpegMetadata(rawBytes)
+            "png" -> stripPngMetadata(rawBytes)
+            else -> null
+        }
+    }
+
+    private fun stripJpegMetadata(bytes: ByteArray): ByteArray? {
+        if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return null
+        val out = ByteArrayOutputStream(bytes.size)
+        out.write(0xFF)
+        out.write(0xD8)
+        var offset = 2
+
+        while (offset + 1 < bytes.size) {
+            // Skip any fill 0xFF bytes before marker
+            while (offset < bytes.size && bytes[offset] != 0xFF.toByte()) {
+                offset++
+            }
+            if (offset + 1 >= bytes.size) break
+            while (offset + 1 < bytes.size && bytes[offset + 1] == 0xFF.toByte()) {
+                offset++
+            }
+            if (offset + 1 >= bytes.size) break
+
+            val marker = bytes[offset + 1].toInt() and 0xFF
+            // Start of Scan (SOS) or EOI: copy rest of entropy-coded bitstream verbatim
+            if (marker == 0xDA || marker == 0xD9) {
+                out.write(bytes, offset, bytes.size - offset)
+                return out.toByteArray()
+            }
+            // Standalone markers without length (RST0..RST7, TEM)
+            if (marker in 0xD0..0xD7 || marker == 0x01) {
+                out.write(bytes, offset, 2)
+                offset += 2
+                continue
+            }
+            if (offset + 3 >= bytes.size) break
+            val segLen = ((bytes[offset + 2].toInt() and 0xFF) shl 8) or (bytes[offset + 3].toInt() and 0xFF)
+            if (segLen < 2 || offset + 2 + segLen > bytes.size) break
+
+            // Strip APP1..APP15 (0xE1..0xEF: EXIF, GPS, XMP, JUMBF/C2PA, ICC, IPTC) and COM (0xFE)
+            // Keep APP0 (0xE0 JFIF) and all SOF/DQT/DHT/DRI segments
+            val shouldStrip = (marker in 0xE1..0xEF) || marker == 0xFE
+            if (!shouldStrip) {
+                out.write(bytes, offset, 2 + segLen)
+            }
+            offset += 2 + segLen
+        }
+        return out.toByteArray()
+    }
+
+    private fun stripPngMetadata(bytes: ByteArray): ByteArray? {
+        if (bytes.size < 8) return null
+        val strippedTypes = setOf("tEXt", "iTXt", "zTXt", "caBX", "eXIf", "iCCP")
+        val out = ByteArrayOutputStream(bytes.size)
+        out.write(bytes, 0, 8) // PNG signature
+        var offset = 8
+        while (offset + 12 <= bytes.size) {
+            val len = readUInt32BE(bytes, offset).toInt()
+            if (len < 0 || offset + 12 + len > bytes.size) break
+            val type = String(bytes, offset + 4, 4, StandardCharsets.US_ASCII)
+            val totalChunkLen = 12 + len
+            if (type !in strippedTypes) {
+                out.write(bytes, offset, totalChunkLen)
+            }
+            offset += totalChunkLen
+            if (type == "IEND") break
+        }
+        return out.toByteArray()
     }
 
     fun stripBitmapForContribution(bitmap: Bitmap): ByteArray {

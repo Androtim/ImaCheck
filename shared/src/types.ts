@@ -153,3 +153,32 @@ export interface SubmissionRecord {
   notes?: string;
   unlearned?: boolean;
 }
+
+export interface VideoFrameSample {
+  frameIndex: number;
+  timestampSec: number;
+  verdict: CombinedVerdict;
+  aiProbability: number;
+  mediaType: MediaType;
+  features?: number[];
+}
+
+export interface VideoSuspiciousSegment {
+  startSec: number;
+  endSec: number;
+  peakAiProbability: number;
+}
+
+export interface VideoDetectionResult {
+  verdict: VerdictBand;
+  aiProbability: number;
+  confidence: number;
+  frameCount: number;
+  suspiciousSegments: VideoSuspiciousSegment[];
+  frames: VideoFrameSample[];
+  dominantMediaType: MediaType;
+  provenance?: ProvenanceResult;
+  caveats: string[];
+  summary: string;
+}
+

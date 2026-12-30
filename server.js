@@ -8,6 +8,7 @@ import helmet from 'helmet';
 import { getRuntimeConfig } from './backend/config.js';
 import { createStore } from './backend/store.js';
 import { OnlineModelService } from './backend/onlineModel.js';
+import { OnnxInferenceEngine } from './backend/onnxEngine.js';
 import { PrivacyRateLimiter } from './backend/rateLimit.js';
 import { createAuthMiddleware } from './backend/auth.js';
 import { ValidationError } from './backend/validation.js';
@@ -31,7 +32,6 @@ function isOriginAllowed(origin, allowedOrigins) {
   if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
     return true;
   }
-  // Allow HTTPS Cloud Run / self-hosted origins cleanly for cross-origin extension & web clients
   if (origin.startsWith('https://')) {
     return true;
   }
@@ -42,6 +42,12 @@ export async function createApp(options = {}) {
   const config = options.config || getRuntimeConfig();
   const store = options.store || createStore(config);
   const onlineModel = options.onlineModel || new OnlineModelService();
+  const onnxEngine =
+    options.onnxEngine ||
+    new OnnxInferenceEngine({
+      modelsDir: config.modelsDir,
+      modelPath: config.onnxModelPath,
+    });
   const rateLimiter = options.rateLimiter || new PrivacyRateLimiter(config);
 
   // Only permit injecting a test tokenVerifier in local test memory mode (never on Cloud Run)
@@ -50,8 +56,9 @@ export async function createApp(options = {}) {
 
   const auth = createAuthMiddleware({ store, config, tokenVerifier });
 
-  // Hydrate AnalyticOnlineHead from approved/auto_approved Firestore submissions on startup
-  await onlineModel.hydrateFromStore(store);
+  // Hydrate AnalyticOnlineHead from approved/auto_approved Firestore submissions
+  // and eagerly load local ONNX model if present on disk.
+  await Promise.all([onlineModel.hydrateFromStore(store), onnxEngine.init()]);
 
   const app = express();
   app.disable('x-powered-by');
@@ -80,12 +87,15 @@ export async function createApp(options = {}) {
     })
   );
 
-  // Allow up to 15 MB JSON body to accommodate 10 MB binary image base64 encoding;
-  // decoded byte size is strictly enforced at <= 10 MB by decodeBase64Image().
-  app.use(express.json({ limit: '15mb' }));
+  // Allow up to 25 MB JSON payload for multi-keyframe video Deep Check (/api/deep-check-video);
+  // single-image endpoints strictly enforce <= 10 MB decoded image bytes.
+  app.use(express.json({ limit: '25mb' }));
 
   // Mount locked API contract routes
-  app.use('/api', createPublicRouter({ store, config, onlineModel, rateLimiter, auth }));
+  app.use(
+    '/api',
+    createPublicRouter({ store, config, onlineModel, onnxEngine, rateLimiter, auth })
+  );
   app.use('/api', createUserRouter({ store, config, onlineModel, auth }));
   app.use('/api/admin', createAdminRouter({ store, config, onlineModel, auth }));
 
@@ -98,7 +108,36 @@ export async function createApp(options = {}) {
     });
   });
 
-  // Static SPA hosting from web/dist with SPA fallback for non-/api GET routes
+  // Serve real binary .onnx models & manifest.json BEFORE web/dist static and SPA fallback!
+  app.use(
+    '/models',
+    express.static(config.modelsDir, {
+      index: false,
+      fallthrough: true,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('.onnx')) {
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+        } else if (filePath.endsWith('.json')) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Cache-Control', 'public, max-age=300');
+        }
+      },
+    })
+  );
+
+  // Missing /models/* paths MUST return HTTP 404 JSON — NEVER fall through to index.html!
+  app.use('/models', (_req, res) => {
+    return res.status(404).json({
+      ok: false,
+      error: 'Model file not found',
+      code: 'MODEL_NOT_FOUND',
+    });
+  });
+
+  // Static SPA hosting from web/dist with SPA fallback for non-/api, non-/models GET routes
   const webDistDir = config.webDistDir;
   const indexHtmlPath = path.join(webDistDir, 'index.html');
   app.use(
@@ -109,7 +148,7 @@ export async function createApp(options = {}) {
   );
 
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api')) return next();
+    if (req.path.startsWith('/api') || req.path.startsWith('/models')) return next();
     if (fs.existsSync(indexHtmlPath)) {
       return res.sendFile(indexHtmlPath);
     }
@@ -133,7 +172,7 @@ export async function createApp(options = {}) {
     if (err && (err.type === 'entity.too.large' || err.status === 413)) {
       return res.status(413).json({
         ok: false,
-        error: 'Request payload exceeds maximum allowed size (10 MB image limit).',
+        error: 'Request payload exceeds maximum allowed size.',
         code: 'PAYLOAD_TOO_LARGE',
       });
     }
@@ -154,11 +193,11 @@ export async function createApp(options = {}) {
     });
   });
 
-  return { app, store, onlineModel, config };
+  return { app, store, onlineModel, onnxEngine, config };
 }
 
 export async function startServer(options = {}) {
-  const { app, store, onlineModel, config } = await createApp(options);
+  const { app, store, onlineModel, onnxEngine, config } = await createApp(options);
   const port = options.port !== undefined ? options.port : config.port;
   const host = options.host || config.host;
 
@@ -167,7 +206,7 @@ export async function startServer(options = {}) {
       const address = server.address();
       const actualPort = typeof address === 'object' && address ? address.port : port;
       console.log(`ImaCheck server listening at http://localhost:${actualPort}`);
-      resolve({ server, port: actualPort, host, app, store, onlineModel, config });
+      resolve({ server, port: actualPort, host, app, store, onlineModel, onnxEngine, config });
     });
     server.on('error', reject);
   });

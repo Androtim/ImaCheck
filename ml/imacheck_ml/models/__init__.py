@@ -18,6 +18,21 @@ from imacheck_ml.models.multihead import (
     softmax_np,
 )
 
+from imacheck_ml.models.video_aggregator import (
+    LIKELY_AI_THRESHOLD,
+    UNCERTAIN_LOWER_THRESHOLD,
+    VIDEO_SUSPICIOUS_FRAME_THRESHOLD,
+    SuspiciousSegment,
+    VideoAggregationConfig,
+    VideoAggregationResult,
+    VideoFrameSample,
+    VideoTemporalAggregator,
+    aggregate_video_frames,
+    compute_top_quartile_mean,
+    compute_trimmed_mean,
+    extract_suspicious_segments,
+)
+
 __all__ = [
     "TIMM_AVAILABLE",
     "TORCH_AVAILABLE",
@@ -32,4 +47,16 @@ __all__ = [
     "GatekeeperDecision",
     "GatekeeperFeatures",
     "UIHeuristicGatekeeper",
+    "LIKELY_AI_THRESHOLD",
+    "UNCERTAIN_LOWER_THRESHOLD",
+    "VIDEO_SUSPICIOUS_FRAME_THRESHOLD",
+    "SuspiciousSegment",
+    "VideoAggregationConfig",
+    "VideoAggregationResult",
+    "VideoFrameSample",
+    "VideoTemporalAggregator",
+    "aggregate_video_frames",
+    "compute_top_quartile_mean",
+    "compute_trimmed_mean",
+    "extract_suspicious_segments",
 ]

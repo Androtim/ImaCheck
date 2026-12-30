@@ -1,17 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import {
   AnalyticOnlineHead,
+  IMAGENET_MEAN,
+  IMAGENET_STD,
   LIGHTWEIGHT_FEATURE_DIM,
+  ONNX_INPUT_SIZE,
+  aggregateVideoVerdicts,
   combineVerdict,
+  decodeOnnxOutputs,
   detectImageFormat,
   evaluateModelUpdatePrompt,
   extractLightweightImageFeatures,
   parseProvenance,
+  rgbaToNchwFloat32,
   shouldEscalateToDeepCheck,
   stripSensitiveMetadata,
   type LocalModelState,
+  type MediaType,
   type ModelManifest,
   type ProvenanceResult,
+  type VideoFrameSample,
 } from '../src/index.js';
 
 const encoder = new TextEncoder();
@@ -627,3 +635,201 @@ describe('AnalyticOnlineHead exact unlearning & lightweight image features', () 
     expect(f2[52]!).toBeGreaterThan(f1[52]!);
   });
 });
+
+describe('video temporal aggregation (aggregateVideoVerdicts)', () => {
+  const emptyProv: ProvenanceResult = {
+    format: 'unknown',
+    hasC2pa: false,
+    hasVerifiedAiProvenance: false,
+    hasStrongAiMetadata: false,
+    c2paClaims: [],
+    generators: [],
+    cameraHints: [],
+    pngTextEntries: {},
+    signals: [],
+    summary: 'None',
+  };
+
+  function makeFrame(
+    frameIndex: number,
+    timestampSec: number,
+    aiProbability: number,
+    mediaType: MediaType = 'photo',
+    provOverride?: Partial<ProvenanceResult>,
+  ): VideoFrameSample {
+    const prov = provOverride ? { ...emptyProv, ...provOverride } : emptyProv;
+    return {
+      frameIndex,
+      timestampSec,
+      aiProbability,
+      mediaType,
+      verdict: combineVerdict(prov, { aiProbability, mediaType }),
+    };
+  }
+
+  test('handles empty frames cleanly (UNCERTAIN without provenance, VERIFIED_AI with C2PA)', () => {
+    const emptyRes = aggregateVideoVerdicts([]);
+    expect(emptyRes.verdict).toBe('UNCERTAIN');
+    expect(emptyRes.frameCount).toBe(0);
+    expect(emptyRes.suspiciousSegments).toEqual([]);
+    expect(emptyRes.confidence).toBe(0);
+
+    const verifiedEmpty = aggregateVideoVerdicts([], {
+      ...emptyProv,
+      hasC2pa: true,
+      hasVerifiedAiProvenance: true,
+      generators: ['OpenAI'],
+    });
+    expect(verifiedEmpty.verdict).toBe('VERIFIED_AI');
+    expect(verifiedEmpty.aiProbability).toBeGreaterThanOrEqual(0.95);
+  });
+
+  test('classifies all-real video as LIKELY_REAL and resists 1 noisy outlier frame', () => {
+    const allReal = [0.1, 0.12, 0.08, 0.15, 0.11, 0.09, 0.14, 0.13].map((p, i) =>
+      makeFrame(i, i * 1.0, p),
+    );
+    const resReal = aggregateVideoVerdicts(allReal);
+    expect(resReal.verdict).toBe('LIKELY_REAL');
+    expect(resReal.aiProbability).toBeLessThan(0.35);
+    expect(resReal.suspiciousSegments).toEqual([]);
+
+    // 1 isolated noisy spike out of 10 frames should remain LIKELY_REAL due to trimmed mean + no consecutive bonus
+    const oneSpike = [0.1, 0.11, 0.12, 0.85, 0.09, 0.12, 0.1, 0.11, 0.13, 0.1].map(
+      (p, i) => makeFrame(i, i * 1.0, p),
+    );
+    const resSpike = aggregateVideoVerdicts(oneSpike);
+    expect(resSpike.verdict).toBe('LIKELY_REAL');
+    expect(resSpike.aiProbability).toBeLessThan(0.35);
+    expect(resSpike.suspiciousSegments.length).toBe(1);
+    expect(resSpike.suspiciousSegments[0]).toEqual({
+      startSec: 3,
+      endSec: 3,
+      peakAiProbability: 0.85,
+    });
+  });
+
+  test('classifies all-AI video as LIKELY_AI and catches spliced partial-AI clips', () => {
+    const allAi = [0.85, 0.9, 0.88, 0.92, 0.86, 0.91].map((p, i) =>
+      makeFrame(i, i * 0.5, p),
+    );
+    const resAi = aggregateVideoVerdicts(allAi);
+    expect(resAi.verdict).toBe('LIKELY_AI');
+    expect(resAi.aiProbability).toBeGreaterThanOrEqual(0.72);
+    expect(resAi.suspiciousSegments).toEqual([
+      { startSec: 0, endSec: 2.5, peakAiProbability: 0.92 },
+    ]);
+
+    // Spliced AI clip (frames 4..6 out of 10) inside mostly real footage, passed out of order
+    const splicedProbs = [0.12, 0.1, 0.11, 0.14, 0.9, 0.93, 0.89, 0.11, 0.1, 0.12];
+    const splicedFrames = splicedProbs
+      .map((p, i) => makeFrame(i, i * 1.5, p))
+      .reverse();
+    const resSpliced = aggregateVideoVerdicts(splicedFrames);
+    expect(resSpliced.verdict).toBe('LIKELY_AI');
+    expect(resSpliced.aiProbability).toBeGreaterThanOrEqual(0.72);
+    expect(resSpliced.suspiciousSegments).toEqual([
+      { startSec: 6.0, endSec: 9.0, peakAiProbability: 0.93 },
+    ]);
+    expect(resSpliced.caveats.some((c) => /spliced|segment/i.test(c))).toBe(true);
+  });
+
+  test('respects C2PA verified video provenance and adds caveats for art_3d_game / screenshot_ui', () => {
+    const frames = [0.15, 0.2, 0.18, 0.22].map((p, i) =>
+      makeFrame(i, i * 1.0, p, 'art_3d_game'),
+    );
+
+    const verified = aggregateVideoVerdicts(frames, {
+      ...emptyProv,
+      hasC2pa: true,
+      hasVerifiedAiProvenance: true,
+      generators: ['Google Imagen'],
+    });
+    expect(verified.verdict).toBe('VERIFIED_AI');
+    expect(verified.dominantMediaType).toBe('art_3d_game');
+    expect(verified.caveats.some((c) => /3D renders|video game/i.test(c))).toBe(true);
+
+    const uiFrames = [0.5, 0.52, 0.48, 0.55].map((p, i) =>
+      makeFrame(i, i * 1.0, p, 'screenshot_ui'),
+    );
+    const uiRes = aggregateVideoVerdicts(uiFrames);
+    expect(uiRes.dominantMediaType).toBe('screenshot_ui');
+    expect(uiRes.verdict).toBe('UNCERTAIN');
+    expect(uiRes.caveats.some((c) => /UI\/screen recordings/i.test(c))).toBe(true);
+  });
+});
+
+describe('ONNX tensor preprocessing & output decoding', () => {
+  test('rgbaToNchwFloat32 produces exact NCHW dimensions and ImageNet-normalized values', () => {
+    const w = 320;
+    const h = 240;
+    const rgba = new Uint8Array(w * h * 4);
+    const rByte = 200;
+    const gByte = 100;
+    const bByte = 50;
+    for (let i = 0; i < w * h; i++) {
+      rgba[i * 4] = rByte;
+      rgba[i * 4 + 1] = gByte;
+      rgba[i * 4 + 2] = bByte;
+      rgba[i * 4 + 3] = 255;
+    }
+
+    const tensor = rgbaToNchwFloat32(rgba, w, h);
+    const plane = ONNX_INPUT_SIZE * ONNX_INPUT_SIZE;
+    expect(tensor.length).toBe(3 * plane);
+
+    const expectedR = (rByte / 255 - IMAGENET_MEAN[0]) / IMAGENET_STD[0];
+    const expectedG = (gByte / 255 - IMAGENET_MEAN[1]) / IMAGENET_STD[1];
+    const expectedB = (bByte / 255 - IMAGENET_MEAN[2]) / IMAGENET_STD[2];
+
+    expect(tensor[0]!).toBeCloseTo(expectedR, 5);
+    expect(tensor[plane - 1]!).toBeCloseTo(expectedR, 5);
+    expect(tensor[plane]!).toBeCloseTo(expectedG, 5);
+    expect(tensor[2 * plane]!).toBeCloseTo(expectedB, 5);
+
+    // Center-crop verification on non-square image: red center square, blue side bars
+    const splitW = 200;
+    const splitH = 100;
+    const splitRgba = new Uint8Array(splitW * splitH * 4);
+    for (let y = 0; y < splitH; y++) {
+      for (let x = 0; x < splitW; x++) {
+        const idx = (y * splitW + x) * 4;
+        const inCenterSquare = x >= 50 && x < 150;
+        splitRgba[idx] = inCenterSquare ? 255 : 0;
+        splitRgba[idx + 1] = 0;
+        splitRgba[idx + 2] = inCenterSquare ? 0 : 255;
+        splitRgba[idx + 3] = 255;
+      }
+    }
+    const cropped = rgbaToNchwFloat32(splitRgba, splitW, splitH, 32);
+    const maxR = (1 - IMAGENET_MEAN[0]) / IMAGENET_STD[0];
+    const minB = (0 - IMAGENET_MEAN[2]) / IMAGENET_STD[2];
+    expect(cropped[0]!).toBeCloseTo(maxR, 4);
+    expect(cropped[2 * 32 * 32]!).toBeCloseTo(minB, 4);
+  });
+
+  test('decodeOnnxOutputs applies sigmoid, 5-class softmax summing to 1, and L2-normalizes embedding', () => {
+    const rawEmbedding = new Array<number>(64).fill(0).map((_, i) => i + 1);
+    const mediaLogits = [0.2, 0.5, -0.3, 2.4, 0.1]; // argmax index 3 -> 'art_3d_game'
+    const decoded = decodeOnnxOutputs(1.5, mediaLogits, rawEmbedding, 'v1.2.0-lite');
+
+    const expectedProb = 1 / (1 + Math.exp(-1.5));
+    expect(decoded.prediction.aiProbability).toBeCloseTo(expectedProb, 10);
+    expect(decoded.prediction.mediaType).toBe('art_3d_game');
+    expect(decoded.prediction.modelVersion).toBe('v1.2.0-lite');
+
+    const probSum = Object.values(decoded.mediaTypeProbabilities).reduce(
+      (acc, v) => acc + v,
+      0,
+    );
+    expect(probSum).toBeCloseTo(1.0, 10);
+    expect(decoded.mediaTypeProbabilities.art_3d_game).toBeGreaterThan(0.6);
+
+    expect(decoded.embedding.length).toBe(64);
+    const l2Norm = Math.sqrt(
+      decoded.embedding.reduce((acc, v) => acc + v * v, 0),
+    );
+    expect(l2Norm).toBeCloseTo(1.0, 10);
+    expect(decoded.prediction.embedding).toEqual(decoded.embedding);
+  });
+});
+

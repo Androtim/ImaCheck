@@ -1,8 +1,7 @@
 import type { ForensicResult, MediaType, ModelTier } from './types';
 
 /**
- * Minimal typed surface matching `onnxruntime-web` InferenceSession when the
- * user downloads an ONNX model + runtime or attaches `globalThis.ort`.
+ * Typed surface matching `onnxruntime-web` InferenceSession.
  */
 export interface OrtTensorLike {
   data: Float32Array;
@@ -14,7 +13,7 @@ export interface OrtSessionLike {
   outputNames: string[];
   run(
     feeds: Record<string, OrtTensorLike>,
-  ): Promise<Record<string, { data: Float32Array }>>;
+  ): Promise<Record<string, { data: Float32Array; dims?: number[] }>>;
 }
 
 export interface OrtGlobalLike {
@@ -33,6 +32,12 @@ export interface OrtGlobalLike {
 
 const DB_NAME = 'imacheck_models_db';
 const STORE_NAME = 'models';
+const MEDIA_TYPE_LABELS: readonly MediaType[] = [
+  'Photo',
+  'Screenshot/UI',
+  'Meme',
+  '3D/Game',
+];
 
 function openModelsDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -51,9 +56,17 @@ function openModelsDb(): Promise<IDBDatabase> {
 export interface CachedOnnxModel {
   tier: ModelTier;
   version: string;
+  filename: string;
   sha256: string;
   downloadedAt: number;
   bytes: ArrayBuffer;
+}
+
+export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export async function saveOnnxModelToCache(
@@ -67,6 +80,7 @@ export async function saveOnnxModelToCache(
     tx.onerror = () => reject(tx.error);
   });
   db.close();
+  cachedSession = null;
 }
 
 export async function loadOnnxModelFromCache(
@@ -88,6 +102,7 @@ export async function loadOnnxModelFromCache(
 }
 
 export async function clearOnnxModelCache(): Promise<void> {
+  cachedSession = null;
   try {
     const db = await openModelsDb();
     await new Promise<void>((resolve, reject) => {
@@ -103,8 +118,8 @@ export async function clearOnnxModelCache(): Promise<void> {
 }
 
 /**
- * Converts 224x224 RGBA ImageData into ImageNet-normalized NCHW Float32Array [1, 3, 224, 224]
- * matching the standard ONNX export pipeline in `ml/`.
+ * Converts RGBA ImageData into ImageNet-normalized NCHW Float32Array [1, 3, 224, 224]
+ * matching the exported ONNX checkpoint signature (`imacheck-lite-v1.0.0.onnx` / standard).
  */
 export function imageDataToNchwTensor(imageData: ImageData): Float32Array {
   const { width, height, data } = imageData;
@@ -128,18 +143,58 @@ export function imageDataToNchwTensor(imageData: ImageData): Float32Array {
   return out;
 }
 
-let cachedSession: { tier: ModelTier; session: OrtSessionLike } | null = null;
+function sigmoid(x: number): number {
+  return 1 / (1 + Math.exp(-x));
+}
+
+function resolveOutputTensor(
+  outputs: Record<string, { data: Float32Array; dims?: number[] }>,
+  outputNames: string[],
+  preferredNames: string[],
+  fallbackIndex: number,
+): Float32Array | null {
+  for (const name of preferredNames) {
+    const hit = outputs[name]?.data;
+    if (hit && hit.length > 0) return hit;
+  }
+  const byIndexName = outputNames[fallbackIndex];
+  if (byIndexName && outputs[byIndexName]?.data?.length) {
+    return outputs[byIndexName].data;
+  }
+  return null;
+}
+
+function decodeMediaTypeLogits(
+  logits: Float32Array | null,
+  fallback: MediaType,
+): MediaType {
+  if (!logits || logits.length < 4) return fallback;
+  let bestIdx = 0;
+  let bestVal = logits[0];
+  for (let i = 1; i < 4; i++) {
+    if (logits[i] > bestVal) {
+      bestVal = logits[i];
+      bestIdx = i;
+    }
+  }
+  return MEDIA_TYPE_LABELS[bestIdx] ?? fallback;
+}
+
+let cachedSession: {
+  tier: ModelTier;
+  version: string;
+  session: OrtSessionLike;
+} | null = null;
 
 /**
- * Optional `onnxruntime-web` hook.
- * If `globalThis.ort` is present AND a trained `.onnx` model has been cached in IndexedDB
- * for the requested tier, runs ONNX inference; otherwise returns `null` so the caller
- * seamlessly uses the built-in Canvas 2D forensic scorer.
+ * Real `onnxruntime-web` 3-output hook (`ai_logit`, `media_type_logits`, `embedding`).
+ * Verifies cached model SHA-256 on load, executes inference when `globalThis.ort` is present
+ * and an `.onnx` model is cached in IndexedDB, and falls back smoothly to `null` otherwise.
  */
 export async function tryRunOnnxHook(
   imageData: ImageData,
   tier: ModelTier,
-  mediaType: MediaType,
+  fallbackMediaType: MediaType,
   fallbackSignals: ForensicResult['signals'],
 ): Promise<ForensicResult | null> {
   const ort = (globalThis as unknown as { ort?: OrtGlobalLike }).ort;
@@ -152,39 +207,72 @@ export async function tryRunOnnxHook(
     if (!cachedSession || cachedSession.tier !== tier) {
       const model = await loadOnnxModelFromCache(tier);
       if (!model) return null;
+
+      if (model.sha256) {
+        const verifiedSha = await computeSha256Hex(model.bytes);
+        if (verifiedSha.toLowerCase() !== model.sha256.toLowerCase()) {
+          await clearOnnxModelCache();
+          return null;
+        }
+      }
+
       const session = await ort.InferenceSession.create(model.bytes, {
         executionProviders: ['webgpu', 'wasm'],
       });
-      cachedSession = { tier, session };
+      cachedSession = { tier, version: model.version, session };
     }
 
     const inputData = imageDataToNchwTensor(imageData);
     const inputName = cachedSession.session.inputNames[0] ?? 'input';
-    const outputName = cachedSession.session.outputNames[0] ?? 'logits';
     const tensor = new ort.Tensor('float32', inputData, [1, 3, 224, 224]);
     const outputs = await cachedSession.session.run({ [inputName]: tensor });
-    const logits = outputs[outputName]?.data;
-    if (!logits || logits.length === 0) return null;
 
-    // Supports either single-logit binary output or 2-class [real, ai] softmax
+    const outNames = cachedSession.session.outputNames;
+    const aiLogitData = resolveOutputTensor(
+      outputs,
+      outNames,
+      ['ai_logit', 'logits', 'output'],
+      0,
+    );
+    if (!aiLogitData || aiLogitData.length === 0) return null;
+
     let aiProb: number;
-    if (logits.length >= 2) {
-      const maxL = Math.max(logits[0], logits[1]);
-      const e0 = Math.exp(logits[0] - maxL);
-      const e1 = Math.exp(logits[1] - maxL);
+    if (aiLogitData.length >= 2) {
+      const maxL = Math.max(aiLogitData[0], aiLogitData[1]);
+      const e0 = Math.exp(aiLogitData[0] - maxL);
+      const e1 = Math.exp(aiLogitData[1] - maxL);
       aiProb = e1 / (e0 + e1);
     } else {
-      aiProb = 1 / (1 + Math.exp(-logits[0]));
+      aiProb = sigmoid(aiLogitData[0]);
     }
+
+    const mediaLogitsData = resolveOutputTensor(
+      outputs,
+      outNames,
+      ['media_type_logits', 'media_logits'],
+      1,
+    );
+    const resolvedMediaType = decodeMediaTypeLogits(
+      mediaLogitsData,
+      fallbackMediaType,
+    );
+
+    const embeddingData = resolveOutputTensor(
+      outputs,
+      outNames,
+      ['embedding', 'features'],
+      2,
+    );
 
     return {
       engine: 'onnx',
       modelTier: tier,
       aiProbability: Math.min(1, Math.max(0, aiProb)),
-      confidence: Math.min(1, 0.55 + Math.abs(aiProb - 0.5) * 0.9),
-      mediaType,
+      confidence: Math.min(1, 0.6 + Math.abs(aiProb - 0.5) * 0.8),
+      mediaType: resolvedMediaType,
       signals: fallbackSignals,
       elapsedMs: performance.now() - start,
+      embeddingDim: embeddingData?.length,
     };
   } catch {
     return null;

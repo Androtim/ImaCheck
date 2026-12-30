@@ -1,6 +1,6 @@
 {
   "name": "@imacheck/web",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,9 +10,13 @@
     "preview": "vite preview --host localhost --port 4173"
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.2.5",
+    "@fontsource/newsreader": "^5.2.5",
+    "@fontsource/plus-jakarta-sans": "^5.2.5",
     "@imacheck/core": "file:../shared",
     "firebase": "^11.4.0",
     "lucide-react": "^0.475.0",
+    "onnxruntime-web": "^1.21.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

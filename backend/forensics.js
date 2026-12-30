@@ -2,7 +2,11 @@ import {
   LIGHTWEIGHT_FEATURE_DIM,
   parseProvenance,
   combineVerdict,
+  aggregateVideoVerdicts,
 } from '@imacheck/core';
+
+const EU_AI_ACT_DISCLOSURE =
+  'Probabilistic forensic estimate only — not absolute proof or legal fact. Cryptographic provenance (C2PA/SynthID) is reported separately from statistical ML scores.';
 
 function clamp01(v) {
   if (!Number.isFinite(v)) return 0.5;
@@ -34,7 +38,7 @@ export function emptyProvenanceResult() {
 
 /**
  * Deterministic 64-dimensional byte-level forensic descriptor derived strictly in RAM
- * when a client invokes /api/deep-check with imageBase64 alone (without pre-extracted RGBA features).
+ * when a client invokes /api/deep-check with imageBase64 alone and ONNX isn't loaded or pixels aren't decodable.
  */
 export function extractDeterministicByteFeatures(bytes) {
   const vec = new Array(LIGHTWEIGHT_FEATURE_DIM).fill(0);
@@ -90,7 +94,6 @@ export function extractDeterministicByteFeatures(bytes) {
   const diffMean = diffSum * invCount;
   const diffVar = Math.max(0, diffSq * invCount - diffMean * diffMean);
 
-  // Shannon entropy across 16 coarse bins (normalized 0..1)
   let entropy = 0;
   for (let i = 0; i < 16; i++) {
     const p = hist16[i] * invCount;
@@ -107,7 +110,6 @@ export function extractDeterministicByteFeatures(bytes) {
     vec[32 + i] = blockCounts[i] > 0 ? blockMeans[i] / blockCounts[i] : 0;
   }
 
-  // Summary forensic statistics in dims 48..63
   vec[48] = mean;
   vec[49] = Math.sqrt(variance);
   vec[50] = diffMean;
@@ -117,12 +119,10 @@ export function extractDeterministicByteFeatures(bytes) {
   vec[54] = zeroCount * invCount;
   vec[55] = highCount * invCount;
   vec[56] = Math.min(1, Math.log10(n + 1) / 7);
-  // Format magic indicators (JPEG / PNG / WebP)
   vec[57] = n >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 ? 1 : 0;
   vec[58] = n >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 ? 1 : 0;
   vec[59] = n >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 && bytes[9] === 0x45 ? 1 : 0;
 
-  // Spatial gradient across 4 quarters of file payload
   for (let q = 0; q < 4; q++) {
     const a = vec[32 + q * 4];
     const b = vec[32 + q * 4 + 3];
@@ -133,9 +133,8 @@ export function extractDeterministicByteFeatures(bytes) {
 }
 
 /**
- * Calibrated Layer-2 Teacher/Forensic heuristic scorer over the 64-dim forensic feature vector
- * and optional provenance cues. Produces a conservative, calibrated base probability [0.08, 0.92]
- * before AnalyticOnlineHead adjustment so honest UNCERTAIN verdicts are preserved.
+ * Calibrated fallback forensic scorer over a 64-dim vector when ONNX inference is unavailable
+ * or when a client submits pre-extracted feature vectors without image pixels.
  */
 export function runBuiltinTeacherScorer(features, provenance, requestedMediaType) {
   let energy = 0;
@@ -163,7 +162,6 @@ export function runBuiltinTeacherScorer(features, provenance, requestedMediaType
   }
   energy /= 16;
 
-  // Calibrated linear logit centered near 0 so ambiguous inputs stay in UNCERTAIN
   const logit =
     0.55 * (smoothness - highFreq) +
     0.35 * (checkerboard - 0.35) +
@@ -186,7 +184,6 @@ export function runBuiltinTeacherScorer(features, provenance, requestedMediaType
 
 /**
  * Optionally forwards raw image bytes (base64) + features to a self-hosted Python ML Teacher worker.
- * Gracefully returns null if unconfigured or unavailable so Deep Check never crashes.
  */
 export async function callPythonMlWorker({ config, imageBase64, features, filename, mediaType }) {
   if (!config.pythonMlWorkerUrl) return null;
@@ -305,72 +302,103 @@ export async function checkGoogleVerifyAi({ config, imageBytes, filename }) {
 
 /**
  * Full ephemeral RAM-only Deep Check pipeline:
- * Layer 0 provenance -> Layer 2 Teacher (+ optional Python worker) -> AnalyticOnlineHead
- * -> Optional Google Verify AI (SynthID) -> Calibrated 4-state verdict with EU AI Act caveats.
+ * Layer 0 provenance -> Real ONNX Neural Inference (onnxruntime-node + sharp) ->
+ * Optional Python ML Teacher Worker -> AnalyticOnlineHead (RLS + k-NN) ->
+ * Optional Google Verify AI (SynthID) -> Calibrated 4-state verdict with EU AI Act caveats.
  */
 export async function runDeepCheckPipeline({
   config,
   onlineModel,
+  onnxEngine,
   imageBytes,
   imageBase64,
   features,
   filename,
   mediaType,
   localMl,
+  skipVerifyAi = false,
 }) {
   const startedAt = Date.now();
 
   // Layer 0: Provenance (in RAM only)
   const provenance = imageBytes ? parseProvenance(imageBytes) : emptyProvenanceResult();
 
-  // Feature vector (use client-provided 64-dim forensic features or derive deterministically in RAM)
-  let featureVec = features || (imageBytes ? extractDeterministicByteFeatures(imageBytes) : null);
+  // Layer 2a: Real neural network ONNX inference when raw image bytes are provided
+  let onnxPred = null;
+  if (imageBytes && onnxEngine) {
+    onnxPred = await onnxEngine.inferFromImageBuffer(imageBytes);
+  }
 
-  // Layer 2a: Optional self-hosted Python ML Worker
+  // Neural embedding takes priority when real ONNX ran; otherwise use client features or byte features
+  let featureVec =
+    (onnxPred && Array.isArray(onnxPred.embedding) && onnxPred.embedding.length === LIGHTWEIGHT_FEATURE_DIM
+      ? onnxPred.embedding
+      : null) ||
+    features ||
+    (imageBytes ? extractDeterministicByteFeatures(imageBytes) : null);
+
+  // Layer 2b: Optional self-hosted Python ML Teacher Worker
   const workerPred = await callPythonMlWorker({
     config,
     imageBase64,
     features: featureVec,
     filename,
-    mediaType,
+    mediaType: mediaType || onnxPred?.mediaType,
   });
 
   if (workerPred?.features) {
     featureVec = workerPred.features;
   }
 
-  // Layer 2b: Teacher / Forensic base score
-  const teacherPred =
+  // Layer 2c: Choose primary vision predictor (Python Teacher > Real ONNX Neural > Builtin Forensic)
+  const primaryPred =
     workerPred ||
-    runBuiltinTeacherScorer(featureVec, provenance, mediaType || localMl?.mediaType);
+    (onnxPred
+      ? {
+          aiProbability: onnxPred.aiProbability,
+          confidence: onnxPred.confidence,
+          mediaType: mediaType || onnxPred.mediaType || 'photo',
+          mediaTypeProbabilities: onnxPred.mediaTypeProbabilities,
+          modelVersion: onnxPred.modelVersion,
+          modelTier: onnxPred.modelTier,
+          provider: onnxPred.provider,
+        }
+      : runBuiltinTeacherScorer(featureVec, provenance, mediaType || localMl?.mediaType));
 
-  // Layer 2c: Analytic Online Head (RLS Ridge + Cosine k-NN with exact unlearning)
-  const onlineAdjustment = onlineModel.predict(featureVec, teacherPred.aiProbability);
+  // Layer 2d: Analytic Online Head (RLS Ridge + Cosine k-NN with exact unlearning)
+  const onlineAdjustment = onlineModel.predict(featureVec, primaryPred.aiProbability);
 
-  // Layer 2d: Optional Google Cloud Verify AI (SynthID)
-  const synthId = await checkGoogleVerifyAi({
-    config,
-    imageBytes,
-    filename,
-  });
+  // Layer 2e: Optional Google Cloud Verify AI (SynthID)
+  const synthId = skipVerifyAi
+    ? {
+        checked: false,
+        status: 'unavailable_fallback',
+        provider: 'Google SynthID',
+        fallbackUrl: 'https://synthid.com/',
+      }
+    : await checkGoogleVerifyAi({
+        config,
+        imageBytes,
+        filename,
+      });
 
   const deepCheckResult = {
     aiProbability: onlineAdjustment.aiProbability,
     confidence: clamp01(
       Math.max(
-        teacherPred.confidence,
+        primaryPred.confidence,
         onlineAdjustment.sampleCount > 0 ? Math.min(0.95, 0.55 + onlineAdjustment.maxSimilarity * 0.4) : 0
       )
     ),
     hasSynthId: Boolean(synthId.checked && synthId.detected),
     synthIdConfidence: synthId.checked ? synthId.confidence : undefined,
-    mediaType: teacherPred.mediaType,
-    modelVersion: teacherPred.modelVersion,
-    modelTier: 'teacher',
+    mediaType: primaryPred.mediaType,
+    modelVersion: primaryPred.modelVersion,
+    modelTier: primaryPred.modelTier,
     explanation:
       onlineAdjustment.sampleCount > 0
-        ? `Teacher model (${teacherPred.provider}) adjusted by Analytic Online Head (${onlineAdjustment.sampleCount} active samples).`
-        : `Server Teacher model (${teacherPred.provider}) forensic score.`,
+        ? `Vision model (${primaryPred.provider} v${primaryPred.modelVersion}) adjusted by Analytic Online Head (${onlineAdjustment.sampleCount} active samples).`
+        : `Server vision model (${primaryPred.provider} v${primaryPred.modelVersion}) forensic score.`,
     checkedAtMs: Date.now(),
   };
 
@@ -379,25 +407,22 @@ export async function runDeepCheckPipeline({
       ? {
           aiProbability: clamp01(localMl.aiProbability),
           confidence: clamp01(localMl.confidence ?? 0.6),
-          mediaType: localMl.mediaType || teacherPred.mediaType,
+          mediaType: localMl.mediaType || primaryPred.mediaType,
           modelVersion: localMl.modelVersion || 'local-client',
           modelTier: localMl.modelTier || 'lite',
         }
       : {
-          aiProbability: teacherPred.aiProbability,
-          confidence: teacherPred.confidence,
-          mediaType: teacherPred.mediaType,
-          modelVersion: teacherPred.modelVersion,
-          modelTier: 'teacher',
+          aiProbability: primaryPred.aiProbability,
+          confidence: primaryPred.confidence,
+          mediaType: primaryPred.mediaType,
+          modelVersion: primaryPred.modelVersion,
+          modelTier: primaryPred.modelTier,
         };
 
   const verdict = combineVerdict(provenance, localMlInput, deepCheckResult);
 
-  // EU AI Act probabilistic advisory disclosure
-  const euDisclosure =
-    'Probabilistic forensic estimate only — not absolute proof or legal fact. Cryptographic provenance (C2PA/SynthID) is reported separately from statistical ML scores.';
-  if (!verdict.caveats.includes(euDisclosure)) {
-    verdict.caveats.push(euDisclosure);
+  if (!verdict.caveats.includes(EU_AI_ACT_DISCLOSURE)) {
+    verdict.caveats.push(EU_AI_ACT_DISCLOSURE);
   }
 
   const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -405,17 +430,92 @@ export async function runDeepCheckPipeline({
   return {
     provenance,
     ml: {
-      baseAiProbability: teacherPred.aiProbability,
+      baseAiProbability: primaryPred.aiProbability,
       aiProbability: onlineAdjustment.aiProbability,
       confidence: deepCheckResult.confidence,
-      mediaType: teacherPred.mediaType,
-      modelVersion: teacherPred.modelVersion,
-      modelTier: teacherPred.modelTier,
-      provider: teacherPred.provider,
+      mediaType: primaryPred.mediaType,
+      mediaTypeProbabilities: primaryPred.mediaTypeProbabilities,
+      modelVersion: primaryPred.modelVersion,
+      modelTier: primaryPred.modelTier,
+      provider: primaryPred.provider,
     },
+    embedding: featureVec,
     synthId,
     onlineAdjustment,
     verdict,
+    latencyMs,
+  };
+}
+
+/**
+ * Full RAM-only Video Keyframe Deep Check pipeline:
+ * Evaluates 1..12 sampled keyframes through Layer 0 provenance + ONNX neural inference +
+ * AnalyticOnlineHead and aggregates temporal verdicts + suspicious segments via
+ * @imacheck/core aggregateVideoVerdicts().
+ */
+export async function runVideoDeepCheckPipeline({
+  config,
+  onlineModel,
+  onnxEngine,
+  frames,
+  filename,
+  containerProvenance,
+}) {
+  const startedAt = Date.now();
+  const frameSamples = [];
+  let synthId = {
+    checked: false,
+    status: 'unavailable_fallback',
+    provider: 'Google SynthID',
+    fallbackUrl: 'https://synthid.com/',
+  };
+
+  let verifyAiCheckedFrame = false;
+
+  for (const frame of frames) {
+    const shouldCheckVerifyAi =
+      !verifyAiCheckedFrame && Boolean(frame.imageBytes) && config.verifyAiEnabled;
+
+    const frameResult = await runDeepCheckPipeline({
+      config,
+      onlineModel,
+      onnxEngine,
+      imageBytes: frame.imageBytes || null,
+      imageBase64: frame.imageBase64,
+      features: frame.features || null,
+      filename: filename ? `${filename}#frame-${frame.frameIndex}` : `frame-${frame.frameIndex}`,
+      mediaType: frame.mediaType,
+      localMl: frame.localMl,
+      skipVerifyAi: !shouldCheckVerifyAi,
+    });
+
+    if (shouldCheckVerifyAi) {
+      verifyAiCheckedFrame = true;
+      synthId = frameResult.synthId;
+    }
+
+    // Explicitly release raw bytes reference for each frame as soon as scored
+    frame.imageBytes = null;
+
+    frameSamples.push({
+      frameIndex: frame.frameIndex,
+      timestampSec: frame.timestampSec,
+      verdict: frameResult.verdict,
+      aiProbability: frameResult.verdict.aiProbability,
+      mediaType: frameResult.verdict.mediaType,
+      features: frameResult.embedding,
+    });
+  }
+
+  const video = aggregateVideoVerdicts(frameSamples, containerProvenance || undefined);
+  if (!video.caveats.includes(EU_AI_ACT_DISCLOSURE)) {
+    video.caveats.push(EU_AI_ACT_DISCLOSURE);
+  }
+
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  return {
+    video,
+    synthId,
     latencyMs,
   };
 }

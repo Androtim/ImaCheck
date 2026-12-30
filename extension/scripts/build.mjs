@@ -45,26 +45,25 @@ function pngChunk(type, data) {
 }
 
 /**
- * Deterministically renders a crisp teal shield/check badge PNG of `size x size`.
+ * Deterministically renders a minimalist archival ink reticle/frame mark PNG (#161614 / #F7F6F2).
  */
 function renderDeterministicPng(size) {
   const raw = Buffer.alloc(size * (1 + size * 4));
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
-  const radius = size * 0.44;
-  const cornerR = size * 0.22;
+  const half = size * 0.45;
+  const cornerR = Math.max(1.5, size * 0.14);
 
   for (let y = 0; y < size; y++) {
     const rowStart = y * (1 + size * 4);
     raw[rowStart] = 0; // filter type 0
     for (let x = 0; x < size; x++) {
       const p = rowStart + 1 + x * 4;
-      // Rounded square SDF
-      const dx = Math.max(0, Math.abs(x - cx) - (radius - cornerR));
-      const dy = Math.max(0, Math.abs(y - cy) - (radius - cornerR));
+      const dx = Math.max(0, Math.abs(x - cx) - (half - cornerR));
+      const dy = Math.max(0, Math.abs(y - cy) - (half - cornerR));
       const dist = Math.hypot(dx, dy) - cornerR;
 
-      if (dist > 0.7) {
+      if (dist > 0.6) {
         raw[p] = 0;
         raw[p + 1] = 0;
         raw[p + 2] = 0;
@@ -72,24 +71,32 @@ function renderDeterministicPng(size) {
         continue;
       }
 
-      // Checkmark / lens accent in center
       const nx = (x - cx) / size;
       const ny = (y - cy) / size;
-      const inLens = Math.hypot(nx, ny) <= 0.26 && Math.hypot(nx, ny) >= 0.14;
-      const inCore = Math.hypot(nx, ny) <= 0.08;
+      const ax = Math.abs(nx);
+      const ay = Math.abs(ny);
+      const radial = Math.hypot(nx, ny);
+      const stroke = Math.max(0.06, 1.35 / size);
 
-      if (inLens || inCore) {
-        raw[p] = 240;
-        raw[p + 1] = 253;
-        raw[p + 2] = 250;
+      // Minimalist Leica-style viewfinder frame corners + optical center ring
+      const inCornerH =
+        ay >= 0.23 && ay <= 0.23 + stroke && ax >= 0.11 && ax <= 0.28;
+      const inCornerV =
+        ax >= 0.23 && ax <= 0.23 + stroke && ay >= 0.11 && ay <= 0.28;
+      const inRing = Math.abs(radial - 0.13) <= stroke * 0.72;
+
+      if (inCornerH || inCornerV || inRing) {
+        // Archival off-white reticle (#F7F6F2)
+        raw[p] = 247;
+        raw[p + 1] = 246;
+        raw[p + 2] = 242;
         raw[p + 3] = 255;
       } else {
-        // Teal gradient
-        const t = (x + y) / (2 * size);
-        raw[p] = Math.round(13 + t * 7);
-        raw[p + 1] = Math.round(118 + t * 66);
-        raw[p + 2] = Math.round(110 + t * 56);
-        raw[p + 3] = dist > -0.3 ? Math.round(255 * (0.7 - dist)) : 255;
+        // Archival matte charcoal ink (#161614)
+        raw[p] = 22;
+        raw[p + 1] = 22;
+        raw[p + 2] = 20;
+        raw[p + 3] = dist > -0.35 ? Math.round(255 * (0.65 - dist)) : 255;
       }
     }
   }
@@ -122,11 +129,11 @@ function createManifest(target) {
 
   const base = {
     manifest_version: 3,
-    name: 'ImaCheck — AI Image Verifier',
+    name: 'ImaCheck — AI Media Verifier',
     short_name: 'ImaCheck',
     version: pkg.version,
     description:
-      'Local-first AI image provenance (C2PA, PNG ComfyUI/SD, XMP) and on-device forensic verifier with calibrated page overlays.',
+      'Local-first AI image & video provenance (C2PA, PNG ComfyUI/SD, XMP) and on-device forensic verifier with unobtrusive corner pills.',
     icons,
     action: {
       default_title: 'ImaCheck AI Verifier',

@@ -17,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,12 +72,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.imacheck.android.camera.CameraScanScreen
 import io.imacheck.android.camera.VerdictSummaryCard
+import io.imacheck.android.camera.VideoScanResultCard
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ModelTier
 import io.imacheck.android.model.ScanMode
 import io.imacheck.android.model.VerdictResult
+import io.imacheck.android.model.VideoScanResult
 import io.imacheck.android.overlay.FloatingOverlayService
+import io.imacheck.android.ui.theme.ImaCheckTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,7 +101,7 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext as ImaCheckApp
 
         setContent {
-            MaterialTheme {
+            ImaCheckTheme {
                 val navController = rememberNavController()
                 val prefs by app.prefsRepo.state.collectAsState()
                 val overlayRunning by FloatingOverlayService.isRunning.collectAsState()
@@ -112,13 +117,25 @@ class MainActivity : ComponentActivity() {
                 )
 
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         TopAppBar(
-                            title = { Text("ImaCheck · On-Device Verifier") },
+                            title = {
+                                Text(
+                                    text = "ImaCheck · On-Device Verifier",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
                         )
                     },
                     bottomBar = {
-                        NavigationBar {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
                             destinations.forEach { dest ->
                                 NavigationBarItem(
                                     selected = currentRoute == dest.route,
@@ -556,13 +573,20 @@ private fun ContributeScreen(app: ImaCheckApp, prefs: AppPreferences) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var verdict by remember { mutableStateOf<VerdictResult?>(null) }
+    var videoScanResult by remember { mutableStateOf<VideoScanResult?>(null) }
     var strippedMessage by remember { mutableStateOf<String?>(null) }
+    var scanStatus by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
+            busy = true
+            videoScanResult = null
+            scanStatus = "Inspecting provenance & image pixels…"
             withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext
                 val prov = app.provenanceReader.inspectBytes(bytes)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext
                 try {
@@ -572,10 +596,33 @@ private fun ContributeScreen(app: ImaCheckApp, prefs: AppPreferences) {
                     strippedMessage = cleanBytes?.let {
                         "EXIF, GPS, and XMP stripped cleanly (${it.size / 1024} KB safe payload ready)."
                     }
+                    scanStatus = null
                 } finally {
                     bmp.recycle()
                 }
             }
+            busy = false
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            verdict = null
+            strippedMessage = null
+            scanStatus = "Extracting up to 8 evenly spaced keyframes…"
+            val res = app.videoFrameScanner.scanVideoUri(uri, prefs)
+            res.fold(
+                onSuccess = {
+                    videoScanResult = it
+                    scanStatus = null
+                },
+                onFailure = { err ->
+                    scanStatus = err.message ?: "Unable to scan selected video."
+                },
+            )
+            busy = false
         }
     }
 
@@ -586,26 +633,56 @@ private fun ContributeScreen(app: ImaCheckApp, prefs: AppPreferences) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Verify or Contribute Safely", style = MaterialTheme.typography.titleMedium)
+                Text("Verify Media or Contribute Safely", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Pick any image to inspect local provenance (C2PA / PNG / EXIF) and test automatic " +
-                        "EXIF/GPS stripping before contributing misclassified examples.",
+                    "Pick any image to inspect local provenance (C2PA / PNG / EXIF) with automatic EXIF/GPS stripping, " +
+                        "or pick a video to run 8-keyframe temporal analysis completely on-device.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { picker.launch("image/*") },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Select Image from Gallery")
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = { imagePicker.launch("image/*") },
+                    ) {
+                        Text("Pick Image")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = { videoPicker.launch("video/*") },
+                    ) {
+                        Text("Scan Video")
+                    }
+                }
+                scanStatus?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
 
+        videoScanResult?.let { v -> VideoScanResultCard(result = v) }
         verdict?.let { v -> VerdictSummaryCard(verdict = v) }
         strippedMessage?.let { msg ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Text(msg, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
             }
         }

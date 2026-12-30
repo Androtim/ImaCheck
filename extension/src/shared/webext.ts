@@ -1,4 +1,7 @@
 import {
+  DEFAULT_CONTRIBUTE_URL,
+  DEFAULT_DEEP_CHECK_URL,
+  DEFAULT_MODEL_MANIFEST_URL,
   DEFAULT_SETTINGS,
   type ImaCheckSettings,
   type RuntimeRequest,
@@ -25,10 +28,35 @@ export function getExtApi(): typeof chrome {
   throw new Error('WebExtension runtime API is unavailable in this context.');
 }
 
+function migrateLegacyDefaults(raw: Partial<ImaCheckSettings>): Partial<ImaCheckSettings> {
+  const out = { ...raw };
+  if (
+    out.deepCheckServerUrl &&
+    out.deepCheckServerUrl.includes('api.imacheck.org')
+  ) {
+    out.deepCheckServerUrl = DEFAULT_DEEP_CHECK_URL;
+  }
+  if (
+    out.modelManifestUrl &&
+    out.modelManifestUrl.includes('models.imacheck.org')
+  ) {
+    out.modelManifestUrl = DEFAULT_MODEL_MANIFEST_URL;
+  }
+  if (
+    out.contributeUrl &&
+    out.contributeUrl.includes('imacheck.org/contribute')
+  ) {
+    out.contributeUrl = DEFAULT_CONTRIBUTE_URL;
+  }
+  return out;
+}
+
 export async function getSettings(): Promise<ImaCheckSettings> {
   const ext = getExtApi();
   const stored = await ext.storage.local.get('settings');
-  const raw = (stored?.settings ?? {}) as Partial<ImaCheckSettings>;
+  const raw = migrateLegacyDefaults(
+    (stored?.settings ?? {}) as Partial<ImaCheckSettings>,
+  );
   return {
     ...DEFAULT_SETTINGS,
     ...raw,

@@ -8,17 +8,14 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   danger?: boolean;
   requireTypedPhrase?: string;
+  checkboxLabel?: string;
+  checkboxChecked?: boolean;
+  onCheckboxChange?: (checked: boolean) => void;
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }
 
-/**
- * Native <dialog> confirmation modal following Modern Web Guidance:
- * - Uses showModal() (no redundant role="dialog" or aria-modal)
- * - Focuses the safe Cancel action on open for destructive confirmations
- * - Supports click-outside light dismiss fallback on browsers without closedby
- */
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   title,
@@ -27,6 +24,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel = 'Cancel',
   danger = false,
   requireTypedPhrase,
+  checkboxLabel,
+  checkboxChecked = false,
+  onCheckboxChange,
   busy = false,
   onConfirm,
   onClose,
@@ -40,15 +40,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
     if (!dialog) return;
     if (open) {
       setTyped('');
-      if (!dialog.open) {
-        dialog.showModal();
-      }
+      if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
   }, [open]);
 
-  // Light-dismiss pointer-outside handler for browsers lacking closedby="any"
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -66,9 +63,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       pressedOutside = isOutside(e);
     };
     const onUp = (e: PointerEvent) => {
-      if (!busy && pressedOutside && isOutside(e)) {
-        dialog.close();
-      }
+      if (!busy && pressedOutside && isOutside(e)) dialog.close();
     };
     dialog.addEventListener('pointerdown', onDown);
     dialog.addEventListener('pointerup', onUp);
@@ -96,7 +91,21 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         <h1 id={titleId} className="dialog-title">
           {title}
         </h1>
-        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.92rem' }}>{description}</p>
+        <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '14px', lineHeight: 1.55 }}>
+          {description}
+        </p>
+
+        {checkboxLabel && onCheckboxChange && (
+          <label className="checkbox-row" style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={checkboxChecked}
+              onChange={(e) => onCheckboxChange(e.target.checked)}
+              disabled={busy}
+            />
+            <span>{checkboxLabel}</span>
+          </label>
+        )}
 
         {requireTypedPhrase && (
           <div className="field">
@@ -131,7 +140,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             disabled={busy || !phraseMatches}
             onClick={() => void onConfirm()}
           >
-            {busy ? 'Working…' : confirmLabel}
+            {busy ? 'Processing…' : confirmLabel}
           </button>
         </div>
       </div>

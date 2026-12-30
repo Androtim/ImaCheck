@@ -232,14 +232,14 @@ class FloatingOverlayService : Service() {
             setPadding(24, 14, 24, 14)
             background = GradientDrawable().apply {
                 cornerRadius = 999f
-                setColor(Color.parseColor("#E618181B"))
-                setStroke(2, Color.parseColor("#66FFFFFF"))
+                setColor(Color.parseColor("#EB181816"))
+                setStroke(2, Color.parseColor("#55DDD9CE"))
             }
         }
 
         val pillLabel = TextView(this).apply {
             text = "ImaCheck · Ready"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#F2F0EA"))
             textSize = 12.5f
             setOnClickListener {
                 isBreakdownExpanded = !isBreakdownExpanded
@@ -270,15 +270,15 @@ class FloatingOverlayService : Service() {
             visibility = View.GONE
             setPadding(24, 18, 24, 18)
             background = GradientDrawable().apply {
-                cornerRadius = 24f
-                setColor(Color.parseColor("#F2111827"))
-                setStroke(2, Color.parseColor("#334155"))
+                cornerRadius = 20f
+                setColor(Color.parseColor("#F2181816"))
+                setStroke(2, Color.parseColor("#2E2D29"))
             }
         }
 
         val detailTv = TextView(this).apply {
             text = "Tap Scan or enable Continuous Auto-Scan on allowlisted apps."
-            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextColor(Color.parseColor("#F2F0EA"))
             textSize = 12f
         }
 
@@ -435,14 +435,14 @@ class FloatingOverlayService : Service() {
 
         if (v == null) {
             pill.text = if (isContinuousAutoScan) "ImaCheck · Watching" else "ImaCheck · Paused"
-            bg?.setColor(Color.parseColor("#E618181B"))
+            bg?.setColor(Color.parseColor("#EB181816"))
         } else {
             pill.text = v.pillLabel
             val colorHex = when (v.state) {
-                CalibratedState.VERIFIED_AI -> "#EE991B1B"
-                CalibratedState.LIKELY_AI -> "#EEC2410C"
-                CalibratedState.UNCERTAIN -> "#EB713F12"
-                CalibratedState.LIKELY_REAL -> "#EB115E59"
+                CalibratedState.VERIFIED_AI -> "#EE992616"
+                CalibratedState.LIKELY_AI -> "#EEB83320"
+                CalibratedState.UNCERTAIN -> "#EEA16207"
+                CalibratedState.LIKELY_REAL -> "#EE1B6B46"
             }
             bg?.setColor(Color.parseColor(colorHex))
             breakdownDetailView?.text =

@@ -1,10 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { stripSensitiveMetadata } from '@imacheck/core';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import * as ort from 'onnxruntime-node';
+import {
+  stripSensitiveMetadata,
+  ONNX_INPUT_SIZE,
+  rgbaToNchwFloat32,
+} from '@imacheck/core';
 import { startServer, createApp } from '../server.js';
 import { getRuntimeConfig, isTestMemoryMode } from '../backend/config.js';
 import { MemoryStore } from '../backend/store.js';
+import { OnnxInferenceEngine } from '../backend/onnxEngine.js';
 
 process.env.IMACHECK_TEST_STORE = 'memory';
 
@@ -175,19 +185,21 @@ test('ImaCheck full end-to-end backend API, 2-tier approval, retroactive unlearn
     assert.equal(json.onlineHeadSamples, 0);
     assert.equal(json.verifyAiEnabled, false);
     assert.equal(json.firestoreConnected, true);
+    assert.equal(json.onnxLoaded, true);
+    assert.equal(json.onnxModelVersion, '1.0.0');
   }
 
-  // 2. Models manifest returns v0.1.0 baseline lite (~12MB MobileNetV4-S) & standard (~32MB ConvNeXt-Tiny)
+  // 2. Models manifest returns real trained v1.0.0 OpenFake ONNX artifact metadata
   {
     const { status, json } = await api(baseUrl, '/api/models/manifest');
     assert.equal(status, 200);
     assert.equal(json.ok, true);
     assert.equal(json.serverVersion, '0.1.0');
     assert.equal(json.lite.tier, 'lite');
-    assert.equal(json.lite.version, '0.1.0');
-    assert.match(json.lite.architecture, /mobilenetv4/i);
+    assert.equal(json.lite.version, '1.0.0');
+    assert.match(json.lite.architecture, /mobilenet/i);
+    assert.equal(json.lite.downloadUrl, '/models/imacheck-lite-v1.0.0.onnx');
     assert.equal(json.standard.tier, 'standard');
-    assert.match(json.standard.architecture, /convnext-tiny/i);
     assert.ok(Array.isArray(json.history) && json.history.length >= 2);
   }
 
@@ -642,3 +654,364 @@ test('ImaCheck full end-to-end backend API, 2-tier approval, retroactive unlearn
     assert.equal(fresh.onlineModel.hasSample(user1SubId), true);
   }
 });
+
+test('/models/* serves real binary ONNX with matching SHA-256, integrates manifest.json, and returns 404 JSON (never index.html) for missing models', async (t) => {
+  const tmpModelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imacheck-models-'));
+  const tmpWebDistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imacheck-webdist-'));
+  t.after(() => {
+    fs.rmSync(tmpModelsDir, { recursive: true, force: true });
+    fs.rmSync(tmpWebDistDir, { recursive: true, force: true });
+  });
+
+  // Put a sentinel SPA index.html in webDistDir to prove /models/* NEVER falls through to SPA HTML
+  fs.writeFileSync(
+    path.join(tmpWebDistDir, 'index.html'),
+    '<!doctype html><html><body>SPA_SENTINEL</body></html>',
+    'utf8'
+  );
+
+  // Write a real binary payload and exact SHA-256 manifest.json into tmpModelsDir
+  const binaryModelBytes = crypto.randomBytes(4096);
+  const expectedSha256 = crypto.createHash('sha256').update(binaryModelBytes).digest('hex');
+  const onnxFilename = 'imacheck-lite-v1.0.0.onnx';
+  fs.writeFileSync(path.join(tmpModelsDir, onnxFilename), binaryModelBytes);
+
+  const diskManifest = {
+    manifestVersion: 1,
+    version: '1.0.0',
+    sequenceNumber: 1,
+    tier: 'lite',
+    downloadUrl: `/models/${onnxFilename}`,
+    sizeBytes: binaryModelBytes.byteLength,
+    sha256: expectedSha256,
+    architecture: 'mobilenet_v3_small-multihead-fp32-onnx',
+    opsetVersion: 17,
+    metrics: {
+      accuracy: 0.925,
+      auroc: 0.974,
+      ece: 0.024,
+      fpr: 0.035,
+    },
+    createdAt: '2026-12-30T08:00:00.000Z',
+    releasedAtMs: Date.parse('2026-12-30T08:00:00.000Z'),
+    lite: {
+      id: 'imacheck_lite_v1_0_0',
+      version: '1.0.0',
+      tier: 'lite',
+      sequenceNumber: 1,
+      architecture: 'mobilenet_v3_small-multihead-fp32-onnx',
+      sizeBytes: binaryModelBytes.byteLength,
+      sha256: expectedSha256,
+      downloadUrl: `/models/${onnxFilename}`,
+      metrics: {
+        accuracy: 0.925,
+        auroc: 0.974,
+        ece: 0.024,
+        fpr: 0.035,
+      },
+      isActive: true,
+      createdAt: '2026-12-30T08:00:00.000Z',
+      releasedAtMs: Date.parse('2026-12-30T08:00:00.000Z'),
+    },
+  };
+  fs.writeFileSync(
+    path.join(tmpModelsDir, 'manifest.json'),
+    JSON.stringify(diskManifest, null, 2),
+    'utf8'
+  );
+
+  const store = new MemoryStore();
+  const config = {
+    ...getRuntimeConfig(),
+    testMemoryMode: true,
+    modelsDir: tmpModelsDir,
+    webDistDir: tmpWebDistDir,
+  };
+
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // 1. Missing /models/*.onnx MUST return HTTP 404 JSON, never index.html
+  const missingRes = await fetch(`${baseUrl}/models/non-existent-model.onnx`);
+  assert.equal(missingRes.status, 404);
+  assert.match(missingRes.headers.get('content-type') || '', /application\/json/i);
+  const missingJson = await missingRes.json();
+  assert.equal(missingJson.ok, false);
+  assert.equal(missingJson.error, 'Model file not found');
+
+  // 2. Existing .onnx serves exact binary with application/octet-stream, CORP cross-origin, Cache-Control, and matching SHA-256
+  const binRes = await fetch(`${baseUrl}/models/${onnxFilename}`);
+  assert.equal(binRes.status, 200);
+  assert.equal(binRes.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(binRes.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  assert.equal(binRes.headers.get('cache-control'), 'public, max-age=3600');
+  const downloadedBuf = Buffer.from(await binRes.arrayBuffer());
+  assert.equal(downloadedBuf.byteLength, binaryModelBytes.byteLength);
+  const downloadedSha = crypto.createHash('sha256').update(downloadedBuf).digest('hex');
+  assert.equal(downloadedSha, expectedSha256);
+
+  // 3. /api/models/manifest returns the exact real SHA-256, sizeBytes, OpenFake metrics, and downloadUrl
+  const manifestRes = await api(baseUrl, '/api/models/manifest');
+  assert.equal(manifestRes.status, 200);
+  assert.equal(manifestRes.json.lite.version, '1.0.0');
+  assert.equal(manifestRes.json.lite.sha256, expectedSha256);
+  assert.equal(manifestRes.json.lite.sizeBytes, binaryModelBytes.byteLength);
+  assert.equal(manifestRes.json.lite.downloadUrl, `/models/${onnxFilename}`);
+  assert.equal(manifestRes.json.lite.metrics.auroc, 0.974);
+  assert.equal(manifestRes.json.lite.metrics.accuracy, 0.925);
+
+  // 4. Non-/models, non-/api route still serves SPA index.html cleanly
+  const spaRes = await fetch(`${baseUrl}/inspector`);
+  assert.equal(spaRes.status, 200);
+  const spaHtml = await spaRes.text();
+  assert.match(spaHtml, /SPA_SENTINEL/);
+});
+
+test('OnnxInferenceEngine decodes real PNG via sharp + rgbaToNchwFloat32 + ort.Tensor and feeds 64-dim neural embedding into AnalyticOnlineHead', async (t) => {
+  // Generate a real 64x64 PNG image in RAM with sharp
+  const pngBuffer = await sharp({
+    create: {
+      width: 64,
+      height: 64,
+      channels: 4,
+      background: { r: 120, g: 180, b: 90, alpha: 1 },
+    },
+  })
+    .png()
+    .toBuffer();
+
+  // Verify sharp -> rgbaToNchwFloat32 -> onnxruntime-node Tensor directly
+  const rgba = await sharp(pngBuffer)
+    .ensureAlpha()
+    .resize(ONNX_INPUT_SIZE, ONNX_INPUT_SIZE, { fit: 'cover' })
+    .raw()
+    .toBuffer();
+  const nchw = rgbaToNchwFloat32(rgba, ONNX_INPUT_SIZE, ONNX_INPUT_SIZE, ONNX_INPUT_SIZE);
+  const tensor = new ort.Tensor('float32', nchw, [1, 3, ONNX_INPUT_SIZE, ONNX_INPUT_SIZE]);
+  assert.deepEqual(tensor.dims, [1, 3, 224, 224]);
+  assert.equal(tensor.data.length, 3 * 224 * 224);
+
+  // Wire a deterministic ORT-compatible session into OnnxInferenceEngine to verify the full pipeline
+  const engine = new OnnxInferenceEngine({ modelsDir: os.tmpdir() });
+  const neuralEmb = new Float32Array(64);
+  for (let i = 0; i < 64; i++) neuralEmb[i] = i % 2 === 0 ? 0.25 : -0.15;
+
+  let capturedInputDims = null;
+  engine.loaded = true;
+  engine.modelVersion = '1.0.0-test';
+  engine.architecture = 'mobilenet_v3_small-multihead-fp32-onnx';
+  engine.session = {
+    inputNames: ['input'],
+    outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+    async run(feeds) {
+      capturedInputDims = feeds.input.dims;
+      return {
+        ai_logit: { data: new Float32Array([2.2]) }, // sigmoid(2.2) ~= 0.90
+        media_type_logits: { data: new Float32Array([0.1, 0.2, 0.0, 3.1, -0.5]) }, // art_3d_game
+        embedding: { data: neuralEmb },
+      };
+    },
+  };
+
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    onnxEngine: engine,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // Health reports onnxLoaded: true and onnxModelVersion
+  const health = await api(baseUrl, '/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.onnxLoaded, true);
+  assert.equal(health.json.onnxModelVersion, '1.0.0-test');
+
+  // Deep check runs real sharp + rgbaToNchwFloat32 + ONNX session + AnalyticOnlineHead
+  const deepRes = await api(baseUrl, '/api/deep-check', {
+    method: 'POST',
+    body: {
+      imageBase64: `data:image/png;base64,${pngBuffer.toString('base64')}`,
+      filename: 'neural-test.png',
+      consentConfirmed: true,
+    },
+  });
+  assert.equal(deepRes.status, 200);
+  assert.deepEqual(capturedInputDims, [1, 3, 224, 224]);
+  assert.equal(deepRes.json.ml.provider, 'onnxruntime-node');
+  assert.equal(deepRes.json.ml.modelVersion, '1.0.0-test');
+  assert.equal(deepRes.json.ml.mediaType, 'art_3d_game');
+  assert.ok(deepRes.json.ml.baseAiProbability > 0.85);
+  assert.equal(deepRes.json.verdict.band, 'LIKELY_AI');
+
+  // If real exported ONNX exists on disk in public/models/, verify real ORT InferenceSession loads & runs it!
+  const realOnnxPath = path.join(getRuntimeConfig().modelsDir, 'imacheck-lite-v1.0.0.onnx');
+  if (fs.existsSync(realOnnxPath)) {
+    const realEngine = new OnnxInferenceEngine({
+      modelsDir: getRuntimeConfig().modelsDir,
+      modelPath: realOnnxPath,
+    });
+    const status = await realEngine.init();
+    assert.equal(status.onnxLoaded, true);
+    const pred = await realEngine.inferFromImageBuffer(new Uint8Array(pngBuffer));
+    assert.ok(pred !== null);
+    assert.equal(pred.provider, 'onnxruntime-node');
+    assert.equal(pred.embedding.length, 64);
+    assert.ok(pred.aiProbability >= 0 && pred.aiProbability <= 1);
+  }
+});
+
+test('POST /api/deep-check-video validates consent/frames, scores all-real videos, and flags suspiciousSegments on spliced partial-AI videos', async (t) => {
+  const store = new MemoryStore();
+  const config = {
+    ...getRuntimeConfig(),
+    testMemoryMode: true,
+    deepCheckAnonDailyLimit: 20,
+  };
+
+  // Use a deterministic ONNX engine keyed on frame image average brightness:
+  // Dark frames (r=20) -> real (logit -2.6, prob ~0.07), Bright frames (r=230) -> AI (logit +2.8, prob ~0.94)
+  const videoOnnxEngine = new OnnxInferenceEngine({ modelsDir: os.tmpdir() });
+  videoOnnxEngine.loaded = true;
+  videoOnnxEngine.modelVersion = '1.0.0-video-test';
+  videoOnnxEngine.session = {
+    inputNames: ['input'],
+    outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+    async run(feeds) {
+      const r0 = feeds.input.data[0]; // normalized red channel: bright > 0, dark < 0
+      const isAi = r0 > 0;
+      const emb = new Float32Array(64).fill(isAi ? 0.125 : -0.125);
+      return {
+        ai_logit: { data: new Float32Array([isAi ? 2.8 : -2.6]) },
+        media_type_logits: { data: new Float32Array([3.0, 0.1, 0.0, 0.0, 0.0]) }, // photo
+        embedding: { data: emb },
+      };
+    },
+  };
+
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    onnxEngine: videoOnnxEngine,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  const realFramePng = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: { r: 20, g: 25, b: 30, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const aiFramePng = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: { r: 235, g: 230, b: 240, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  const realB64 = `data:image/png;base64,${realFramePng.toString('base64')}`;
+  const aiB64 = `data:image/png;base64,${aiFramePng.toString('base64')}`;
+
+  // 1. Consent is strictly required
+  const noConsent = await api(baseUrl, '/api/deep-check-video', {
+    method: 'POST',
+    body: {
+      consentConfirmed: false,
+      frames: [{ frameIndex: 0, timestampSec: 0, imageBase64: realB64 }],
+    },
+  });
+  assert.equal(noConsent.status, 400);
+  assert.equal(noConsent.json.code, 'CONSENT_REQUIRED');
+
+  // 2. Empty or >12 frames rejected
+  const emptyFrames = await api(baseUrl, '/api/deep-check-video', {
+    method: 'POST',
+    body: { consentConfirmed: true, frames: [] },
+  });
+  assert.equal(emptyFrames.status, 400);
+  assert.equal(emptyFrames.json.code, 'INVALID_FRAMES');
+
+  const tooManyFrames = await api(baseUrl, '/api/deep-check-video', {
+    method: 'POST',
+    body: {
+      consentConfirmed: true,
+      frames: Array.from({ length: 13 }, (_, idx) => ({
+        frameIndex: idx,
+        timestampSec: idx,
+        features: makeFeatureVector(idx),
+      })),
+    },
+  });
+  assert.equal(tooManyFrames.status, 400);
+  assert.equal(tooManyFrames.json.code, 'INVALID_FRAMES');
+
+  // 3. All-real video (4 real frames) -> LIKELY_REAL with 0 suspiciousSegments
+  const allReal = await api(baseUrl, '/api/deep-check-video', {
+    method: 'POST',
+    body: {
+      consentConfirmed: true,
+      filename: 'vacation-clip.mp4',
+      frames: [
+        { frameIndex: 0, timestampSec: 0.0, imageBase64: realB64 },
+        { frameIndex: 1, timestampSec: 2.0, imageBase64: realB64 },
+        { frameIndex: 2, timestampSec: 4.0, imageBase64: realB64 },
+        { frameIndex: 3, timestampSec: 6.0, imageBase64: realB64 },
+      ],
+    },
+  });
+  assert.equal(allReal.status, 200);
+  assert.equal(allReal.json.ok, true);
+  assert.equal(allReal.json.video.verdict, 'LIKELY_REAL');
+  assert.equal(allReal.json.video.frameCount, 4);
+  assert.equal(allReal.json.video.suspiciousSegments.length, 0);
+  assert.equal(allReal.json.synthId.status, 'unavailable_fallback');
+  assert.equal(typeof allReal.json.quotaRemaining, 'number');
+  assert.equal(typeof allReal.json.latencyMs, 'number');
+
+  // 4. Spliced partial-AI video (real at 0s, 2s -> AI splice at 4s, 6s -> real at 8s, 10s)
+  const spliced = await api(baseUrl, '/api/deep-check-video', {
+    method: 'POST',
+    body: {
+      consentConfirmed: true,
+      filename: 'spliced-news-clip.mp4',
+      frames: [
+        { frameIndex: 0, timestampSec: 0.0, imageBase64: realB64 },
+        { frameIndex: 1, timestampSec: 2.0, imageBase64: realB64 },
+        { frameIndex: 2, timestampSec: 4.0, imageBase64: aiB64 },
+        { frameIndex: 3, timestampSec: 6.0, imageBase64: aiB64 },
+        { frameIndex: 4, timestampSec: 8.0, imageBase64: realB64 },
+        { frameIndex: 5, timestampSec: 10.0, imageBase64: realB64 },
+      ],
+    },
+  });
+  assert.equal(spliced.status, 200);
+  assert.equal(spliced.json.ok, true);
+  assert.equal(spliced.json.video.frameCount, 6);
+  assert.equal(spliced.json.video.suspiciousSegments.length, 1);
+  assert.equal(spliced.json.video.suspiciousSegments[0].startSec, 4.0);
+  assert.equal(spliced.json.video.suspiciousSegments[0].endSec, 6.0);
+  assert.ok(spliced.json.video.suspiciousSegments[0].peakAiProbability >= 0.85);
+  assert.ok(
+    spliced.json.video.caveats.some((c) => /Suspicious AI-like segment/i.test(c)),
+    'Must include spliced suspicious segment caveat'
+  );
+  assert.ok(
+    spliced.json.video.caveats.some((c) => /Probabilistic forensic estimate/i.test(c)),
+    'Must include EU AI Act probabilistic disclosure caveat'
+  );
+});
+

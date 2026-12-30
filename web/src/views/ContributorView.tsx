@@ -1,16 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Award,
-  CheckCircle2,
-  Clock,
-  FileCheck2,
-  Lock,
-  Send,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Upload,
-} from 'lucide-react';
+import { FileCheck, Send, Upload } from 'lucide-react';
 import {
   collection,
   limit,
@@ -24,7 +13,6 @@ import {
   extractLightweightImageFeatures,
   stripSensitiveMetadata,
   type MediaType,
-  type UserRole,
 } from '@imacheck/core';
 import { useApp } from '../context/AppContext';
 import { postContributorApplication, postTrainingSubmission } from '../lib/api';
@@ -74,58 +62,18 @@ interface PreparedSample {
   sourceMode: 'upload' | 'camera';
 }
 
-function roleDisplay(role: UserRole | undefined, hasPendingApp: boolean): {
-  label: string;
-  tone: string;
-  desc: string;
-} {
-  if (role === 'admin') {
-    return {
-      label: 'Admin',
-      tone: 'badge-accent',
-      desc: 'Full moderation, contributor approval, and instant auto-trusted sample ingestion.',
-    };
-  }
-  if (role === 'core_trusted') {
-    return {
-      label: 'Core Auto-Trusted',
-      tone: 'badge-success',
-      desc: 'Your verified samples immediately update the online analytic head and remain audit-logged for exact unlearning.',
-    };
-  }
-  if (role === 'contributor') {
-    return {
-      label: 'Trusted Contributor',
-      tone: 'badge-accent',
-      desc: 'You can submit EXIF-stripped training samples into the moderated continual learning queue.',
-    };
-  }
-  if (hasPendingApp) {
-    return {
-      label: 'Pending Review',
-      tone: 'badge-warning',
-      desc: 'Your Trusted Contributor application is awaiting review.',
-    };
-  }
-  return {
-    label: 'Standard Member',
-    tone: '',
-    desc: 'Apply below to become a Trusted Contributor and help improve detection across new generators.',
-  };
-}
-
-function statusBadge(status: SubmissionDoc['status']): { label: string; cls: string } {
+function statusStamp(status: SubmissionDoc['status']): { label: string; cls: string } {
   switch (status) {
     case 'approved':
-      return { label: 'Approved', cls: 'badge-success' };
+      return { label: 'Approved', cls: 'stamp stamp-likely-real' };
     case 'auto_approved':
-      return { label: 'Auto-Approved', cls: 'badge-accent' };
+      return { label: 'Auto-Approved', cls: 'stamp stamp-likely-real' };
     case 'denied':
-      return { label: 'Denied & Unlearned', cls: 'badge-danger' };
+      return { label: 'Denied · Unlearned', cls: 'stamp stamp-likely-ai' };
     case 'revoked_gdpr':
-      return { label: 'Revoked (GDPR)', cls: 'badge-danger' };
+      return { label: 'Revoked (GDPR)', cls: 'stamp stamp-likely-ai' };
     default:
-      return { label: 'Pending Review', cls: 'badge-warning' };
+      return { label: 'Pending', cls: 'stamp stamp-uncertain' };
   }
 }
 
@@ -139,7 +87,6 @@ async function prepareStrippedSample(
   const imageHash = await computeSha256Hex(stripped);
   const thumbnailDataUrl = await createThumbnailDataUrl(stripped, mimeType, 280, 0.72);
 
-  // Compute 64-dim forensic embedding from stripped pixels
   const copy = new Uint8Array(stripped.byteLength);
   copy.set(stripped);
   const blob = new Blob([copy.buffer], { type: mimeType || 'image/jpeg' });
@@ -192,13 +139,11 @@ export const ContributorView: React.FC = () => {
     pushToast,
   } = useApp();
 
-  // Application form state
   const [applications, setApplications] = useState<ApplicationDoc[]>([]);
   const [reason, setReason] = useState('');
   const [appGdprConsent, setAppGdprConsent] = useState(false);
   const [submittingApp, setSubmittingApp] = useState(false);
 
-  // Sample submission state
   const [mySubmissions, setMySubmissions] = useState<SubmissionDoc[]>([]);
   const [prepared, setPrepared] = useState<PreparedSample | null>(null);
   const [preparingSample, setPreparingSample] = useState(false);
@@ -211,7 +156,6 @@ export const ContributorView: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Auto-load draft transferred from Scanner's "Report / Contribute Label" shortcut
   useEffect(() => {
     if (!pendingContribution) return;
     let cancelled = false;
@@ -241,7 +185,6 @@ export const ContributorView: React.FC = () => {
     };
   }, [pendingContribution, setPendingContribution]);
 
-  // Scoped Firestore listeners for user's own applications & submissions
   useEffect(() => {
     if (!user) {
       setApplications([]);
@@ -250,15 +193,14 @@ export const ContributorView: React.FC = () => {
     }
 
     const unsubs: Unsubscribe[] = [];
-    const appQ = query(
-      collection(db, 'contributorApplications'),
-      where('ownerId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(5),
-    );
     unsubs.push(
       onSnapshot(
-        appQ,
+        query(
+          collection(db, 'contributorApplications'),
+          where('ownerId', '==', user.uid),
+          orderBy('createdAt', 'desc'),
+          limit(5),
+        ),
         (snap) => {
           setApplications(
             snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ApplicationDoc, 'id'>) })),
@@ -274,15 +216,14 @@ export const ContributorView: React.FC = () => {
       ),
     );
 
-    const subQ = query(
-      collection(db, 'submissions'),
-      where('ownerId', '==', user.uid),
-      orderBy('createdAt', 'desc'),
-      limit(25),
-    );
     unsubs.push(
       onSnapshot(
-        subQ,
+        query(
+          collection(db, 'submissions'),
+          where('ownerId', '==', user.uid),
+          orderBy('createdAt', 'desc'),
+          limit(25),
+        ),
         (snap) => {
           setMySubmissions(
             snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubmissionDoc, 'id'>) })),
@@ -308,7 +249,6 @@ export const ContributorView: React.FC = () => {
     profile?.role === 'contributor' ||
     profile?.role === 'core_trusted' ||
     profile?.role === 'admin';
-  const tierInfo = roleDisplay(profile?.role, Boolean(latestPendingApp));
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -317,10 +257,7 @@ export const ContributorView: React.FC = () => {
     setSubmittingApp(true);
     try {
       const apiRes = await postContributorApplication(
-        {
-          reason: trimmedReason.slice(0, 2000),
-          gdprConsent: true,
-        },
+        { reason: trimmedReason.slice(0, 2000), gdprConsent: true },
         settings,
       );
       if (!apiRes.ok) {
@@ -353,7 +290,7 @@ export const ContributorView: React.FC = () => {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const sample = await prepareStrippedSample(
         bytes,
-        file.name || 'sample.jpg',
+        file.name || 'specimen.jpg',
         file.type,
         'upload',
       );
@@ -361,7 +298,7 @@ export const ContributorView: React.FC = () => {
     } catch (err: unknown) {
       pushToast({
         tone: 'danger',
-        title: 'Failed to prepare image',
+        title: 'Failed to prepare specimen',
         detail: err instanceof Error ? err.message : 'Invalid image data.',
       });
     } finally {
@@ -373,34 +310,31 @@ export const ContributorView: React.FC = () => {
     e.preventDefault();
     if (!user || !prepared || !datasetConsent) return;
     if (profile?.banned) {
-      pushToast({
-        tone: 'danger',
-        title: 'Account restricted',
-        detail: 'Submissions are currently disabled for your account.',
-      });
+      pushToast({ tone: 'danger', title: 'Account restricted from submitting samples' });
       return;
     }
     setSubmittingSample(true);
     try {
-      const payload = {
-        label,
-        mediaType,
-        sourceMode: prepared.sourceMode,
-        platformTag: platformTag.trim().slice(0, 64) || undefined,
-        generatorHint: generatorHint.trim().slice(0, 64) || undefined,
-        imageHash: prepared.imageHash,
-        thumbnailDataUrl: prepared.thumbnailDataUrl,
-        embedding: prepared.embedding,
-        gdprConsent: true as const,
-        exifStripped: true as const,
-      };
-
-      const apiRes = await postTrainingSubmission(payload, settings);
+      const apiRes = await postTrainingSubmission(
+        {
+          label,
+          mediaType,
+          sourceMode: prepared.sourceMode,
+          platformTag: platformTag.trim().slice(0, 64) || undefined,
+          generatorHint: generatorHint.trim().slice(0, 64) || undefined,
+          imageHash: prepared.imageHash,
+          thumbnailDataUrl: prepared.thumbnailDataUrl,
+          embedding: prepared.embedding,
+          gdprConsent: true,
+          exifStripped: true,
+        },
+        settings,
+      );
       if (!apiRes.ok) {
         pushToast({
           tone: 'danger',
           title: 'Submission failed',
-          detail: apiRes.error || 'Unable to submit sample to the server.',
+          detail: apiRes.error || 'Unable to submit specimen to the server.',
         });
         return;
       }
@@ -413,125 +347,108 @@ export const ContributorView: React.FC = () => {
       pushToast({
         tone: 'success',
         title: apiRes.appliedToOnlineModel
-          ? 'Sample ingested into online model'
-          : 'Training sample submitted',
+          ? 'Applied to online analytic head'
+          : 'Specimen queued for review',
         detail: apiRes.appliedToOnlineModel
-          ? 'Auto-trusted contribution applied immediately and logged for audit/unlearning.'
-          : 'EXIF-stripped sample added to the moderation review queue.',
+          ? 'Logged in audit feed with exact unlearning support.'
+          : 'EXIF-stripped specimen added to the moderation queue.',
       });
     } finally {
       setSubmittingSample(false);
     }
   };
 
-  if (!user) {
-    return (
-      <section className="card" style={{ maxWidth: '680px', margin: '1rem auto' }}>
-        <div style={{ display: 'grid', gap: '1rem' }}>
-          <span className="badge badge-accent" style={{ width: 'fit-content' }}>
-            <Award size={14} /> 2-Tier Trusted Contributor Program
-          </span>
-          <h1 className="section-title">Help Keep AI Detection Accurate</h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-            Trusted Contributors submit verified, EXIF-stripped real and AI-generated samples to
-            keep ImaCheck resilient against emerging generators. Every contribution requires
-            explicit GDPR consent and supports exact mathematical unlearning on request.
-          </p>
-          <div className="callout callout-accent">
-            <ShieldCheck size={18} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
-            <span>
-              <strong>Zero-EXIF Guarantee:</strong> GPS, camera serials, and personal metadata are
-              stripped locally in your browser before any sample is transmitted.
-            </span>
-          </div>
-          <div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void triggerGoogleSignIn()}
-            >
-              Sign in with Google to Apply or Contribute
-            </button>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
   return (
-    <div style={{ display: 'grid', gap: '1.35rem' }}>
-      <header className="section-header" style={{ marginBottom: 0 }}>
-        <div>
-          <h1 className="section-title">Trusted Contributor Portal</h1>
-          <p className="section-subtitle">
-            Manage your contributor trust tier and submit privacy-stripped training samples with
-            verifiable GDPR Art. 17 unlearning support.
-          </p>
-        </div>
-        <span className={`badge ${tierInfo.tone}`} style={{ fontSize: '0.84rem', padding: '0.35rem 0.85rem' }}>
-          <Award size={15} /> {tierInfo.label}
-        </span>
+    <div className="page-contribute">
+      <header>
+        <h1 className="page-h1">Contribute verified specimens.</h1>
+        <p className="page-subtitle">
+          Help calibrate ImaCheck against emerging image and video generators. All uploads are
+          stripped of EXIF and GPS metadata locally before leaving your device.
+        </p>
       </header>
 
-      {/* Current Trust Tier Card */}
-      <section className="card" aria-label="Contributor trust status">
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '1rem',
-          }}
-        >
-          <div style={{ display: 'grid', gap: '0.3rem' }}>
-            <strong style={{ fontSize: '1.02rem' }}>
-              {profile?.displayName || user.displayName || user.email}
-            </strong>
-            <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>{tierInfo.desc}</span>
+      {/* Side-by-Side 2-Column Trust Tier Ledger */}
+      <section className="tier-ledger" aria-label="Contributor trust tiers">
+        <div className="tier-col">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <span className="instrument-label">TIER 01 · TRUSTED CONTRIBUTOR</span>
+            {profile?.role === 'contributor' && <span className="stamp stamp-likely-real">Your Tier</span>}
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span className="badge mono">
-              Daily quota: {profile?.dailyQuotaUsed ?? 0} / {profile?.rateLimitPerDay ?? 25}
-            </span>
-            {profile?.banned && (
-              <span className="badge badge-danger">
-                <ShieldAlert size={13} /> Restricted
-              </span>
+          <strong style={{ fontSize: '15px' }}>Moderated Review Queue</strong>
+          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13.5px', color: 'var(--text-secondary)', display: 'grid', gap: '4px' }}>
+            <li>Submit EXIF-stripped labeled real or AI specimens.</li>
+            <li>Reviewed by a human moderator before ingestion.</li>
+            <li>Merged into the online analytic head upon approval.</li>
+          </ul>
+          <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+            Quota: 20/day · Moderation: Required
+          </div>
+        </div>
+
+        <div className="tier-col">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <span className="instrument-label">TIER 02 · CORE AUTO-TRUSTED</span>
+            {(profile?.role === 'core_trusted' || profile?.role === 'admin') && (
+              <span className="stamp stamp-likely-real">Your Tier</span>
             )}
+          </div>
+          <strong style={{ fontSize: '15px' }}>Instant Online Layer + Post-Hoc Audit</strong>
+          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13.5px', color: 'var(--text-secondary)', display: 'grid', gap: '4px' }}>
+            <li>Granted to vetted domain specialists and reviewers.</li>
+            <li>Specimens immediately adapt the live online analytic head.</li>
+            <li>Every update is audit-logged and supports exact mathematical unlearning.</li>
+          </ul>
+          <div className="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+            Quota: High · Moderation: Post-hoc Audit &amp; Unlearn
           </div>
         </div>
       </section>
 
-      {/* Application Form (for non-contributors) */}
-      {!canSubmitSamples && (
-        <section className="card" aria-label="Apply to be a Trusted Contributor">
+      {/* SIGNED-OUT STATE: Exactly ONE clean editorial auth gate */}
+      {!user && (
+        <div className="auth-gate-bar">
+          <span style={{ fontSize: '14px', color: 'var(--text-secondary)' }}>
+            Sign in to apply for Trusted Contributor access or submit verified specimens.
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void triggerGoogleSignIn()}
+          >
+            Sign in with Google
+          </button>
+        </div>
+      )}
+
+      {/* SIGNED-IN ROLE-AWARE WORKSPACE */}
+      {user && !canSubmitSamples && (
+        <section className="section-rule" style={{ marginTop: '28px' }}>
           {latestPendingApp ? (
-            <div className="callout callout-warning">
-              <Clock size={19} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
-              <div>
-                <strong>Application Pending Review</strong>
-                <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem' }}>
-                  Submitted on {new Date(latestPendingApp.createdAt).toLocaleString()}. Once
-                  approved, the EXIF-stripped training submission workflow will unlock right here.
-                </p>
+            <div className="panel panel-pad" style={{ display: 'grid', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span className="stamp stamp-uncertain">PENDING REVIEW</span>
+                <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Submitted {new Date(latestPendingApp.createdAt).toLocaleString()}
+                </span>
               </div>
+              <p style={{ margin: 0, fontSize: '14px', color: 'var(--text-secondary)' }}>
+                “{latestPendingApp.reason}”
+              </p>
             </div>
           ) : (
-            <form className="form-grid" onSubmit={(e) => void handleApply(e)}>
+            <form className="form-stack" onSubmit={(e) => void handleApply(e)} style={{ maxWidth: '680px' }}>
               <div>
-                <h2 style={{ margin: 0, fontSize: '1.12rem' }}>
-                  Apply to be a Trusted Contributor
-                </h2>
-                <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-                  Tell us about your familiarity with photography, digital art, or AI image
-                  generators and why you would like to contribute labeled samples.
+                <h2 className="section-h2">Apply for Contributor Access</h2>
+                <p style={{ margin: '4px 0 0', fontSize: '13.5px', color: 'var(--text-secondary)' }}>
+                  Share your verification background with photography, digital illustration, or
+                  generative AI models.
                 </p>
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="contrib-reason">
-                  Why would you like to join? (10–2,000 characters)
+                  Verification Background &amp; Motivation
                 </label>
                 <textarea
                   id="contrib-reason"
@@ -541,9 +458,11 @@ export const ContributorView: React.FC = () => {
                   maxLength={2000}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Example: I test newly released diffusion and photography workflows and want to help reduce false positives on real camera RAW exports..."
+                  placeholder="Example: I test newly released diffusion models alongside camera RAW photographs and want to help reduce false positives."
                 />
-                <span className="field-hint">{reason.trim().length} / 2000 characters (minimum 10)</span>
+                <span className="field-hint mono">
+                  {reason.trim().length} / 2000 characters (minimum 10)
+                </span>
               </div>
 
               <label className="checkbox-row">
@@ -554,9 +473,8 @@ export const ContributorView: React.FC = () => {
                   required
                 />
                 <span>
-                  I consent under GDPR Art. 6(1)(a) to the processing of my application details for
-                  Trusted Contributor moderation, and acknowledge I may export or erase my account
-                  at any time in Settings.
+                  I consent under GDPR Art. 6(1)(a) to processing my application for contributor
+                  review.
                 </span>
               </label>
 
@@ -566,7 +484,8 @@ export const ContributorView: React.FC = () => {
                   className="btn btn-primary"
                   disabled={submittingApp || reason.trim().length < 10 || !appGdprConsent}
                 >
-                  <Send size={15} /> {submittingApp ? 'Submitting…' : 'Submit Contributor Application'}
+                  <Send size={14} strokeWidth={1.5} />{' '}
+                  {submittingApp ? 'Submitting…' : 'Submit Application'}
                 </button>
               </div>
             </form>
@@ -574,312 +493,300 @@ export const ContributorView: React.FC = () => {
         </section>
       )}
 
-      {/* Approved Contributor: Submit Training Sample Workflow */}
-      {canSubmitSamples && (
-        <section className="card" aria-label="Submit training sample">
-          <form className="form-grid" onSubmit={(e) => void handleSubmitSample(e)}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '0.5rem',
-              }}
-            >
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1.12rem' }}>Submit Labeled Training Sample</h2>
-                <p style={{ margin: '0.2rem 0 0', fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-                  Images are automatically stripped of EXIF/GPS metadata on your device before
-                  submission.
-                </p>
+      {user && canSubmitSamples && (
+        <>
+          <section className="panel panel-pad" style={{ marginTop: '24px' }} aria-label="Submit training specimen">
+            <form className="form-stack" onSubmit={(e) => void handleSubmitSample(e)}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '12px', flexWrap: 'wrap' }}>
+                <h2 className="section-h2">Submit Labeled Specimen</h2>
+                <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Quota: {profile?.dailyQuotaUsed ?? 0} / {profile?.rateLimitPerDay ?? 20} today
+                </span>
               </div>
-              <span className="badge badge-success">
-                <Lock size={12} /> Client-Side EXIF Stripping Active
-              </span>
-            </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="sr-only"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handlePickSampleFile(file);
-                e.target.value = '';
-              }}
-            />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handlePickSampleFile(file);
+                  e.target.value = '';
+                }}
+              />
 
-            {!prepared ? (
-              <div
-                className="dropzone"
-                style={{ padding: '1.8rem 1rem' }}
-                role="button"
-                tabIndex={0}
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-              >
-                <div className="dropzone-icon" style={{ width: 46, height: 46 }}>
-                  <Upload size={22} />
-                </div>
-                <strong>
-                  {preparingSample
-                    ? 'Stripping EXIF/GPS metadata & extracting 64-dim vector…'
-                    : 'Choose an image to strip metadata & label'}
-                </strong>
-                <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                  Only a compact EXIF-stripped preview, SHA-256 hash, and 64-dim feature vector are
-                  submitted.
-                </p>
-              </div>
-            ) : (
-              <div
-                className="card-subtle"
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '1rem',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div style={{ display: 'flex', gap: '0.9rem', alignItems: 'center' }}>
-                  <img
-                    src={prepared.thumbnailDataUrl}
-                    alt="Stripped training sample preview"
-                    style={{
-                      width: 84,
-                      height: 84,
-                      objectFit: 'cover',
-                      borderRadius: '10px',
-                      border: '1px solid var(--border)',
-                    }}
-                  />
-                  <div style={{ display: 'grid', gap: '0.28rem' }}>
-                    <strong style={{ fontSize: '0.92rem' }}>{prepared.fileName}</strong>
-                    <span className="badge badge-success" style={{ width: 'fit-content' }}>
-                      <FileCheck2 size={13} /> EXIF / GPS / Personal Metadata Stripped Locally
-                    </span>
-                    <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                      {formatBytes(prepared.rawByteLength)} → {formatBytes(prepared.strippedByteLength)}{' '}
-                      • SHA-256 {prepared.imageHash.slice(0, 14)}…
-                    </span>
+              {!prepared ? (
+                <div className="dropzone" style={{ padding: '24px 16px' }}>
+                  <p className="dropzone-title">
+                    {preparingSample
+                      ? 'Stripping EXIF/GPS & computing 64-dim forensic vector…'
+                      : 'Select an image specimen to strip metadata locally'}
+                  </p>
+                  <div className="dropzone-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Upload size={14} strokeWidth={1.5} /> Select Image
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  Change Image
-                </button>
-              </div>
-            )}
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: '0.9rem',
-              }}
-            >
-              <div className="field">
-                <span className="field-label">Ground-Truth Label</span>
-                <div className="mode-switch" role="group" aria-label="Ground truth label">
-                  <button
-                    type="button"
-                    aria-pressed={label === 'ai'}
-                    onClick={() => setLabel('ai')}
-                    style={{ flex: 1 }}
-                  >
-                    <Sparkles size={14} /> AI-Generated
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={label === 'real'}
-                    onClick={() => setLabel('real')}
-                    style={{ flex: 1 }}
-                  >
-                    <CheckCircle2 size={14} /> Real / Authentic
-                  </button>
-                </div>
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="sub-media-type">
-                  Media Type
-                </label>
-                <select
-                  id="sub-media-type"
-                  className="select"
-                  value={mediaType}
-                  onChange={(e) => setMediaType(e.target.value as MediaType)}
-                >
-                  {(Object.keys(MEDIA_TYPE_LABELS) as MediaType[]).map((mt) => (
-                    <option key={mt} value={mt}>
-                      {MEDIA_TYPE_LABELS[mt]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="sub-platform">
-                  Platform Tag (optional)
-                </label>
-                <input
-                  id="sub-platform"
-                  className="input"
-                  maxLength={64}
-                  value={platformTag}
-                  onChange={(e) => setPlatformTag(e.target.value)}
-                  placeholder="e.g., instagram, x, web, camera"
-                />
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="sub-generator">
-                  Generator Hint (optional)
-                </label>
-                <input
-                  id="sub-generator"
-                  className="input"
-                  maxLength={64}
-                  value={generatorHint}
-                  onChange={(e) => setGeneratorHint(e.target.value)}
-                  placeholder="e.g., midjourney-v6, flux, firefly"
-                />
-              </div>
-            </div>
-
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={datasetConsent}
-                onChange={(e) => setDatasetConsent(e.target.checked)}
-                required
-              />
-              <span>
-                <strong>Explicit GDPR Dataset Consent (Art. 6(1)(a)):</strong> I confirm this sample
-                contains no private personal data, EXIF/GPS metadata has been stripped, and I
-                consent to its use in ImaCheck continual model training. I understand I can trigger
-                exact mathematical unlearning at any time via GDPR Account Deletion in Settings.
-              </span>
-            </label>
-
-            <div>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={submittingSample || !prepared || !datasetConsent || Boolean(profile?.banned)}
-              >
-                <Send size={15} />{' '}
-                {submittingSample
-                  ? 'Submitting Sample…'
-                  : profile?.role === 'core_trusted' || profile?.role === 'admin'
-                    ? 'Submit & Auto-Ingest Sample'
-                    : 'Submit Sample for Review'}
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      {/* User's Own Submissions List */}
-      <section className="card" aria-label="My submissions">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '0.9rem',
-          }}
-        >
-          <h2 style={{ margin: 0, fontSize: '1.05rem' }}>My Submissions</h2>
-          <span className="badge">{mySubmissions.length} total</span>
-        </div>
-
-        {mySubmissions.length === 0 ? (
-          <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-            No training samples submitted yet.
-          </p>
-        ) : (
-          <div style={{ display: 'grid', gap: '0.65rem' }}>
-            {mySubmissions.map((sub) => {
-              const badge = statusBadge(sub.status);
-              return (
+              ) : (
                 <div
-                  key={sub.id}
-                  className="card-subtle"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: '0.85rem',
+                    gap: '14px',
                     flexWrap: 'wrap',
+                    padding: '12px 14px',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-sm)',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    {sub.thumbnailDataUrl ? (
-                      <img
-                        src={sub.thumbnailDataUrl}
-                        alt="Submitted sample"
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <img
+                      src={prepared.thumbnailDataUrl}
+                      alt="EXIF-stripped preview"
+                      style={{
+                        width: 64,
+                        height: 64,
+                        objectFit: 'cover',
+                        borderRadius: 'var(--radius-xs)',
+                        border: '1px solid var(--border)',
+                      }}
+                    />
+                    <div style={{ display: 'grid', gap: '3px' }}>
+                      <strong style={{ fontSize: '13.5px' }}>{prepared.fileName}</strong>
+                      <span
+                        className="mono"
                         style={{
-                          width: 52,
-                          height: 52,
-                          objectFit: 'cover',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border)',
-                        }}
-                      />
-                    ) : (
-                      <div
-                        style={{
-                          width: 52,
-                          height: 52,
-                          borderRadius: '8px',
-                          background: 'var(--bg-subtle)',
-                          display: 'grid',
-                          placeItems: 'center',
+                          fontSize: '11.5px',
+                          color: 'var(--verdict-real)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
                         }}
                       >
-                        <FileCheck2 size={18} />
-                      </div>
-                    )}
-                    <div style={{ display: 'grid', gap: '0.2rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: '0.9rem' }}>
-                          {sub.label === 'ai' ? 'AI-Generated' : 'Real / Authentic'}
-                        </strong>
-                        <span className="badge">{MEDIA_TYPE_LABELS[sub.mediaType]}</span>
-                        {sub.generatorHint && (
-                          <span className="badge mono">{sub.generatorHint}</span>
-                        )}
-                      </div>
-                      <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--text-faint)' }}>
-                        {new Date(sub.createdAt).toLocaleString()} • {sub.imageHash.slice(0, 12)}…
+                        <FileCheck size={13} strokeWidth={1.5} />
+                        EXIF/GPS stripped · {formatBytes(prepared.rawByteLength)} →{' '}
+                        {formatBytes(prepared.strippedByteLength)} · SHA-256:{' '}
+                        {prepared.imageHash.slice(0, 8)}…{prepared.imageHash.slice(-4)}
                       </span>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    Replace
+                  </button>
+                </div>
+              )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                    {sub.appliedToOnlineModel && (
-                      <span className="badge badge-success">Active in Online Model</span>
-                    )}
-                    <span className={`badge ${badge.cls}`}>{badge.label}</span>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gap: '14px',
+                }}
+              >
+                <div className="field">
+                  <span className="field-label">Ground Truth</span>
+                  <div className="segmented" role="group" aria-label="Ground truth label">
+                    <button
+                      type="button"
+                      className="segmented-btn"
+                      aria-pressed={label === 'ai'}
+                      onClick={() => setLabel('ai')}
+                      style={{ flex: 1 }}
+                    >
+                      AI-Generated
+                    </button>
+                    <button
+                      type="button"
+                      className="segmented-btn"
+                      aria-pressed={label === 'real'}
+                      onClick={() => setLabel('real')}
+                      style={{ flex: 1 }}
+                    >
+                      Real / Authentic
+                    </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+
+                <div className="field">
+                  <label className="field-label" htmlFor="contrib-media">
+                    Media Type
+                  </label>
+                  <select
+                    id="contrib-media"
+                    className="select"
+                    value={mediaType}
+                    onChange={(e) => setMediaType(e.target.value as MediaType)}
+                  >
+                    {(Object.keys(MEDIA_TYPE_LABELS) as MediaType[]).map((mt) => (
+                      <option key={mt} value={mt}>
+                        {MEDIA_TYPE_LABELS[mt]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label className="field-label" htmlFor="contrib-gen">
+                    Generator / Camera (optional)
+                  </label>
+                  <input
+                    id="contrib-gen"
+                    className="input"
+                    maxLength={64}
+                    value={generatorHint}
+                    onChange={(e) => setGeneratorHint(e.target.value)}
+                    placeholder="e.g. Flux 2, Midjourney v7, Leica M11"
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field-label" htmlFor="contrib-platform">
+                    Source Platform (optional)
+                  </label>
+                  <input
+                    id="contrib-platform"
+                    className="input"
+                    maxLength={64}
+                    value={platformTag}
+                    onChange={(e) => setPlatformTag(e.target.value)}
+                    placeholder="e.g. web, camera, instagram"
+                  />
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={datasetConsent}
+                  onChange={(e) => setDatasetConsent(e.target.checked)}
+                  required
+                />
+                <span>
+                  <strong>Explicit GDPR Art. 6(1)(a) Consent:</strong> I confirm EXIF/GPS metadata
+                  has been stripped, no personal private data is included, and I consent to
+                  continual model training with full Art. 17 right to exact mathematical unlearning.
+                </span>
+              </label>
+
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={submittingSample || !prepared || !datasetConsent || Boolean(profile?.banned)}
+                >
+                  <Send size={14} strokeWidth={1.5} />
+                  {submittingSample
+                    ? 'Submitting…'
+                    : profile?.role === 'core_trusted' || profile?.role === 'admin'
+                      ? 'Submit & Apply to Online Head'
+                      : 'Submit for Review'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* My Submissions Ledger */}
+          <section className="section-rule" style={{ marginTop: '32px' }} aria-label="My submissions">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                marginBottom: '12px',
+              }}
+            >
+              <h2 className="section-h2">My Submissions</h2>
+              <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                {mySubmissions.length} recorded
+              </span>
+            </div>
+
+            {mySubmissions.length === 0 ? (
+              <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--text-secondary)' }}>
+                No specimens submitted yet.
+              </p>
+            ) : (
+              <div className="editorial-table-wrap">
+                <table className="editorial-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Preview</th>
+                      <th scope="col">Hash</th>
+                      <th scope="col">Label</th>
+                      <th scope="col">Media Type</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Online Head</th>
+                      <th scope="col">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mySubmissions.map((sub) => {
+                      const st = statusStamp(sub.status);
+                      return (
+                        <tr key={sub.id}>
+                          <td>
+                            {sub.thumbnailDataUrl ? (
+                              <img
+                                src={sub.thumbnailDataUrl}
+                                alt=""
+                                style={{
+                                  width: 40,
+                                  height: 40,
+                                  objectFit: 'cover',
+                                  borderRadius: 'var(--radius-xs)',
+                                  border: '1px solid var(--border)',
+                                  display: 'block',
+                                }}
+                              />
+                            ) : (
+                              <span className="mono" style={{ color: 'var(--text-muted)' }}>—</span>
+                            )}
+                          </td>
+                          <td className="mono" style={{ fontSize: '12px' }}>
+                            {sub.imageHash.slice(0, 10)}
+                          </td>
+                          <td>
+                            <span
+                              className={
+                                sub.label === 'ai'
+                                  ? 'stamp stamp-likely-ai'
+                                  : 'stamp stamp-likely-real'
+                              }
+                            >
+                              {sub.label.toUpperCase()}
+                            </span>
+                          </td>
+                          <td>{MEDIA_TYPE_LABELS[sub.mediaType]}</td>
+                          <td>
+                            <span className={st.cls}>{st.label}</span>
+                          </td>
+                          <td className="mono" style={{ fontSize: '12px' }}>
+                            {sub.appliedToOnlineModel ? 'Applied' : '—'}
+                          </td>
+                          <td className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                            {new Date(sub.createdAt).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 };

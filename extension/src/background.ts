@@ -1,4 +1,7 @@
-import { saveOnnxModelToCache } from './shared/onnxHook';
+import {
+  computeSha256Hex,
+  saveOnnxModelToCache,
+} from './shared/onnxHook';
 import {
   DEFAULT_DEEP_CHECK_URL,
   DEFAULT_MODEL_MANIFEST_URL,
@@ -28,12 +31,31 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(''));
 }
 
-async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  const bytes = new Uint8Array(digest);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+function resolveDeepCheckEndpoint(rawServerUrl: string): string {
+  const clean = (rawServerUrl || DEFAULT_DEEP_CHECK_URL).trim().replace(/\/+$/, '');
+  if (/\/(api\/)?deep-check$/i.test(clean)) {
+    return clean;
+  }
+  return `${clean}/api/deep-check`;
+}
+
+function resolveManifestEndpoint(
+  rawManifestUrl: string,
+  rawServerUrl: string,
+): string {
+  const trimmed = rawManifestUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const base = (rawServerUrl || DEFAULT_DEEP_CHECK_URL).trim().replace(/\/+$/, '');
+  return base ? `${base}/api/models/manifest` : DEFAULT_MODEL_MANIFEST_URL;
+}
+
+function resolveUrlMaybeRelative(candidate: string, baseUrl: string): string {
+  if (!candidate) return '';
+  try {
+    return new URL(candidate, baseUrl).toString();
+  } catch {
+    return candidate;
+  }
 }
 
 async function handleFetchImageBytes(
@@ -75,9 +97,9 @@ async function handleDeepCheck(
   req: Extract<RuntimeRequest, { type: 'DEEP_CHECK_IMAGE' }>,
 ): Promise<DeepCheckResult> {
   const settings = await getSettings();
-  const serverUrl = (settings.deepCheckServerUrl || DEFAULT_DEEP_CHECK_URL).trim();
+  const rawServer = (settings.deepCheckServerUrl || DEFAULT_DEEP_CHECK_URL).trim();
 
-  if (!/^https?:\/\//i.test(serverUrl)) {
+  if (!/^https?:\/\//i.test(rawServer)) {
     return {
       ok: true,
       offlineFallback: true,
@@ -85,10 +107,11 @@ async function handleDeepCheck(
     };
   }
 
+  const endpoint = resolveDeepCheckEndpoint(rawServer);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
   try {
-    const resp = await fetch(serverUrl, {
+    const resp = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -116,11 +139,17 @@ async function handleDeepCheck(
 
     const data = (await resp.json()) as {
       aiProbability?: number;
+      ai_probability?: number;
       provider?: string;
       explanation?: string;
     };
 
-    if (typeof data.aiProbability !== 'number') {
+    const prob =
+      typeof data.aiProbability === 'number'
+        ? data.aiProbability
+        : data.ai_probability;
+
+    if (typeof prob !== 'number') {
       return {
         ok: true,
         offlineFallback: true,
@@ -131,8 +160,8 @@ async function handleDeepCheck(
     return {
       ok: true,
       offlineFallback: false,
-      aiProbability: Math.min(1, Math.max(0, data.aiProbability)),
-      provider: data.provider ?? serverUrl,
+      aiProbability: Math.min(1, Math.max(0, prob)),
+      provider: data.provider ?? endpoint,
       explanation: data.explanation,
     };
   } catch (err) {
@@ -149,6 +178,92 @@ async function handleDeepCheck(
   }
 }
 
+interface RawManifestPayload {
+  latestVersion?: string;
+  latest_version?: string;
+  version?: string;
+  updatesBehind?: number;
+  updates_behind?: number;
+  releasedAt?: string;
+  released_at?: string;
+  releaseNotes?: string;
+  release_notes?: string;
+  liteUrl?: string;
+  liteFilename?: string;
+  liteSizeMb?: number;
+  liteSha256?: string;
+  standardUrl?: string;
+  standardFilename?: string;
+  standardSizeMb?: number;
+  standardSha256?: string;
+  models?: {
+    lite?: {
+      filename?: string;
+      url?: string;
+      download_url?: string;
+      size_mb?: number;
+      sizeMb?: number;
+      sha256?: string;
+    };
+    standard?: {
+      filename?: string;
+      url?: string;
+      download_url?: string;
+      size_mb?: number;
+      sizeMb?: number;
+      sha256?: string;
+    };
+  };
+}
+
+function normalizeManifest(
+  json: RawManifestPayload,
+  manifestUrl: string,
+  now: number,
+): ModelManifestInfo | null {
+  const latestVersion =
+    json.latestVersion ?? json.latest_version ?? json.version ?? '';
+  if (!latestVersion) return null;
+
+  const liteNode = json.models?.lite;
+  const stdNode = json.models?.standard;
+
+  const liteUrl = resolveUrlMaybeRelative(
+    json.liteUrl ?? liteNode?.url ?? liteNode?.download_url ?? '',
+    manifestUrl,
+  );
+  const standardUrl = resolveUrlMaybeRelative(
+    json.standardUrl ?? stdNode?.url ?? stdNode?.download_url ?? '',
+    manifestUrl,
+  );
+
+  return {
+    latestVersion,
+    updatesBehind: json.updatesBehind ?? json.updates_behind ?? 1,
+    releasedAt:
+      json.releasedAt ?? json.released_at ?? new Date(now).toISOString(),
+    liteUrl,
+    liteFilename:
+      json.liteFilename ??
+      liteNode?.filename ??
+      `imacheck-lite-v${latestVersion}.onnx`,
+    liteSizeMb: json.liteSizeMb ?? liteNode?.sizeMb ?? liteNode?.size_mb ?? 12,
+    liteSha256: json.liteSha256 ?? liteNode?.sha256 ?? '',
+    standardUrl,
+    standardFilename:
+      json.standardFilename ??
+      stdNode?.filename ??
+      `imacheck-standard-v${latestVersion}.onnx`,
+    standardSizeMb:
+      json.standardSizeMb ?? stdNode?.sizeMb ?? stdNode?.size_mb ?? 32,
+    standardSha256: json.standardSha256 ?? stdNode?.sha256 ?? '',
+    releaseNotes:
+      json.releaseNotes ??
+      json.release_notes ??
+      'Updated ONNX forensic checkpoint.',
+  };
+}
+
 async function pollModelManifest(force = false): Promise<ModelManifestInfo | null> {
   const settings = await getSettings();
   const now = Date.now();
@@ -160,9 +275,10 @@ async function pollModelManifest(force = false): Promise<ModelManifestInfo | nul
     return settings.latestManifest;
   }
 
-  const manifestUrl = (
-    settings.modelManifestUrl || DEFAULT_MODEL_MANIFEST_URL
-  ).trim();
+  const manifestUrl = resolveManifestEndpoint(
+    settings.modelManifestUrl,
+    settings.deepCheckServerUrl,
+  );
   if (!/^https?:\/\//i.test(manifestUrl)) {
     return settings.latestManifest;
   }
@@ -180,25 +296,12 @@ async function pollModelManifest(force = false): Promise<ModelManifestInfo | nul
       await updateSettings({ lastModelCheckAt: now });
       return settings.latestManifest;
     }
-    const json = (await resp.json()) as Partial<ModelManifestInfo>;
-    if (!json.latestVersion) {
+    const json = (await resp.json()) as RawManifestPayload;
+    const manifest = normalizeManifest(json, manifestUrl, now);
+    if (!manifest) {
       await updateSettings({ lastModelCheckAt: now });
       return settings.latestManifest;
     }
-
-    const manifest: ModelManifestInfo = {
-      latestVersion: json.latestVersion,
-      updatesBehind:
-        typeof json.updatesBehind === 'number' ? json.updatesBehind : 1,
-      releasedAt: json.releasedAt ?? new Date(now).toISOString(),
-      liteUrl: json.liteUrl ?? '',
-      liteSizeMb: json.liteSizeMb ?? 12,
-      liteSha256: json.liteSha256 ?? '',
-      standardUrl: json.standardUrl ?? '',
-      standardSizeMb: json.standardSizeMb ?? 32,
-      standardSha256: json.standardSha256 ?? '',
-      releaseNotes: json.releaseNotes ?? 'Latest forensic ONNX checkpoint.',
-    };
 
     await updateSettings({
       lastModelCheckAt: now,
@@ -215,7 +318,13 @@ async function pollModelManifest(force = false): Promise<ModelManifestInfo | nul
 
 async function handleDownloadModel(
   tier: ModelTier,
-): Promise<{ version: string; tier: ModelTier; sizeBytes: number; sha256: string }> {
+): Promise<{
+  version: string;
+  tier: ModelTier;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+}> {
   const manifest = await pollModelManifest(true);
   if (!manifest) {
     throw new Error(
@@ -224,6 +333,8 @@ async function handleDownloadModel(
   }
 
   const url = tier === 'standard' ? manifest.standardUrl : manifest.liteUrl;
+  const filename =
+    tier === 'standard' ? manifest.standardFilename : manifest.liteFilename;
   const expectedSha =
     tier === 'standard' ? manifest.standardSha256 : manifest.liteSha256;
 
@@ -236,14 +347,17 @@ async function handleDownloadModel(
     throw new Error(`Model download failed (HTTP ${resp.status}).`);
   }
   const bytes = await resp.arrayBuffer();
-  const actualSha = await sha256Hex(bytes);
+  const actualSha = await computeSha256Hex(bytes);
   if (expectedSha && expectedSha.toLowerCase() !== actualSha.toLowerCase()) {
-    throw new Error('Model SHA-256 verification failed.');
+    throw new Error(
+      `SHA-256 verification failed for ${filename} (expected ${expectedSha.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…).`,
+    );
   }
 
   await saveOnnxModelToCache({
     tier,
     version: manifest.latestVersion,
+    filename,
     sha256: actualSha,
     downloadedAt: Date.now(),
     bytes,
@@ -253,6 +367,8 @@ async function handleDownloadModel(
     modelTier: tier,
     installedModelTier: tier,
     installedModelVersion: manifest.latestVersion,
+    installedModelFilename: filename,
+    installedModelSha256: actualSha,
     lastUpdatePromptAt: Date.now(),
     updateBannerDismissedForVersion: manifest.latestVersion,
   });
@@ -260,6 +376,7 @@ async function handleDownloadModel(
   return {
     version: manifest.latestVersion,
     tier,
+    filename,
     sizeBytes: bytes.byteLength,
     sha256: actualSha,
   };
@@ -276,14 +393,13 @@ async function updateTabBadge(tabId: number, stats: TabScanStats): Promise<void>
     });
     await ext.action.setBadgeBackgroundColor({
       tabId,
-      color: flagged > 0 ? '#dc2626' : '#0f766e',
+      color: flagged > 0 ? '#C23B22' : '#1D6A46',
     });
   } catch {
     // Tab may have closed
   }
 }
 
-// Synchronous top-level event listener registration (MV3 requirement)
 ext.runtime.onInstalled.addListener((details) => {
   void (async () => {
     if (details.reason === 'install') {
@@ -294,7 +410,7 @@ ext.runtime.onInstalled.addListener((details) => {
     }
     await ext.alarms.create(MODEL_POLL_ALARM, {
       delayInMinutes: 1,
-      periodInMinutes: 720, // Every 12 hours
+      periodInMinutes: 720,
     });
   })();
 });
@@ -321,11 +437,7 @@ ext.runtime.onMessage.addListener((message: RuntimeRequest, sender, sendResponse
     try {
       switch (message.type) {
         case 'PING': {
-          const okResp: RuntimeResponse<{ pong: true }> = {
-            ok: true,
-            data: { pong: true },
-          };
-          sendResponse(okResp);
+          sendResponse({ ok: true, data: { pong: true } } satisfies RuntimeResponse<{ pong: true }>);
           break;
         }
         case 'FETCH_IMAGE_BYTES': {
@@ -391,5 +503,5 @@ ext.runtime.onMessage.addListener((message: RuntimeRequest, sender, sendResponse
     }
   })();
 
-  return true; // Keep message channel open for async response
+  return true;
 });

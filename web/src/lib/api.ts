@@ -7,14 +7,14 @@ import type {
 } from '@imacheck/core';
 import { auth } from './firebase';
 import { getApiBaseUrl, type AppSettings } from './settings';
-import { computeSha256Hex, uint8ToBase64 } from './forensics';
+import { uint8ToBase64 } from './forensics';
 
 async function buildAuthHeaders(
   settings: Pick<AppSettings, 'customApiKey'>,
   contentType = 'application/json',
 ): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
-    'X-ImaCheck-Client': 'web-pwa/1.0.0',
+    'X-ImaCheck-Client': 'web-pwa/2.0.0',
   };
   if (contentType) headers['Content-Type'] = contentType;
   if (settings.customApiKey.trim()) {
@@ -81,6 +81,7 @@ export interface DeepCheckApiResponse {
   offlineFallback: boolean;
   result?: DeepCheckResult;
   quotaRemaining?: number;
+  latencyMs?: number;
   error?: string;
 }
 
@@ -100,6 +101,7 @@ export async function requestDeepCheck(params: {
   const endpoint = `${baseUrl}/api/deep-check`;
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 12000);
+  const started = performance.now();
 
   try {
     const headers = await buildAuthHeaders(params.settings);
@@ -151,6 +153,7 @@ export async function requestDeepCheck(params: {
       explanation?: string;
       checkedAtMs?: number;
       quotaRemaining?: number;
+      latencyMs?: number;
       deepCheck?: DeepCheckResult;
       verdict?: {
         aiProbability?: number;
@@ -197,6 +200,7 @@ export async function requestDeepCheck(params: {
       ok: true,
       offlineFallback: false,
       quotaRemaining: typeof data.quotaRemaining === 'number' ? data.quotaRemaining : undefined,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : Math.round(performance.now() - started),
       result: {
         aiProbability: Math.max(0, Math.min(1, aiProb)),
         confidence: Math.max(0, Math.min(1, rawConfidence)),
@@ -209,7 +213,7 @@ export async function requestDeepCheck(params: {
           dc?.explanation ??
           data.explanation ??
           (data.verdict?.reasons?.length ? data.verdict.reasons.join(' ') : undefined) ??
-          'Ephemeral Deep Check teacher + online analytic head evaluation completed; image bytes discarded from RAM.',
+          'Ephemeral Deep Check teacher + online analytic head completed; pixels discarded from RAM.',
         checkedAtMs: dc?.checkedAtMs ?? data.checkedAtMs ?? Date.now(),
       },
     };
@@ -219,8 +223,116 @@ export async function requestDeepCheck(params: {
       offlineFallback: true,
       error:
         err instanceof Error && err.name === 'AbortError'
-          ? 'Deep Check timed out — keeping local on-device verdict.'
-          : 'Deep Check server unreachable — keeping local on-device verdict.',
+          ? 'Deep Check timed out — keeping local on-device result.'
+          : 'Deep Check server unreachable — keeping local on-device result.',
+    };
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export interface DeepCheckVideoApiResponse {
+  ok: boolean;
+  offlineFallback: boolean;
+  aiProbability?: number;
+  confidence?: number;
+  verdict?: string;
+  explanation?: string;
+  quotaRemaining?: number;
+  latencyMs?: number;
+  frameScores?: number[];
+  error?: string;
+}
+
+export async function requestDeepCheckVideo(params: {
+  filename: string;
+  durationSec: number;
+  frames: Array<{
+    frameIndex: number;
+    timestampSec: number;
+    features: number[];
+    mediaType: MediaType;
+    localAiProbability: number;
+  }>;
+  settings: AppSettings;
+}): Promise<DeepCheckVideoApiResponse> {
+  const baseUrl = getApiBaseUrl(params.settings);
+  const endpoint = `${baseUrl}/api/deep-check-video`;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 16000);
+  const started = performance.now();
+
+  try {
+    const headers = await buildAuthHeaders(params.settings);
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        consentConfirmed: true,
+        filename: params.filename,
+        durationSec: params.durationSec,
+        frames: params.frames,
+      }),
+    });
+
+    if (!resp.ok) {
+      let detail = `Video Deep Check returned HTTP ${resp.status}`;
+      try {
+        const body = (await resp.json()) as { error?: string; message?: string };
+        detail = body.error || body.message || detail;
+      } catch {
+        // ignore
+      }
+      return {
+        ok: false,
+        offlineFallback: resp.status === 503 || resp.status === 502 || resp.status === 504 || resp.status === 404,
+        error: detail,
+      };
+    }
+
+    const data = (await resp.json()) as Record<string, unknown>;
+    const videoRes = (data.video ?? data.result ?? data) as Record<string, unknown>;
+    const aiProbability =
+      typeof videoRes.aiProbability === 'number'
+        ? videoRes.aiProbability
+        : typeof data.aiProbability === 'number'
+          ? data.aiProbability
+          : undefined;
+
+    if (typeof aiProbability !== 'number') {
+      return { ok: false, offlineFallback: true, error: 'Malformed Video Deep Check response.' };
+    }
+
+    const rawFrames = Array.isArray(videoRes.frames) ? videoRes.frames : [];
+    const frameScores = rawFrames
+      .map((f) => (typeof (f as Record<string, unknown>)?.aiProbability === 'number' ? Number((f as Record<string, unknown>).aiProbability) : null))
+      .filter((v): v is number => v !== null);
+
+    return {
+      ok: true,
+      offlineFallback: false,
+      aiProbability: Math.max(0, Math.min(1, aiProbability)),
+      confidence: typeof videoRes.confidence === 'number' ? videoRes.confidence : 0.82,
+      verdict: typeof videoRes.verdict === 'string' ? videoRes.verdict : undefined,
+      explanation:
+        typeof videoRes.summary === 'string'
+          ? videoRes.summary
+          : typeof data.explanation === 'string'
+            ? data.explanation
+            : 'Online analytic head evaluated extracted keyframe descriptors in ephemeral RAM.',
+      quotaRemaining: typeof data.quotaRemaining === 'number' ? data.quotaRemaining : undefined,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : Math.round(performance.now() - started),
+      frameScores: frameScores.length > 0 ? frameScores : undefined,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      offlineFallback: true,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Video Deep Check timed out — keeping local keyframe result.'
+          : 'Video Deep Check server unreachable — keeping local keyframe result.',
     };
   } finally {
     window.clearTimeout(timeout);
@@ -235,20 +347,22 @@ export interface ManifestBundle {
 
 const FALLBACK_MANIFESTS: Record<'lite' | 'standard', ModelManifest> = {
   lite: {
-    version: '1.0.0-local',
+    version: '1.0.0',
     tier: 'lite',
     sequenceNumber: 1,
-    sizeBytes: 12 * 1024 * 1024,
+    sizeBytes: 6 * 1024 * 1024,
+    downloadUrl: '/models/imacheck-lite-v1.0.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
-    releaseNotes: 'Built-in on-device forensic baseline.',
+    releaseNotes: 'Lightweight on-device ONNX student backbone.',
   },
   standard: {
-    version: '1.0.0-local',
+    version: '1.0.0',
     tier: 'standard',
     sequenceNumber: 1,
-    sizeBytes: 32 * 1024 * 1024,
+    sizeBytes: 24 * 1024 * 1024,
+    downloadUrl: '/models/imacheck-standard-v1.0.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
-    releaseNotes: 'Higher-capacity on-device student checkpoint.',
+    releaseNotes: 'Higher-capacity on-device ONNX student backbone.',
   },
 };
 
@@ -267,7 +381,8 @@ function normalizeManifestEntry(
     sizeBytes:
       typeof raw.sizeBytes === 'number' ? raw.sizeBytes : FALLBACK_MANIFESTS[tier].sizeBytes,
     sha256: typeof raw.sha256 === 'string' ? raw.sha256 : undefined,
-    downloadUrl: typeof raw.downloadUrl === 'string' ? raw.downloadUrl : undefined,
+    downloadUrl:
+      typeof raw.downloadUrl === 'string' ? raw.downloadUrl : FALLBACK_MANIFESTS[tier].downloadUrl,
     releasedAtMs:
       typeof raw.releasedAtMs === 'number'
         ? raw.releasedAtMs
@@ -277,7 +392,7 @@ function normalizeManifestEntry(
     releaseNotes:
       typeof raw.releaseNotes === 'string'
         ? raw.releaseNotes
-        : 'Distilled student checkpoint with latest community unlearning manifest.',
+        : 'Distilled ONNX checkpoint with latest community unlearning manifest.',
   };
 }
 
@@ -333,89 +448,6 @@ export async function fetchModelManifestBundle(
   }
 }
 
-export async function downloadAndCacheModel(
-  manifest: ModelManifest,
-  settings: Pick<AppSettings, 'customServerUrl' | 'customApiKey'>,
-  onProgress?: (pct: number) => void,
-): Promise<{ verifiedSha256: string; cached: boolean; sizeBytes: number }> {
-  onProgress?.(10);
-  const baseUrl = getApiBaseUrl(settings);
-  const rawUrl = manifest.downloadUrl?.trim();
-  if (!rawUrl) {
-    onProgress?.(100);
-    return {
-      verifiedSha256: manifest.sha256 ?? 'local-forensic-engine',
-      cached: false,
-      sizeBytes: manifest.sizeBytes,
-    };
-  }
-
-  const targetUrl = /^https?:\/\//i.test(rawUrl)
-    ? rawUrl
-    : `${baseUrl}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
-  const resp = await fetch(targetUrl);
-  if (!resp.ok) {
-    throw new Error(`Model download failed (HTTP ${resp.status}).`);
-  }
-
-  const total = Number(resp.headers.get('content-length') ?? manifest.sizeBytes ?? 0);
-  let bytes: Uint8Array;
-  if (resp.body && total > 0) {
-    const reader = resp.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let received = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        onProgress?.(Math.min(92, Math.round((received / total) * 85) + 10));
-      }
-    }
-    bytes = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-  } else {
-    const buf = await resp.arrayBuffer();
-    bytes = new Uint8Array(buf);
-    onProgress?.(85);
-  }
-
-  const actualSha = await computeSha256Hex(bytes);
-  if (manifest.sha256 && /^[a-f0-9]{64}$/i.test(manifest.sha256)) {
-    if (actualSha.toLowerCase() !== manifest.sha256.toLowerCase()) {
-      throw new Error('SHA-256 integrity mismatch — aborted model swap.');
-    }
-  }
-
-  let cached = false;
-  if ('caches' in window) {
-    try {
-      const cache = await caches.open('imacheck-models-v1');
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      await cache.put(
-        `/cached-models/${manifest.tier}/${manifest.version}`,
-        new Response(copy.buffer, {
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Model-Sha256': actualSha,
-          },
-        }),
-      );
-      cached = true;
-    } catch {
-      // Cache API may be unavailable in private browsing
-    }
-  }
-  onProgress?.(100);
-  return { verifiedSha256: actualSha, cached, sizeBytes: bytes.byteLength };
-}
-
 export async function testServerHealth(
   serverUrl: string,
   apiKey: string,
@@ -433,14 +465,17 @@ export async function testServerHealth(
     const resp = await fetch(`${base}/api/health`, { headers, signal: controller.signal });
     const latencyMs = Math.round(performance.now() - started);
     if (!resp.ok) {
-      return { ok: false, latencyMs, message: `Endpoint responded with HTTP ${resp.status}.` };
+      return { ok: false, latencyMs, message: `HTTP ${resp.status}` };
     }
-    return { ok: true, latencyMs, message: `Connected (${latencyMs} ms)` };
+    const body = (await resp.json().catch(() => ({}))) as { onlineHeadSamples?: number };
+    const samplesNote =
+      typeof body.onlineHeadSamples === 'number' ? ` · ${body.onlineHeadSamples} head samples` : '';
+    return { ok: true, latencyMs, message: `OK · ${latencyMs}ms${samplesNote}` };
   } catch {
     return {
       ok: false,
       latencyMs: Math.round(performance.now() - started),
-      message: 'Endpoint unreachable or blocked by CORS.',
+      message: 'Unreachable or blocked by CORS',
     };
   } finally {
     window.clearTimeout(timeout);

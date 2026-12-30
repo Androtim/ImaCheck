@@ -77,6 +77,10 @@ export function getRuntimeConfig() {
     pythonMlWorkerUrl: (process.env.PYTHON_ML_WORKER_URL || '').trim().replace(/\/+$/, ''),
     pythonMlWorkerToken: (process.env.PYTHON_ML_WORKER_TOKEN || '').trim(),
     maxImageBytes: 10 * 1024 * 1024,
+    maxVideoFrames: 12,
+    maxVideoPayloadBytes: 25 * 1024 * 1024,
+    modelsDir: path.join(ROOT_DIR, 'public', 'models'),
+    onnxModelPath: (process.env.ONNX_MODEL_PATH || '').trim(),
     webDistDir: path.join(ROOT_DIR, 'web', 'dist'),
     testMemoryMode: isTestMemoryMode(),
   };

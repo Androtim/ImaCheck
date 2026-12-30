@@ -311,49 +311,16 @@ class OnnxDetectorEngine(private val context: Context) {
         }
     }
 
-    private fun calibrate(provenance: ProvenanceReport, ml: MlScoreResult): VerdictResult {
-        if (provenance.aiVerified) {
-            return VerdictResult(
-                state = CalibratedState.VERIFIED_AI,
-                pillLabel = "Verified AI",
-                aiPercent = 99,
-                provenance = provenance,
-                mlScore = ml,
-                explanation = provenance.summary,
-            )
-        }
-        var prob = ml.aiProbability
-        if (provenance.aiHint && prob < 0.75f) {
-            prob = min(0.92f, prob + 0.22f)
-        }
-        val pct = (prob * 100f).toInt().coerceIn(0, 100)
-        val (state, label) = when {
-            prob >= 0.68f -> CalibratedState.LIKELY_AI to "Likely AI $pct%"
-            prob <= 0.34f -> CalibratedState.LIKELY_REAL to "Likely Real"
-            else -> CalibratedState.UNCERTAIN to "Uncertain"
-        }
-        return VerdictResult(
-            state = state,
-            pillLabel = label,
-            aiPercent = pct,
-            provenance = provenance,
-            mlScore = ml,
-            explanation = "${ml.engineName} (${ml.delegateUsed}): $pct% AI · ${ml.mediaType.label} (${ml.elapsedMs}ms)",
-        )
-    }
+    private fun calibrate(provenance: ProvenanceReport, ml: MlScoreResult): VerdictResult =
+        calibrateVerdict(provenance, ml)
 
     // --- 5-Update / 12-Hour Smart OTA Update Manager ---
 
-    fun shouldShowSmartUpdateBanner(prefs: AppPreferences, manifest: ModelManifestInfo?): Boolean {
-        if (manifest == null) return false
-        if (manifest.latestVersion == prefs.installedModelVersion) return false
-        if (manifest.latestVersion == prefs.dismissedUpdateVersion) return false
-        val updatesBehindMet = manifest.updatesBehind >= 5
-        val twelveHoursMs = 12L * 60L * 60L * 1000L
-        val timeMet = prefs.lastUpdatePromptAtMs == 0L ||
-            (System.currentTimeMillis() - prefs.lastUpdatePromptAtMs) >= twelveHoursMs
-        return updatesBehindMet || timeMet
-    }
+    fun shouldShowSmartUpdateBanner(
+        prefs: AppPreferences,
+        manifest: ModelManifestInfo?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = Companion.shouldShowSmartUpdateBanner(prefs, manifest, nowMs)
 
     suspend fun fetchModelManifest(manifestUrl: String): Result<ModelManifestInfo> =
         withContext(Dispatchers.IO) {
@@ -411,5 +378,55 @@ class OnnxDetectorEngine(private val context: Context) {
     fun close() {
         runCatching { session?.close() }
         runCatching { env?.close() }
+    }
+
+    companion object {
+        const val SMART_UPDATE_MIN_BEHIND = 5
+        const val SMART_UPDATE_INTERVAL_MS = 12L * 60L * 60L * 1000L
+
+        fun calibrateVerdict(provenance: ProvenanceReport, ml: MlScoreResult): VerdictResult {
+            if (provenance.aiVerified) {
+                return VerdictResult(
+                    state = CalibratedState.VERIFIED_AI,
+                    pillLabel = "Verified AI",
+                    aiPercent = 99,
+                    provenance = provenance,
+                    mlScore = ml,
+                    explanation = provenance.summary,
+                )
+            }
+            var prob = ml.aiProbability.coerceIn(0f, 1f)
+            if (provenance.aiHint && prob < 0.75f) {
+                prob = min(0.92f, prob + 0.22f)
+            }
+            val pct = (prob * 100f).toInt().coerceIn(0, 100)
+            val (state, label) = when {
+                prob >= 0.68f -> CalibratedState.LIKELY_AI to "Likely AI $pct%"
+                prob <= 0.34f -> CalibratedState.LIKELY_REAL to "Likely Real"
+                else -> CalibratedState.UNCERTAIN to "Uncertain"
+            }
+            return VerdictResult(
+                state = state,
+                pillLabel = label,
+                aiPercent = pct,
+                provenance = provenance,
+                mlScore = ml,
+                explanation = "${ml.engineName} (${ml.delegateUsed}): $pct% AI · ${ml.mediaType.label} (${ml.elapsedMs}ms)",
+            )
+        }
+
+        fun shouldShowSmartUpdateBanner(
+            prefs: AppPreferences,
+            manifest: ModelManifestInfo?,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Boolean {
+            if (manifest == null) return false
+            if (manifest.latestVersion == prefs.installedModelVersion) return false
+            if (manifest.latestVersion == prefs.dismissedUpdateVersion) return false
+            val updatesBehindMet = manifest.updatesBehind >= SMART_UPDATE_MIN_BEHIND
+            val timeMet = prefs.lastUpdatePromptAtMs == 0L ||
+                (nowMs - prefs.lastUpdatePromptAtMs) >= SMART_UPDATE_INTERVAL_MS
+            return updatesBehindMet || timeMet
+        }
     }
 }

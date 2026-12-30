@@ -30,8 +30,11 @@ jobs:
           bun test
 
   ml:
-    name: ML Pipeline (pytest)
+    name: ML Pipeline & ONNX Artifact (pytest)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,12 +42,11 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: ml/pyproject.toml
-      - name: Install lightweight ML test dependencies & run pytest
+      - name: Install ML test & ONNX verification dependencies and run pytest
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -e "./ml[dev]"
+          python3 -m pip install -e ".[dev,export]"
           python3 -m pytest
-        working-directory: ml
 
   web-and-backend:
     name: Backend & Web PWA Build + Tests
@@ -93,3 +95,19 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run build:all
+
+  android:
+    name: Android Unit Tests (Gradle JUnit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run Android debug unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon

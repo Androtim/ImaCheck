@@ -15,6 +15,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -61,10 +62,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.imacheck.android.ImaCheckApp
+import io.imacheck.android.ml.VideoTemporalAggregator
 import io.imacheck.android.model.AppPreferences
-import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.VerdictResult
+import io.imacheck.android.model.VideoScanResult
+import io.imacheck.android.ui.theme.ImaCheckPalette
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
@@ -276,16 +279,17 @@ fun CameraScanScreen(
                             lineTo(pts[3].x, pts[3].y)
                             close()
                         }
-                        drawPath(path, color = Color(0xFF2DD4BF), style = Stroke(width = 4f))
+                        drawPath(path, color = ImaCheckPalette.ViewfinderLine, style = Stroke(width = 3.5f))
                         pts.forEach { pt ->
-                            drawCircle(color = Color(0xFF0F766E), radius = 18f, center = pt)
-                            drawCircle(color = Color.White, radius = 10f, center = pt)
+                            drawCircle(color = ImaCheckPalette.ViewfinderHandleFill, radius = 17f, center = pt)
+                            drawCircle(color = ImaCheckPalette.ViewfinderLine, radius = 11f, center = pt)
+                            drawCircle(color = ImaCheckPalette.ViewfinderAccent, radius = 4f, center = pt)
                         }
                     } else {
                         val c = Offset(circleCenter.x * size.width, circleCenter.y * size.height)
                         val r = circleRadiusNorm * minOf(size.width, size.height)
-                        drawCircle(color = Color(0xFF2DD4BF), radius = r, center = c, style = Stroke(width = 4f))
-                        drawCircle(color = Color.White, radius = 10f, center = c)
+                        drawCircle(color = ImaCheckPalette.ViewfinderLine, radius = r, center = c, style = Stroke(width = 3.5f))
+                        drawCircle(color = ImaCheckPalette.ViewfinderAccent, radius = 7f, center = c)
                     }
                 }
 
@@ -391,18 +395,14 @@ fun CameraScanScreen(
 
 @Composable
 fun VerdictSummaryCard(verdict: VerdictResult) {
-    val badgeColor = when (verdict.state) {
-        CalibratedState.VERIFIED_AI -> Color(0xFF991B1B)
-        CalibratedState.LIKELY_AI -> Color(0xFFC2410C)
-        CalibratedState.UNCERTAIN -> Color(0xFF854D0E)
-        CalibratedState.LIKELY_REAL -> Color(0xFF115E59)
-    }
+    val badgeColor = ImaCheckPalette.forVerdict(verdict.state)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -411,14 +411,20 @@ fun VerdictSummaryCard(verdict: VerdictResult) {
                 Text(
                     text = verdict.pillLabel,
                     color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .background(badgeColor, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .background(badgeColor, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
                 AssistChip(
                     onClick = {},
-                    label = { Text(verdict.mlScore.mediaType.label) },
+                    label = {
+                        Text(
+                            text = verdict.mlScore.mediaType.label,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
                 )
             }
             Text(text = verdict.explanation, style = MaterialTheme.typography.bodySmall)
@@ -427,6 +433,80 @@ fun VerdictSummaryCard(verdict: VerdictResult) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+fun VideoScanResultCard(result: VideoScanResult) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        VerdictSummaryCard(verdict = result.verdict)
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Video Keyframe Timeline (${result.sampledFrames} frames · ${VideoTemporalAggregator.formatTimestampMs(result.durationMs)})",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = "Trimmed mean: ${(result.trimmedMeanAiProb * 100).toInt()}% · " +
+                        "Peak suspicion: ${(result.peakAiProb * 100).toInt()}% · " +
+                        "Aggregated: ${(result.aggregatedAiProb * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (result.suspiciousSegments.isNotEmpty()) {
+                    Text(
+                        text = "Suspicious Timestamp Segments",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ImaCheckPalette.VerdictAi,
+                    )
+                    result.suspiciousSegments.forEach { seg ->
+                        val startStr = VideoTemporalAggregator.formatTimestampMs(seg.startMs)
+                        val endStr = VideoTemporalAggregator.formatTimestampMs(seg.endMs)
+                        Text(
+                            text = "• $startStr – $endStr · peak ${(seg.peakAiProbability * 100).toInt()}% (${seg.frameCount} frame${if (seg.frameCount == 1) "" else "s"})",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "No suspicious timestamp segments flagged.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Per-Frame Scores",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                result.frameScores.forEach { frame ->
+                    val pct = (frame.aiProbability * 100).toInt().coerceIn(0, 100)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = VideoTemporalAggregator.formatTimestampMs(frame.timestampMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "$pct% AI · ${frame.state.pillPrefix}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ImaCheckPalette.forVerdict(frame.state),
+                        )
+                    }
+                }
+            }
         }
     }
 }
