@@ -8,8 +8,8 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 
 - **Local Cloud Workspace**: `/home/antigravity/ImaCheck`
 - **Git Branch**: `main`
-- **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git`
-- **Current Phase**: **Phase 1 Complete & Verified** — All modules implemented, cross-module tests & builds passing, Firestore Enterprise DB & audited security rules live, ready for Phase 2 (Colab training, Cloud Run deploy, Android SDK build).
+- **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git` (Local `main` is committed and ready to push via `git push -u origin main` once write access is granted to Antigravity for GitHub at `https://github.com/apps/antigravity-for-github/installations/new`, or pushed directly from the user's computer)
+- **Current Phase**: **Phase 1 Complete & Live on Cloud Run (`europe-west1`)** — All modules verified, Firestore Enterprise DB & audited security rules live, Cloud Run revision `imacheck-00001-h9f` live (`Ready: True`), ready for Phase 2 (Colab baseline training, Android Studio SDK build, live continuous learning verification).
 - **Architecture & Decisions**: Read [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md) before making structural changes.
 - **Guardrails**: Read [../AGENTS.md](../AGENTS.md) before touching any code or training scripts.
 
@@ -36,9 +36,9 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 | **Canonical Region** | `europe-west1` (Belgium, EU) | Required for EU/France GDPR & CNIL alignment |
 | **Firebase Web App** | `ImaCheck` (`appId: 1:855271205467:web:ea4757e7231cc5cfe76d7e`) | Active (`firebase-applet-config.json` & `web/src/firebase-applet-config.json`) |
 | **Firestore Database** | `imacheck-db` (Firestore Enterprise) in `europe-west1` | Provisioned & Live |
-| **Firebase Auth** | Google Sign-In enabled | Authorized domains: `localhost`, `gen-lang-client-0686305779.firebaseapp.com`, `gen-lang-client-0686305779.web.app` |
+| **Firebase Auth** | Google Sign-In enabled | Authorized domains / redirect URIs: `http://localhost`, `gen-lang-client-0686305779.firebaseapp.com`, `gen-lang-client-0686305779.web.app`, `https://imacheck-855271205467.europe-west1.run.app`, `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
 | **Firestore Security Rules** | `firestore.rules` | Independently audited **5/5 (0 findings)** and released live to `cloud.firestore/imacheck-db` (`projects/gen-lang-client-0686305779/rulesets/59959c11-4f58-4fdf-8f40-ba18986494b6`) |
-| **Cloud Run Service** | Node.js API + SPA host (`europe-west1`) | **Pending confirmation**: enable `run.googleapis.com`, deploy Cloud Run service to `europe-west1`, and register deployed Cloud Run URLs in Firebase Auth authorized domains / redirect URIs |
+| **Cloud Run Service** | `imacheck` in `europe-west1` (revision `imacheck-00001-h9f`) | **LIVE (`Ready: True`)** — `https://imacheck-855271205467.europe-west1.run.app` & `https://imacheck-rgdtcq5x3q-ew.a.run.app` (`.gcloudignore` excludes `web/node_modules/`, `shared/node_modules/`, non-runtime sources, and `*.d.ts` so `--no-build` deploys stay < 250 MiB) |
 | **Google Cloud Verify AI (SynthID)** | Server-side adapter (`VERIFY_AI_ENABLED=false`) | Allowlist-gated; degrades cleanly until project `gen-lang-client-0686305779` is allowlisted |
 
 > **Security Rule**: Never commit `.env`, Firebase Admin JSON files, GCP service account keys, or Hugging Face tokens. Note that `firebase-applet-config.json`, `firebase-blueprint.json`, `.firebaserc`, and `firestore.rules` are public client/project metadata and safe to commit.
@@ -110,13 +110,13 @@ Copy `.env.example` to `.env` for local backend runs (never commit `.env`). Key 
 
 ## 7. Prioritized Next Steps (Phases 2, 3 & 4)
 
-### Phase 2 — Cloud Run Deployment & Colab Baseline Training
-1. Enable `run.googleapis.com` on `gen-lang-client-0686305779`, deploy the Node.js service to Cloud Run (`europe-west1`) using `.gcloudignore` (preserving `node_modules/` and `web/dist/`), and add the deployed `*.run.app` URL to Firebase Auth authorized domains / redirect URIs.
+### Phase 2 — GitHub Push, Colab Baseline Training & Android Build
+1. Push local `main` to GitHub (`git push -u origin main`) after granting write access to **Antigravity for GitHub** at `https://github.com/apps/antigravity-for-github/installations/new` (or push directly from your local machine).
 2. Run `ml/notebooks/01` and `02` in Google Colab to train the baseline Teacher and export quantized `Lite` + `Standard` ONNX models + SHA-256 `manifest.json`.
 3. Compile & test the Android app (`android/`) in Android Studio with real ONNX assets bundled/downloaded.
 
 ### Phase 3 — Live Continuous Learning & Verify AI Activation
-1. Exercise the live Contributor -> Moderator -> RLS/k-NN update -> GDPR Art. 17 exact unlearning lifecycle against Cloud Run + Firestore `imacheck-db`.
+1. Exercise the live Contributor -> Moderator -> RLS/k-NN update -> GDPR Art. 17 exact unlearning lifecycle against live Cloud Run (`https://imacheck-855271205467.europe-west1.run.app`) + Firestore `imacheck-db`.
 2. Activate `VERIFY_AI_ENABLED=true` once Google Cloud Verify AI allowlist approval is granted.
 
 ### Phase 4 — Store Submissions & EU Legal Publication

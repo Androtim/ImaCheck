@@ -12,12 +12,22 @@ ml/
 android/
 extension/
 docs/
+tests/
+backend/python-ml-worker/
+backend/self-host/
+web/node_modules/
+web/src/
+shared/node_modules/
+shared/src/
+shared/tests/
 
-# Caches, build metadata & test coverage (NEVER exclude node_modules/ or web/dist/)
+# Caches, build metadata & test coverage (NEVER exclude root node_modules/ or web/dist/)
 node_modules/.cache/
 .cache/
+.turbo/
 coverage/
 *.map
+*.d.ts
 *.tsbuildinfo
 *.log
 .pytest_cache/

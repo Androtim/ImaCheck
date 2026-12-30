@@ -40,3 +40,16 @@ Completed the full **Phase 1** implementation of the **ImaCheck** modular monore
 | `extension/` (Chrome + Firefox) | `bun run typecheck && bun run build:all` | **PASS** — `tsc --noEmit` clean; built `dist/chrome/` (`background.js:e9fb2fcea91c`, `content.js:9f78e5bd167c`) and `dist/firefox/` (`background.js:e9fb2fcea91c`, `content.js:9f78e5bd167c`) |
 | `android/` | Structural & manifest verification | **Scaffold Ready** — Gradle Kotlin/Compose project ready for local Android Studio / JDK 17 build (Android SDK not installed in cloud VM) |
 | `firestore.rules` | Security Audit & Live Release | **PASS** — Audited **5/5 (0 findings)**; released live to `cloud.firestore/imacheck-db` |
+
+---
+
+## Live Cloud Run Deployment (`europe-west1`) & Auth Setup (2026-12-30)
+
+- **Cloud Run Service**: `imacheck` deployed to **`europe-west1`** in GCP project `gen-lang-client-0686305779`, revision **`imacheck-00001-h9f`**, status **`Ready: True`**.
+- **Live Production URLs**:
+  - `https://imacheck-855271205467.europe-west1.run.app`
+  - `https://imacheck-rgdtcq5x3q-ew.a.run.app`
+- **Firebase Auth Redirect Domains**: Authorized both `.run.app` URLs plus `http://localhost` for Google Sign-In on Firebase Web App `ImaCheck` (`appId: 1:855271205467:web:ea4757e7231cc5cfe76d7e`).
+- **`.gcloudignore` Optimization**: Updated `.gcloudignore` to exclude `web/node_modules/`, `shared/node_modules/`, non-runtime source folders (`tests/`, `backend/python-ml-worker/`, `backend/self-host/`, `web/src/`, `shared/src/`, `shared/tests/`), `.turbo/`, and `*.d.ts` (while preserving root `node_modules/` and `web/dist/`) so Cloud Run `--no-build` deploys stay cleanly under 250 MiB.
+- **GitHub Push Status**: Local `main` is committed and ready to push (`git push -u origin main`) once write access is granted to Antigravity for GitHub at `https://github.com/apps/antigravity-for-github/installations/new` (or pushed directly from the user's workstation).
+
