@@ -192,6 +192,15 @@ fun MinimalVerdictView(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                         DetailRow("Engine", "${verdict.mlScore.engineName} (${verdict.mlScore.delegateUsed})")
+                        if (verdict.mlScore.sourceWidth > 0 && verdict.mlScore.sourceHeight > 0) {
+                            val cropSummary = if (verdict.mlScore.nativeResolutionCrops > 0) {
+                                "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · " +
+                                    "${verdict.mlScore.cropCount} crops (${verdict.mlScore.nativeResolutionCrops} native 1:1)"
+                            } else {
+                                "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · ${verdict.mlScore.cropCount} crop"
+                            }
+                            DetailRow("Sampling", cropSummary)
+                        }
                         DetailRow("Media type", verdict.mlScore.mediaType.label)
                         DetailRow("AI score", "${verdict.aiPercent}%")
                         DetailRow("Elapsed", "${verdict.mlScore.elapsedMs} ms")

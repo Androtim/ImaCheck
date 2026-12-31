@@ -10,6 +10,7 @@ import io.imacheck.android.ml.VideoFrameScanner
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ModelTier
 import io.imacheck.android.model.ScanMode
+import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.provenance.LocalProvenanceReader
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +67,10 @@ class PreferencesRepository(context: Context) {
         val tier = runCatching {
             ModelTier.valueOf(sp.getString("modelTier", ModelTier.LITE.name)!!)
         }.getOrDefault(ModelTier.LITE)
+        val defaultChannel = AppPreferences.defaultUpdateChannel()
+        val channel = runCatching {
+            UpdateChannel.valueOf(sp.getString("updateChannel", defaultChannel.name)!!)
+        }.getOrDefault(defaultChannel)
 
         return AppPreferences(
             scanMode = mode,
@@ -82,6 +87,7 @@ class PreferencesRepository(context: Context) {
             lastUpdatePromptAtMs = sp.getLong("lastUpdatePromptAtMs", 0L),
             dismissedUpdateVersion = sp.getString("dismissedUpdateVersion", null),
             disclosureAccepted = sp.getBoolean("disclosureAccepted", false),
+            updateChannel = channel,
             allowedPackages = sp.getStringSet("allowedPackages", AppPreferences.DEFAULT_ALLOWED_PACKAGES)
                 ?: AppPreferences.DEFAULT_ALLOWED_PACKAGES,
         )
@@ -103,6 +109,7 @@ class PreferencesRepository(context: Context) {
             .putLong("lastUpdatePromptAtMs", next.lastUpdatePromptAtMs)
             .putString("dismissedUpdateVersion", next.dismissedUpdateVersion)
             .putBoolean("disclosureAccepted", next.disclosureAccepted)
+            .putString("updateChannel", next.updateChannel.name)
             .putStringSet("allowedPackages", next.allowedPackages)
             .apply()
     }

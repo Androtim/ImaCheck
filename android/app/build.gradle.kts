@@ -12,8 +12,10 @@ android {
         applicationId = "io.imacheck.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        val versionCodeProp = providers.gradleProperty("imacheckVersionCode").orNull?.toIntOrNull()
+        val versionNameProp = providers.gradleProperty("imacheckVersionName").orNull?.takeIf { it.isNotBlank() }
+        versionCode = versionCodeProp ?: 4
+        versionName = versionNameProp ?: "2.0.0-beta.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -8,8 +8,14 @@ import io.imacheck.android.model.MediaType
 import io.imacheck.android.model.MlScoreResult
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ProvenanceReport
+import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VideoFrameScore
+import io.imacheck.android.overlay.FloatingOverlayService
 import io.imacheck.android.provenance.LocalProvenanceReader
+import io.imacheck.android.updater.AppUpdater
+import io.imacheck.android.updater.GitHubReleaseCandidate
+import io.imacheck.android.updater.SemVer
+import io.imacheck.android.updater.UpdateCheckOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +27,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.zip.CRC32
+import kotlin.math.sqrt
 
 class ImaCheckCoreTest {
 
@@ -349,6 +356,179 @@ class ImaCheckCoreTest {
             OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "https://cdn.example.org/models/imacheck-standard.onnx"),
         )
         assertEquals("1.1.0", AppPreferences().installedModelVersion)
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Aspect-Preserving Resize & Native-Resolution 3-Crop Tiling Math
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cropTiling_aspectPreservingCenterSquareNeverDistorts() {
+        val portrait = OnnxDetectorEngine.computeAspectPreservingCenterSquare(1080, 1920)
+        assertEquals(OnnxDetectorEngine.CropRect(left = 0, top = 420, width = 1080, height = 1080), portrait)
+
+        val landscape = OnnxDetectorEngine.computeAspectPreservingCenterSquare(1920, 1080)
+        assertEquals(OnnxDetectorEngine.CropRect(left = 420, top = 0, width = 1080, height = 1080), landscape)
+
+        val square = OnnxDetectorEngine.computeAspectPreservingCenterSquare(512, 512)
+        assertEquals(OnnxDetectorEngine.CropRect(left = 0, top = 0, width = 512, height = 512), square)
+    }
+
+    @Test
+    fun cropTiling_nativeCandidateCoordinatesAndVarianceSelection() {
+        // 9:16 portrait (1080x1920) -> 5 distinct in-bounds 224x224 native 1:1 tiles
+        val portraitCandidates = OnnxDetectorEngine.computeNativeCandidateCrops(1080, 1920, inputSize = 224)
+        assertEquals(5, portraitCandidates.size)
+        portraitCandidates.forEach { r ->
+            assertEquals(224, r.width)
+            assertEquals(224, r.height)
+            assertTrue("left out of bounds: $r", r.left >= 0 && r.left + r.width <= 1080)
+            assertTrue("top out of bounds: $r", r.top >= 0 && r.top + r.height <= 1920)
+        }
+
+        // 16:9 landscape (1920x1080) -> 5 distinct in-bounds 224x224 native 1:1 tiles
+        val landscapeCandidates = OnnxDetectorEngine.computeNativeCandidateCrops(1920, 1080, inputSize = 224)
+        assertEquals(5, landscapeCandidates.size)
+        landscapeCandidates.forEach { r ->
+            assertEquals(224, r.width)
+            assertEquals(224, r.height)
+            assertTrue("left out of bounds: $r", r.left >= 0 && r.left + r.width <= 1920)
+            assertTrue("top out of bounds: $r", r.top >= 0 && r.top + r.height <= 1080)
+        }
+
+        // Image too small (240x240 <= 224 * 1.15 = 257.6) -> no extra native crops
+        val small = OnnxDetectorEngine.computeNativeCandidateCrops(240, 240, inputSize = 224)
+        assertTrue(small.isEmpty())
+
+        // Variance ranking picks top-2 detail tiles and skips flat regions
+        val selected = OnnxDetectorEngine.selectTopDetailCrops(
+            candidates = portraitCandidates,
+            varianceScores = listOf(0.05f, 0.01f, 0.42f, 0.02f, 0.31f),
+            count = 2,
+        )
+        assertEquals(listOf(portraitCandidates[2], portraitCandidates[4]), selected)
+    }
+
+    @Test
+    fun cropTiling_multiCropFusionWeightsLogitsAndNormalizesEmbedding() {
+        val fused = OnnxDetectorEngine.fuseMultiCropOutputs(
+            globalAiLogit = 1.0f,
+            nativeAiLogits = listOf(2.0f, 4.0f), // mean = 3.0 -> 0.45*1 + 0.55*3 = 2.10
+            globalMediaLogits = floatArrayOf(1.0f, 0.0f, -1.0f, 2.0f, 0.5f),
+            nativeMediaLogits = listOf(
+                floatArrayOf(0.0f, 2.0f, 1.0f, 0.0f, 1.5f),
+                floatArrayOf(2.0f, 0.0f, 1.0f, 2.0f, 0.5f),
+            ), // native mean = [1.0, 1.0, 1.0, 1.0, 1.0]
+            globalEmbedding = floatArrayOf(3.0f, 0.0f, 0.0f),
+            nativeEmbeddings = listOf(
+                floatArrayOf(0.0f, 4.0f, 0.0f),
+                floatArrayOf(0.0f, 0.0f, 0.0f),
+            ),
+        )
+
+        assertEquals(2.10f, fused.aiLogit, 0.0001f)
+        assertNotNull(fused.mediaLogits)
+        // 0.60 * [1.0, 0.0, -1.0, 2.0, 0.5] + 0.40 * [1.0, 1.0, 1.0, 1.0, 1.0]
+        assertEquals(1.00f, fused.mediaLogits!![0], 0.0001f)
+        assertEquals(0.40f, fused.mediaLogits!![1], 0.0001f)
+        assertEquals(-0.20f, fused.mediaLogits!![2], 0.0001f)
+        assertEquals(1.60f, fused.mediaLogits!![3], 0.0001f)
+        assertEquals(0.70f, fused.mediaLogits!![4], 0.0001f)
+
+        val emb = fused.embedding
+        assertNotNull(emb)
+        val norm = sqrt(emb!!.fold(0.0) { acc, v -> acc + (v * v) }).toFloat()
+        assertEquals("Expected L2-normalized unit embedding", 1.0f, norm, 0.0001f)
+        assertEquals(0.6f, emb[0], 0.001f)
+        assertEquals(0.8f, emb[1], 0.001f)
+    }
+
+    @Test
+    fun batteryProtection_idleAutoStopTriggersAfterSixtySeconds() {
+        val start = 100_000L
+        assertFalse(FloatingOverlayService.shouldTriggerIdleAutoStop(0L, start + 120_000L))
+        assertFalse(FloatingOverlayService.shouldTriggerIdleAutoStop(start, start + 59_999L))
+        assertTrue(FloatingOverlayService.shouldTriggerIdleAutoStop(start, start + 60_000L))
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. In-App Self-Updater: SemVer Ordering & Stable / Beta Channel Filtering
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun semVer_parsesAndOrdersStableAndPreReleaseVersions() {
+        val v1Beta2 = SemVer.parse("v1.0.0-beta.2")!!
+        val v1Beta3 = SemVer.parse("1.0.0-beta.3")!!
+        val v2Beta1 = SemVer.parse("2.0.0-beta.1")!!
+        val v2Beta1Debug = SemVer.parse("2.0.0-beta.1-debug")!!
+        val v2Beta2 = SemVer.parse("v2.0.0-beta.2")!!
+        val v2Rc1 = SemVer.parse("2.0.0-rc.1")!!
+        val v2Stable = SemVer.parse("2.0.0")!!
+
+        assertEquals(v2Beta1, v2Beta1Debug)
+        assertTrue(v2Stable > v2Rc1)
+        assertTrue(v2Rc1 > v2Beta2)
+        assertTrue(v2Beta2 > v2Beta1)
+        assertTrue(v2Beta1 > v1Beta3)
+        assertTrue(v1Beta3 > v1Beta2)
+    }
+
+    @Test
+    fun appUpdater_filtersStableVsBetaChannelsAndIgnoresDrafts() {
+        val betaOnlyReleases = listOf(
+            GitHubReleaseCandidate(
+                tagName = "v2.0.0-beta.2",
+                name = "v2.0.0-beta.2",
+                body = "Beta 2",
+                prerelease = true,
+                draft = false,
+                apkName = "imacheck-v2.0.0-beta.2.apk",
+                apkDownloadUrl = "https://github.com/Androtim/ImaCheck/releases/download/v2.0.0-beta.2/app.apk",
+                apkSizeBytes = 104_857_600L,
+            ),
+            GitHubReleaseCandidate(
+                tagName = "v3.0.0",
+                name = "Draft",
+                body = "Draft release",
+                prerelease = false,
+                draft = true,
+                apkName = "imacheck-draft.apk",
+                apkDownloadUrl = "https://github.com/Androtim/ImaCheck/releases/download/v3.0.0/app.apk",
+                apkSizeBytes = 100L,
+            ),
+        )
+
+        // Stable channel with only prereleases & drafts -> NoStableReleaseYet
+        assertEquals(
+            UpdateCheckOutcome.NoStableReleaseYet,
+            AppUpdater.selectBestRelease(betaOnlyReleases, UpdateChannel.STABLE, "2.0.0-beta.1"),
+        )
+
+        // Beta channel picks v2.0.0-beta.2 over current 2.0.0-beta.1
+        val betaOutcome = AppUpdater.selectBestRelease(betaOnlyReleases, UpdateChannel.BETA, "2.0.0-beta.1")
+        assertTrue(betaOutcome is UpdateCheckOutcome.Available)
+        assertEquals("v2.0.0-beta.2", (betaOutcome as UpdateCheckOutcome.Available).release.tagName)
+
+        // Already on 2.0.0-beta.2 -> UpToDate
+        val upToDate = AppUpdater.selectBestRelease(betaOnlyReleases, UpdateChannel.BETA, "2.0.0-beta.2-debug")
+        assertTrue(upToDate is UpdateCheckOutcome.UpToDate)
+
+        // Once 2.0.0 stable is published, both Stable and Beta select 2.0.0
+        val withStable = betaOnlyReleases + GitHubReleaseCandidate(
+            tagName = "v2.0.0",
+            name = "v2.0.0",
+            body = "Stable",
+            prerelease = false,
+            draft = false,
+            apkName = "imacheck-v2.0.0.apk",
+            apkDownloadUrl = "https://github.com/Androtim/ImaCheck/releases/download/v2.0.0/app.apk",
+            apkSizeBytes = 104_857_600L,
+        )
+        val stableOutcome = AppUpdater.selectBestRelease(withStable, UpdateChannel.STABLE, "1.0.0")
+        assertTrue(stableOutcome is UpdateCheckOutcome.Available)
+        assertEquals("v2.0.0", (stableOutcome as UpdateCheckOutcome.Available).release.tagName)
+        assertEquals(UpdateChannel.BETA, AppPreferences.defaultUpdateChannel("2.0.0-beta.1"))
+        assertEquals(UpdateChannel.STABLE, AppPreferences.defaultUpdateChannel("2.0.0"))
     }
 
     // -------------------------------------------------------------------------

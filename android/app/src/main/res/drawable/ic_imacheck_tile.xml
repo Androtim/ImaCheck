@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Minimal monochrome optical scan reticle for Android Quick Settings -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M4,8V6A2,2 0 0,1 6,4H8V2H6A4,4 0 0,0 2,6V8H4ZM16,2V4H18A2,2 0 0,1 20,6V8H22V6A4,4 0 0,0 18,2H16ZM4,16H2V18A4,4 0 0,0 6,22H8V20H6A2,2 0 0,1 4,18V16ZM20,16V18A2,2 0 0,1 18,20H16V22H18A4,4 0 0,0 22,18V16H20Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,7.5A4.5,4.5 0 1,0 12,16.5A4.5,4.5 0 1,0 12,7.5ZM12,10A2,2 0 1,1 12,14A2,2 0 1,1 12,10Z" />
+</vector>

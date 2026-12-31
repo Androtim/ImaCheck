@@ -298,6 +298,7 @@ class VideoFrameScanner(
                             bitmap = bitmap,
                             provenance = ProvenanceReport(format = "video_frame"),
                             prefs = prefs.copy(skipHomescreenGatekeeper = false),
+                            multiCrop = false,
                         )
                         delegateUsed = frameVerdict.mlScore.delegateUsed
                         frameScores += VideoFrameScore(

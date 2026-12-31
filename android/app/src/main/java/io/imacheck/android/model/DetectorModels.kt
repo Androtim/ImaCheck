@@ -1,5 +1,7 @@
 package io.imacheck.android.model
 
+import io.imacheck.android.BuildConfig
+
 enum class CalibratedState(val pillPrefix: String) {
     VERIFIED_AI("Verified AI"),
     LIKELY_AI("Likely AI"),
@@ -31,6 +33,11 @@ enum class ScanMode(val label: String) {
     AUTO_ALWAYS("Auto Deep Check (Always)"),
 }
 
+enum class UpdateChannel(val label: String) {
+    STABLE("Stable"),
+    BETA("Beta"),
+}
+
 data class ProvenanceFinding(
     val kind: String,
     val title: String,
@@ -60,6 +67,11 @@ data class MlScoreResult(
     val delegateUsed: String,
     val elapsedMs: Long,
     val skippedAsHomescreenUi: Boolean = false,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val cropCount: Int = 1,
+    val nativeResolutionCrops: Int = 0,
+    val embedding: List<Float> = emptyList(),
 )
 
 data class VerdictResult(
@@ -122,6 +134,7 @@ data class AppPreferences(
     val lastUpdatePromptAtMs: Long = 0L,
     val dismissedUpdateVersion: String? = null,
     val disclosureAccepted: Boolean = false,
+    val updateChannel: UpdateChannel = defaultUpdateChannel(),
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
 ) {
     companion object {
@@ -130,6 +143,15 @@ data class AppPreferences(
             "https://imacheck-app.cloud.run/api/deep-check"
         const val DEFAULT_MODEL_MANIFEST_URL =
             "https://imacheck-app.cloud.run/api/models/manifest"
+
+        fun defaultUpdateChannel(versionName: String = BuildConfig.VERSION_NAME): UpdateChannel {
+            val lower = versionName.lowercase()
+            return if (lower.contains("beta") || lower.contains("alpha") || lower.contains("rc")) {
+                UpdateChannel.BETA
+            } else {
+                UpdateChannel.STABLE
+            }
+        }
 
         val DEFAULT_ALLOWED_PACKAGES = setOf(
             "com.instagram.android",

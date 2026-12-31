@@ -3,6 +3,7 @@ package io.imacheck.android.ml
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -163,6 +164,7 @@ class OnnxDetectorEngine(private val context: Context) {
         bitmap: Bitmap,
         provenance: ProvenanceReport,
         prefs: AppPreferences,
+        multiCrop: Boolean = true,
     ): VerdictResult = withContext(Dispatchers.Default) {
         val start = System.currentTimeMillis()
         val mediaType = classifyMediaTypeGatekeeper(bitmap)
@@ -176,13 +178,17 @@ class OnnxDetectorEngine(private val context: Context) {
                 delegateUsed = "Gatekeeper",
                 elapsedMs = System.currentTimeMillis() - start,
                 skippedAsHomescreenUi = true,
+                sourceWidth = bitmap.width,
+                sourceHeight = bitmap.height,
+                cropCount = 1,
+                nativeResolutionCrops = 0,
             )
             return@withContext calibrate(provenance, ml)
         }
 
         val onnxLoaded = ensureSessionLoaded(prefs.modelTier, prefs.useHardwareAcceleration)
         val ml = if (onnxLoaded && session != null && env != null) {
-            runOnnxInference(bitmap, prefs.modelTier, mediaType, start)
+            runOnnxInference(bitmap, prefs.modelTier, mediaType, start, multiCrop)
                 ?: runBuiltinForensicScorer(bitmap, mediaType, start)
         } else {
             runBuiltinForensicScorer(bitmap, mediaType, start)
@@ -191,63 +197,210 @@ class OnnxDetectorEngine(private val context: Context) {
         calibrate(provenance, ml)
     }
 
+    private data class SingleCropOnnxOutput(
+        val aiLogit: Float,
+        val mediaLogits: FloatArray?,
+        val embedding: FloatArray?,
+    )
+
+    private fun resolveModelInputSize(activeSession: OrtSession, inputName: String): Int {
+        val fromSession = runCatching {
+            val info = activeSession.inputInfo[inputName]?.info as? TensorInfo
+            val shape = info?.shape
+            if (shape != null && shape.size >= 4 && shape[2] >= 64L && shape[2] == shape[3]) {
+                shape[2].toInt()
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (fromSession != null) return fromSession
+
+        return runCatching {
+            val manifestText = context.assets.open("models/manifest.json").bufferedReader().use { it.readText() }
+            val shapeArr = JSONObject(manifestText).optJSONObject("lite")
+                ?.optJSONObject("input")
+                ?.optJSONArray("shape")
+            val dim = shapeArr?.optInt(2, DEFAULT_INPUT_SIZE) ?: DEFAULT_INPUT_SIZE
+            if (dim >= 64) dim else DEFAULT_INPUT_SIZE
+        }.getOrDefault(DEFAULT_INPUT_SIZE)
+    }
+
+    private fun extractGlobalSquareBitmap(bitmap: Bitmap, inputSize: Int): Bitmap {
+        val rect = computeAspectPreservingCenterSquare(bitmap.width, bitmap.height)
+        val square = if (rect.left == 0 && rect.top == 0 && rect.width == bitmap.width && rect.height == bitmap.height) {
+            bitmap
+        } else {
+            Bitmap.createBitmap(bitmap, rect.left, rect.top, rect.width, rect.height)
+        }
+        return try {
+            if (square.width == inputSize && square.height == inputSize) {
+                if (square === bitmap) bitmap.copy(Bitmap.Config.ARGB_8888, false) else square
+            } else {
+                Bitmap.createScaledBitmap(square, inputSize, inputSize, true)
+            }
+        } finally {
+            if (square !== bitmap && (square.width != inputSize || square.height != inputSize)) {
+                square.recycle()
+            }
+        }
+    }
+
+    private fun computeRegionLuminanceVariance(bitmap: Bitmap, rect: CropRect): Float {
+        val stride = max(4, rect.width / 16)
+        val rowBuf = IntArray(rect.width)
+        var sum = 0.0
+        var sumSq = 0.0
+        var n = 0
+        var y = rect.top
+        val yEnd = (rect.top + rect.height).coerceAtMost(bitmap.height)
+        while (y < yEnd) {
+            bitmap.getPixels(rowBuf, 0, rect.width, rect.left, y, rect.width, 1)
+            var x = 0
+            while (x < rect.width) {
+                val c = rowBuf[x]
+                val luma = (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
+                sum += luma
+                sumSq += luma * luma
+                n++
+                x += stride
+            }
+            y += stride
+        }
+        if (n <= 1) return 0f
+        val mean = sum / n
+        return max(0.0, (sumSq / n) - (mean * mean)).toFloat()
+    }
+
+    private fun runSingleCropOnnx(
+        activeSession: OrtSession,
+        activeEnv: OrtEnvironment,
+        inputName: String,
+        cropBitmap: Bitmap,
+        inputSize: Int,
+    ): SingleCropOnnxOutput? {
+        val plane = inputSize * inputSize
+        val floatBuf = FloatBuffer.allocate(3 * plane)
+        val pixels = IntArray(plane)
+        cropBitmap.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+
+        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+
+        for (i in 0 until plane) {
+            val c = pixels[i]
+            floatBuf.put(i, ((Color.red(c) / 255f) - mean[0]) / std[0])
+            floatBuf.put(plane + i, ((Color.green(c) / 255f) - mean[1]) / std[1])
+            floatBuf.put(2 * plane + i, ((Color.blue(c) / 255f) - mean[2]) / std[2])
+        }
+        floatBuf.rewind()
+
+        return OnnxTensor.createTensor(
+            activeEnv,
+            floatBuf,
+            longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong()),
+        ).use { tensor ->
+            activeSession.run(mapOf(inputName to tensor)).use { result ->
+                val rawAi = extractFloatArray(result[0].value) ?: return null
+                val aiLogit = if (rawAi.size >= 2) {
+                    // Convert 2-class [real, fake] logits to binary log-odds for consistent logit fusion
+                    rawAi[1] - rawAi[0]
+                } else {
+                    rawAi[0]
+                }
+                val mediaLogits = if (result.size() > 1) {
+                    extractFloatArray(result[1].value)?.copyOf()
+                } else {
+                    null
+                }
+                val embedding = if (result.size() > 2) {
+                    extractFloatArray(result[2].value)?.copyOf()
+                } else {
+                    null
+                }
+                SingleCropOnnxOutput(
+                    aiLogit = aiLogit,
+                    mediaLogits = mediaLogits,
+                    embedding = embedding,
+                )
+            }
+        }
+    }
+
     private fun runOnnxInference(
         bitmap: Bitmap,
         tier: ModelTier,
         mediaType: MediaType,
         startMs: Long,
+        multiCrop: Boolean,
     ): MlScoreResult? {
         val activeSession = session ?: return null
         val activeEnv = env ?: return null
-        val scaled = Bitmap.createScaledBitmap(bitmap, 224, 224, true)
+        val inputName = activeSession.inputNames.firstOrNull() ?: "input"
+        val inputSize = resolveModelInputSize(activeSession, inputName)
+
         return try {
-            val plane = 224 * 224
-            val floatBuf = FloatBuffer.allocate(3 * plane)
-            val pixels = IntArray(plane)
-            scaled.getPixels(pixels, 0, 224, 0, 0, 224, 224)
+            // 1. Aspect-preserving center square global crop (no squash/stretch distortion)
+            val globalCrop = extractGlobalSquareBitmap(bitmap, inputSize)
+            val globalOut = try {
+                runSingleCropOnnx(activeSession, activeEnv, inputName, globalCrop, inputSize)
+            } finally {
+                globalCrop.recycle()
+            } ?: return null
 
-            val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-            val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+            // 2. Optional 2 additional native-resolution 1:1 pixel crops (zero downscaling!)
+            val nativeAiLogits = mutableListOf<Float>()
+            val nativeMediaLogits = mutableListOf<FloatArray>()
+            val nativeEmbeddings = mutableListOf<FloatArray>()
 
-            for (i in 0 until plane) {
-                val c = pixels[i]
-                floatBuf.put(i, ((Color.red(c) / 255f) - mean[0]) / std[0])
-                floatBuf.put(plane + i, ((Color.green(c) / 255f) - mean[1]) / std[1])
-                floatBuf.put(2 * plane + i, ((Color.blue(c) / 255f) - mean[2]) / std[2])
-            }
-            floatBuf.rewind()
-
-            val inputName = activeSession.inputNames.firstOrNull() ?: "input"
-            OnnxTensor.createTensor(activeEnv, floatBuf, longArrayOf(1, 3, 224, 224)).use { tensor ->
-                activeSession.run(mapOf(inputName to tensor)).use { result ->
-                    val logits = extractFloatArray(result[0].value) ?: return null
-                    val aiProb = if (logits.size >= 2) {
-                        val m = max(logits[0], logits[1])
-                        val e0 = exp((logits[0] - m).toDouble())
-                        val e1 = exp((logits[1] - m).toDouble())
-                        (e1 / (e0 + e1)).toFloat()
-                    } else {
-                        (1.0 / (1.0 + exp(-logits[0].toDouble()))).toFloat()
+            if (multiCrop) {
+                val candidates = computeNativeCandidateCrops(bitmap.width, bitmap.height, inputSize)
+                if (candidates.isNotEmpty()) {
+                    val variances = candidates.map { rect -> computeRegionLuminanceVariance(bitmap, rect) }
+                    val selectedRects = selectTopDetailCrops(candidates, variances, count = 2)
+                    for (rect in selectedRects) {
+                        val nativeBmp = Bitmap.createBitmap(bitmap, rect.left, rect.top, rect.width, rect.height)
+                        try {
+                            val out = runSingleCropOnnx(activeSession, activeEnv, inputName, nativeBmp, inputSize)
+                            if (out != null) {
+                                nativeAiLogits += out.aiLogit
+                                out.mediaLogits?.let { nativeMediaLogits += it }
+                                out.embedding?.let { nativeEmbeddings += it }
+                            }
+                        } finally {
+                            nativeBmp.recycle()
+                        }
                     }
-                    val neuralMediaType = if (result.size() > 1) {
-                        extractFloatArray(result[1].value)?.let { classifyMediaTypeFromLogits(it) }
-                    } else {
-                        null
-                    }
-                    MlScoreResult(
-                        engineName = "ONNX ${tier.displayName}",
-                        aiProbability = aiProb.coerceIn(0f, 1f),
-                        confidence = (0.55f + abs(aiProb - 0.5f) * 0.9f).coerceIn(0f, 1f),
-                        mediaType = neuralMediaType ?: mediaType,
-                        delegateUsed = activeDelegate,
-                        elapsedMs = System.currentTimeMillis() - startMs,
-                    )
                 }
             }
+
+            val fused = fuseMultiCropOutputs(
+                globalAiLogit = globalOut.aiLogit,
+                nativeAiLogits = nativeAiLogits,
+                globalMediaLogits = globalOut.mediaLogits,
+                nativeMediaLogits = nativeMediaLogits,
+                globalEmbedding = globalOut.embedding,
+                nativeEmbeddings = nativeEmbeddings,
+            )
+
+            val aiProb = sigmoid(fused.aiLogit)
+            val neuralMediaType = fused.mediaLogits?.let { classifyMediaTypeFromLogits(it) }
+            val nativeCount = nativeAiLogits.size
+
+            MlScoreResult(
+                engineName = "ONNX ${tier.displayName}",
+                aiProbability = aiProb.coerceIn(0f, 1f),
+                confidence = (0.55f + abs(aiProb - 0.5f) * 0.9f).coerceIn(0f, 1f),
+                mediaType = neuralMediaType ?: mediaType,
+                delegateUsed = activeDelegate,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                sourceWidth = bitmap.width,
+                sourceHeight = bitmap.height,
+                cropCount = 1 + nativeCount,
+                nativeResolutionCrops = nativeCount,
+                embedding = fused.embedding?.toList() ?: emptyList(),
+            )
         } catch (_: Throwable) {
             null
-        } finally {
-            scaled.recycle()
         }
     }
 
@@ -258,7 +411,7 @@ class OnnxDetectorEngine(private val context: Context) {
     ): MlScoreResult {
         val w = 192
         val h = 192
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val scaled = extractGlobalSquareBitmap(bitmap, w)
         return try {
             val pixels = IntArray(w * h)
             scaled.getPixels(pixels, 0, w, 0, 0, w, h)
@@ -313,6 +466,10 @@ class OnnxDetectorEngine(private val context: Context) {
                 mediaType = mediaType,
                 delegateUsed = "CPU-Fallback",
                 elapsedMs = System.currentTimeMillis() - startMs,
+                sourceWidth = bitmap.width,
+                sourceHeight = bitmap.height,
+                cropCount = 1,
+                nativeResolutionCrops = 0,
             )
         } finally {
             scaled.recycle()
@@ -378,6 +535,19 @@ class OnnxDetectorEngine(private val context: Context) {
         runCatching { session?.close() }
         runCatching { env?.close() }
     }
+
+    data class CropRect(
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+    )
+
+    data class FusedOnnxOutput(
+        val aiLogit: Float,
+        val mediaLogits: FloatArray?,
+        val embedding: FloatArray?,
+    )
 
     companion object {
         const val SMART_UPDATE_MIN_BEHIND = 5
@@ -523,6 +693,147 @@ class OnnxDetectorEngine(private val context: Context) {
             is Array<*> -> rawOut.firstOrNull() as? FloatArray
             is FloatArray -> rawOut
             else -> null
+        }
+
+        const val DEFAULT_INPUT_SIZE = 224
+        const val NATIVE_CROP_MIN_SCALE_RATIO = 1.15f
+
+        fun sigmoid(logit: Float): Float =
+            (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat().coerceIn(0f, 1f)
+
+        /**
+         * Aspect-preserving center square crop (prevents squashing/stretching portrait 9:16
+         * or landscape 16:9 frames before resizing to `inputSize × inputSize`).
+         */
+        fun computeAspectPreservingCenterSquare(srcW: Int, srcH: Int): CropRect {
+            val safeW = srcW.coerceAtLeast(1)
+            val safeH = srcH.coerceAtLeast(1)
+            val side = min(safeW, safeH)
+            val left = (safeW - side) / 2
+            val top = (safeH - side) / 2
+            return CropRect(left = left, top = top, width = side, height = side)
+        }
+
+        /**
+         * Generates up to 5 candidate native-resolution `inputSize × inputSize` 1:1 pixel crops
+         * (center + 4 inner quadrants) when `min(w, h) >= inputSize` and
+         * `max(w, h) > inputSize * 1.15f`.
+         */
+        fun computeNativeCandidateCrops(
+            srcW: Int,
+            srcH: Int,
+            inputSize: Int = DEFAULT_INPUT_SIZE,
+        ): List<CropRect> {
+            val minDim = min(srcW, srcH)
+            val maxDim = max(srcW, srcH)
+            if (minDim < inputSize || maxDim <= (inputSize * NATIVE_CROP_MIN_SCALE_RATIO)) {
+                return emptyList()
+            }
+            val maxLeft = (srcW - inputSize).coerceAtLeast(0)
+            val maxTop = (srcH - inputSize).coerceAtLeast(0)
+            val centers = listOf(
+                0.50f to 0.50f,
+                0.30f to 0.30f,
+                0.70f to 0.30f,
+                0.30f to 0.70f,
+                0.70f to 0.70f,
+            )
+            return centers.map { (cxFrac, cyFrac) ->
+                val left = ((srcW * cxFrac) - (inputSize / 2f)).toInt().coerceIn(0, maxLeft)
+                val top = ((srcH * cyFrac) - (inputSize / 2f)).toInt().coerceIn(0, maxTop)
+                CropRect(left = left, top = top, width = inputSize, height = inputSize)
+            }.distinct()
+        }
+
+        /**
+         * Selects the top [count] native-resolution candidate crops with the highest luminance
+         * variance so flat sky/margin patches are skipped.
+         */
+        fun selectTopDetailCrops(
+            candidates: List<CropRect>,
+            varianceScores: List<Float>,
+            count: Int = 2,
+        ): List<CropRect> {
+            if (candidates.isEmpty() || count <= 0) return emptyList()
+            return candidates.indices
+                .sortedByDescending { idx -> varianceScores.getOrElse(idx) { 0f } }
+                .take(count)
+                .map { candidates[it] }
+        }
+
+        /**
+         * Fuses global aspect-preserving crop + native-resolution 1:1 crops:
+         * - `ai_logit = 0.45 * global + 0.55 * mean(native)`
+         * - `media_type_logits = 0.60 * global + 0.40 * mean(native)`
+         * - `embedding = L2Normalize(mean(global + natives))`
+         */
+        fun fuseMultiCropOutputs(
+            globalAiLogit: Float,
+            nativeAiLogits: List<Float>,
+            globalMediaLogits: FloatArray? = null,
+            nativeMediaLogits: List<FloatArray> = emptyList(),
+            globalEmbedding: FloatArray? = null,
+            nativeEmbeddings: List<FloatArray> = emptyList(),
+        ): FusedOnnxOutput {
+            val fusedAi = if (nativeAiLogits.isEmpty()) {
+                globalAiLogit
+            } else {
+                val meanNativeAi = nativeAiLogits.average().toFloat()
+                0.45f * globalAiLogit + 0.55f * meanNativeAi
+            }
+
+            val fusedMedia = if (globalMediaLogits != null) {
+                val validNatives = nativeMediaLogits.filter { it.size == globalMediaLogits.size }
+                if (validNatives.isEmpty()) {
+                    globalMediaLogits.copyOf()
+                } else {
+                    FloatArray(globalMediaLogits.size) { i ->
+                        var sum = 0f
+                        for (arr in validNatives) sum += arr[i]
+                        val meanNative = sum / validNatives.size.toFloat()
+                        0.60f * globalMediaLogits[i] + 0.40f * meanNative
+                    }
+                }
+            } else {
+                null
+            }
+
+            val allEmbeddings = buildList {
+                if (globalEmbedding != null && globalEmbedding.isNotEmpty()) add(globalEmbedding)
+                for (emb in nativeEmbeddings) {
+                    if (emb.isNotEmpty() && (globalEmbedding == null || emb.size == globalEmbedding.size)) {
+                        add(emb)
+                    }
+                }
+            }
+            val fusedEmbedding = if (allEmbeddings.isEmpty()) {
+                null
+            } else {
+                val dim = allEmbeddings.first().size
+                val meanVec = FloatArray(dim)
+                for (vec in allEmbeddings) {
+                    for (i in 0 until dim) {
+                        meanVec[i] += vec[i]
+                    }
+                }
+                val invCount = 1f / allEmbeddings.size.toFloat()
+                var normSq = 0.0
+                for (i in 0 until dim) {
+                    meanVec[i] *= invCount
+                    normSq += meanVec[i] * meanVec[i]
+                }
+                val norm = sqrt(normSq).toFloat()
+                if (norm > 1e-8f) {
+                    for (i in 0 until dim) meanVec[i] /= norm
+                }
+                meanVec
+            }
+
+            return FusedOnnxOutput(
+                aiLogit = fusedAi,
+                mediaLogits = fusedMedia,
+                embedding = fusedEmbedding,
+            )
         }
     }
 }

@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -32,6 +34,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.imacheck.android.ImaCheckApp
 import io.imacheck.android.MainActivity
 import io.imacheck.android.R
@@ -58,15 +61,18 @@ import kotlin.math.abs
  *   `MediaProjectionManager.getMediaProjection(...)`.
  * - Calls `MediaProjection.registerCallback(callback, mainHandler)` strictly BEFORE
  *   `createVirtualDisplay(...)`.
+ * - Supports zero-idle-battery single-shot Quick Settings Tile scans (`EXTRA_SINGLE_SHOT`):
+ *   captures 1 frame, immediately tears down MediaProjection + foreground sharing pill (~1s),
+ *   and displays the floating corner verdict badge for ~6s before stopping itself.
+ * - Auto-stops on `ACTION_SCREEN_OFF` (phone lock) and after >60s idle off allowlisted apps.
  * - Uses ZERO AccessibilityService APIs.
- * - Renders an ultra-minimal, flicker-free, draggable floating corner pill that never blocks
- *   touches outside its compact bounds.
  */
 class FloatingOverlayService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var autoScanJob: Job? = null
+    private var singleShotJob: Job? = null
 
     private lateinit var windowManager: WindowManager
     private var overlayRoot: LinearLayout? = null
@@ -85,24 +91,46 @@ class FloatingOverlayService : Service() {
     private var captureHeight = 1170
     private var isCaptureVisible = true
 
+    private var isSingleShotMode = false
+    private var isSingleShotCaptureComplete = false
     private var isContinuousAutoScan = true
     private var isScanningFrame = false
+    private var offAllowlistSinceMs = 0L
     private var lastVerdict: VerdictResult? = null
+
+    private var screenOffReceiverRegistered = false
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                stopSessionCleanly()
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenOffReceiverRegistered = true
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopSelf()
+                stopSessionCleanly()
                 return START_NOT_STICKY
             }
             ACTION_INSTANT_SCAN -> {
+                offAllowlistSinceMs = 0L
                 serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
                 return START_STICKY
             }
@@ -127,11 +155,17 @@ class FloatingOverlayService : Service() {
         }
 
         if (resultCode != Activity.RESULT_OK || projectionData == null) {
-            stopSelf()
+            stopSessionCleanly()
             return START_NOT_STICKY
         }
 
-        if (intent?.hasExtra(EXTRA_AUTO_SCAN) == true) {
+        isSingleShotMode = intent?.getBooleanExtra(EXTRA_SINGLE_SHOT, false) == true
+        isSingleShotCaptureComplete = false
+        offAllowlistSinceMs = 0L
+
+        if (isSingleShotMode) {
+            isContinuousAutoScan = false
+        } else if (intent?.hasExtra(EXTRA_AUTO_SCAN) == true) {
             isContinuousAutoScan = intent.getBooleanExtra(EXTRA_AUTO_SCAN, true)
             _isAutoScan.value = isContinuousAutoScan
         }
@@ -153,13 +187,18 @@ class FloatingOverlayService : Service() {
         }.getOrDefault(false)
 
         if (!foregroundStarted) {
-            stopSelf()
+            stopSessionCleanly()
             return START_NOT_STICKY
         }
 
         val projectionReady = setupMediaProjection(resultCode, projectionData)
         if (!projectionReady) {
-            stopSelf()
+            stopSessionCleanly()
+            return START_NOT_STICKY
+        }
+
+        if (isSingleShotMode) {
+            runSingleShotQuickScan()
             return START_NOT_STICKY
         }
 
@@ -172,9 +211,83 @@ class FloatingOverlayService : Service() {
         return START_STICKY
     }
 
+    private fun runSingleShotQuickScan() {
+        singleShotJob?.cancel()
+        singleShotJob = serviceScope.launch {
+            // Brief settle so Quick Settings shade & transparent prompt clear from screen
+            delay(280L)
+
+            var captured: Bitmap? = null
+            var attempts = 0
+            while (isActive && captured == null && attempts < 14) {
+                captured = captureCurrentFrameBitmap()
+                if (captured == null) {
+                    attempts++
+                    delay(100L)
+                }
+            }
+
+            // Immediately tear down MediaProjection & foreground notification so Android's
+            // "sharing screen" status pill vanishes right after the single frame (~1s)
+            isSingleShotCaptureComplete = true
+            teardownMediaProjection()
+            stopForegroundCompat()
+
+            val bitmap = captured
+            if (bitmap == null) {
+                stopSessionCleanly()
+                return@launch
+            }
+
+            val app = applicationContext as ImaCheckApp
+            val prefs = app.prefsRepo.state.value
+            val verdict = try {
+                app.detectorEngine.analyzeBitmap(
+                    bitmap = bitmap,
+                    provenance = ProvenanceReport(format = "screen_capture"),
+                    prefs = prefs.copy(skipHomescreenGatekeeper = false),
+                    multiCrop = false,
+                )
+            } finally {
+                bitmap.recycle()
+            }
+
+            lastVerdict = verdict
+            mountFloatingPill()
+            updateOverlayUi()
+
+            // Show floating corner verdict badge for ~6 seconds, then exit cleanly (0% idle drain)
+            delay(SINGLE_SHOT_DISPLAY_MS)
+            stopSessionCleanly()
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
+    }
+
+    private fun stopSessionCleanly() {
+        autoScanJob?.cancel()
+        autoScanJob = null
+        singleShotJob?.cancel()
+        singleShotJob = null
+        teardownMediaProjection()
+        stopForegroundCompat()
+        _isRunning.value = false
+        stopSelf()
+    }
+
     private fun setAutoScanMode(enableAuto: Boolean) {
         isContinuousAutoScan = enableAuto
         _isAutoScan.value = enableAuto
+        offAllowlistSinceMs = 0L
         if (enableAuto) {
             startAutoScanLoop()
         } else {
@@ -197,13 +310,15 @@ class FloatingOverlayService : Service() {
             Intent(this, FloatingOverlayService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val bodyText = when {
+            isSingleShotMode -> "Capturing single frame on-device…"
+            isContinuousAutoScan -> "Auto-scanning allowlisted apps on-device"
+            else -> "Tap corner badge for one-tap scan"
+        }
         return NotificationCompat.Builder(this, ImaCheckApp.OVERLAY_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("ImaCheck Badge Active")
-            .setContentText(
-                if (isContinuousAutoScan) "Auto-scanning allowlisted apps on-device"
-                else "Tap corner badge for one-tap scan",
-            )
+            .setSmallIcon(R.drawable.ic_imacheck_tile)
+            .setContentTitle(if (isSingleShotMode) "ImaCheck Quick Scan" else "ImaCheck Badge Active")
+            .setContentText(bodyText)
             .setContentIntent(openAppIntent)
             .addAction(0, "Stop", stopIntent)
             .setOngoing(true)
@@ -245,6 +360,10 @@ class FloatingOverlayService : Service() {
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
                 mainHandler.post {
+                    if (isSingleShotMode && isSingleShotCaptureComplete) {
+                        // Expected immediate teardown after single-shot capture; keep verdict badge visible
+                        return@post
+                    }
                     autoScanJob?.cancel()
                     autoScanJob = null
                     releaseVirtualDisplayAndReader()
@@ -445,11 +564,13 @@ class FloatingOverlayService : Service() {
             setAutoScanMode(!isContinuousAutoScan)
         }
         val closeChip = makeChip("Close", "#3F3F46") {
-            stopSelf()
+            stopSessionCleanly()
         }
 
-        actionsRow.addView(scanNowChip)
-        actionsRow.addView(modeChip)
+        if (!isSingleShotMode) {
+            actionsRow.addView(scanNowChip)
+            actionsRow.addView(modeChip)
+        }
         actionsRow.addView(closeChip)
 
         panel.addView(detail)
@@ -490,7 +611,10 @@ class FloatingOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!isDragging) {
-                        if (!isContinuousAutoScan && !isExpanded) {
+                        if (isSingleShotMode) {
+                            isExpanded = !isExpanded
+                            updateOverlayUi()
+                        } else if (!isContinuousAutoScan && !isExpanded) {
                             serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
                         } else {
                             isExpanded = !isExpanded
@@ -530,6 +654,23 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    private fun recordIdleAndMaybeAutoStop(skipHomescreenEnabled: Boolean): Boolean {
+        if (!skipHomescreenEnabled) {
+            offAllowlistSinceMs = 0L
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (offAllowlistSinceMs == 0L) {
+            offAllowlistSinceMs = now
+            return false
+        }
+        if (shouldTriggerIdleAutoStop(offAllowlistSinceMs, now)) {
+            stopSessionCleanly()
+            return true
+        }
+        return false
+    }
+
     private suspend fun performSingleScreenScan(manualTrigger: Boolean) {
         if (isScanningFrame || !isCaptureVisible) return
         val app = applicationContext as ImaCheckApp
@@ -538,6 +679,7 @@ class FloatingOverlayService : Service() {
         if (!manualTrigger) {
             val fgPkg = queryForegroundPackageName()
             if (fgPkg != null && fgPkg !in prefs.allowedPackages && fgPkg != packageName) {
+                if (recordIdleAndMaybeAutoStop(prefs.skipHomescreenGatekeeper)) return
                 setIdlePillText("Idle")
                 return
             }
@@ -550,10 +692,13 @@ class FloatingOverlayService : Service() {
                 bitmap = bitmap,
                 provenance = ProvenanceReport(format = "screen_capture"),
                 prefs = prefs,
+                multiCrop = false,
             )
             if (verdict.mlScore.skippedAsHomescreenUi && !manualTrigger) {
+                if (recordIdleAndMaybeAutoStop(prefs.skipHomescreenGatekeeper)) return
                 setIdlePillText("Idle")
             } else {
+                offAllowlistSinceMs = 0L
                 lastVerdict = verdict
                 updateOverlayUi()
             }
@@ -640,8 +785,14 @@ class FloatingOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
         autoScanJob?.cancel()
         autoScanJob = null
+        singleShotJob?.cancel()
+        singleShotJob = null
         serviceScope.cancel()
         overlayRoot?.let { runCatching { windowManager.removeView(it) } }
         overlayRoot = null
@@ -659,10 +810,13 @@ class FloatingOverlayService : Service() {
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
         const val EXTRA_AUTO_SCAN = "extra_auto_scan"
+        const val EXTRA_SINGLE_SHOT = "extra_single_shot"
         const val ACTION_STOP = "io.imacheck.android.ACTION_STOP_OVERLAY"
         const val ACTION_INSTANT_SCAN = "io.imacheck.android.ACTION_INSTANT_SCAN"
         const val ACTION_TOGGLE_AUTO = "io.imacheck.android.ACTION_TOGGLE_AUTO"
         const val ACTION_SET_AUTO_MODE = "io.imacheck.android.ACTION_SET_AUTO_MODE"
+        const val IDLE_AUTO_STOP_MS = 60_000L
+        const val SINGLE_SHOT_DISPLAY_MS = 6_000L
         private const val NOTIFICATION_ID = 4107
 
         private val _isRunning = MutableStateFlow(false)
@@ -670,5 +824,11 @@ class FloatingOverlayService : Service() {
 
         private val _isAutoScan = MutableStateFlow(true)
         val isAutoScan: StateFlow<Boolean> = _isAutoScan.asStateFlow()
+
+        fun shouldTriggerIdleAutoStop(
+            offAllowlistSinceMs: Long,
+            nowMs: Long,
+            thresholdMs: Long = IDLE_AUTO_STOP_MS,
+        ): Boolean = offAllowlistSinceMs > 0L && (nowMs - offAllowlistSinceMs) >= thresholdMs
     }
 }

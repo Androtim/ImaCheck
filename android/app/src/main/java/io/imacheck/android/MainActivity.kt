@@ -51,6 +51,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -75,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +95,7 @@ import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ModelTier
 import io.imacheck.android.model.ScanMode
+import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.model.VideoScanResult
 import io.imacheck.android.overlay.FloatingOverlayService
@@ -102,9 +105,13 @@ import io.imacheck.android.ui.theme.ImaCheckTheme
 import io.imacheck.android.ui.theme.imaCheckFilterChipBorder
 import io.imacheck.android.ui.theme.imaCheckFilterChipColors
 import io.imacheck.android.ui.theme.imaCheckSwitchColors
+import io.imacheck.android.updater.AppUpdater
+import io.imacheck.android.updater.GitHubReleaseCandidate
+import io.imacheck.android.updater.UpdateCheckOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private sealed class Dest(val route: String, val label: String, val icon: ImageVector) {
     data object Check : Dest("check", "Check", Icons.Outlined.Search)
@@ -736,6 +743,25 @@ private fun OverlayControlScreen(
                 }
             }
         }
+
+        // Ultra-minimal 1-line battery & Quick Settings hint pill
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Text(
+                text = "Quick Settings “Scan Screen” & lock auto-stop · 0% idle drain",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
     }
 }
 
@@ -754,6 +780,13 @@ private fun SettingsScreen(
     var manifest by remember { mutableStateOf<ModelManifestInfo?>(null) }
     var modelStatus by remember { mutableStateOf<String?>(null) }
     var checkingModel by remember { mutableStateOf(false) }
+
+    var checkingAppUpdate by remember { mutableStateOf(false) }
+    var downloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var availableRelease by remember { mutableStateOf<GitHubReleaseCandidate?>(null) }
+    var stagedApkFile by remember { mutableStateOf<File?>(null) }
+    var appUpdateStatus by remember { mutableStateOf<String?>(null) }
 
     var contributeStatus by remember { mutableStateOf<String?>(null) }
     var showPrivacyModal by remember { mutableStateOf(false) }
@@ -997,7 +1030,148 @@ private fun SettingsScreen(
             }
         }
 
-        // 3. Custom Server URL
+        // 3. App Update (GitHub Releases Self-Updater with Stable / Beta Channel)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column {
+                    Text("App Update", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Current: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                PillSegmentedRow(
+                    options = listOf("Stable", "Beta"),
+                    selectedIndex = if (prefs.updateChannel == UpdateChannel.STABLE) 0 else 1,
+                    onSelect = { idx ->
+                        val nextChannel = if (idx == 0) UpdateChannel.STABLE else UpdateChannel.BETA
+                        if (nextChannel != prefs.updateChannel) {
+                            onUpdatePrefs { it.copy(updateChannel = nextChannel) }
+                            availableRelease = null
+                            stagedApkFile = null
+                            appUpdateStatus = null
+                        }
+                    },
+                )
+
+                if (downloadingApk) {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+
+                val pendingRelease = availableRelease
+                if (pendingRelease != null) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        enabled = !downloadingApk,
+                        onClick = {
+                            val cachedFile = stagedApkFile?.takeIf { it.exists() }
+                            if (cachedFile != null) {
+                                val launched = AppUpdater.launchApkInstaller(context, cachedFile)
+                                if (!launched) {
+                                    appUpdateStatus = "Allow installs from ImaCheck, then tap again."
+                                }
+                                return@Button
+                            }
+                            scope.launch {
+                                downloadingApk = true
+                                downloadProgress = 0f
+                                appUpdateStatus = "Downloading ${pendingRelease.tagName}…"
+                                val result = AppUpdater.downloadApk(context, pendingRelease) { p ->
+                                    downloadProgress = p
+                                }
+                                downloadingApk = false
+                                result.fold(
+                                    onSuccess = { apkFile ->
+                                        stagedApkFile = apkFile
+                                        val launched = AppUpdater.launchApkInstaller(context, apkFile)
+                                        appUpdateStatus = if (launched) {
+                                            "Installer opened for ${pendingRelease.tagName}."
+                                        } else {
+                                            "Allow installs from ImaCheck, then tap Install again."
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        appUpdateStatus = err.message ?: "APK download failed."
+                                    },
+                                )
+                            }
+                        },
+                    ) {
+                        val verLabel = pendingRelease.tagName.removePrefix("v")
+                        Text(
+                            if (downloadingApk) {
+                                "Downloading ${(downloadProgress * 100).toInt()}%…"
+                            } else if (stagedApkFile?.exists() == true) {
+                                "Install v$verLabel"
+                            } else {
+                                "Download & Install v$verLabel (${pendingRelease.sizeMbLabel})"
+                            },
+                        )
+                    }
+                } else {
+                    FilledTonalButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        enabled = !checkingAppUpdate,
+                        onClick = {
+                            scope.launch {
+                                checkingAppUpdate = true
+                                appUpdateStatus = "Checking GitHub Releases…"
+                                when (val outcome = AppUpdater.checkForUpdate(prefs.updateChannel)) {
+                                    is UpdateCheckOutcome.Available -> {
+                                        availableRelease = outcome.release
+                                        stagedApkFile = null
+                                        appUpdateStatus = "Update v${outcome.version} ready (${outcome.release.sizeMbLabel})."
+                                    }
+                                    is UpdateCheckOutcome.UpToDate -> {
+                                        availableRelease = null
+                                        appUpdateStatus = "Up to date (v${outcome.currentVersion})"
+                                    }
+                                    UpdateCheckOutcome.NoStableReleaseYet -> {
+                                        availableRelease = null
+                                        appUpdateStatus = "No stable release yet — switch to Beta"
+                                    }
+                                    is UpdateCheckOutcome.Error -> {
+                                        availableRelease = null
+                                        appUpdateStatus = outcome.message
+                                    }
+                                }
+                                checkingAppUpdate = false
+                            }
+                        },
+                    ) {
+                        Text(if (checkingAppUpdate) "Checking…" else "Check for Update")
+                    }
+                }
+
+                appUpdateStatus?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // 4. Custom Server URL
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
