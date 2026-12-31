@@ -28,15 +28,16 @@ spec:
                   echo "=== ImaCheck v2.0.0 Cloud Run NVIDIA L4 Trainer ==="
                   nvidia-smi
                   python3 --version
-                  pip install --no-cache-dir -q "numpy<2" timm transformers peft huggingface_hub pyarrow onnx onnxruntime pillow scikit-learn google-cloud-storage
+                  pip install --no-cache-dir -q "numpy<2" timm "transformers>=4.44,<4.50" "peft>=0.12,<0.15" "accelerate<1.4" huggingface_hub pyarrow onnx onnxruntime pillow scikit-learn google-cloud-storage
+                  python3 -c "import torch, transformers, peft; from transformers import AutoModelForImageClassification; print('Verified HF+PyTorch:', torch.__version__, transformers.__version__, peft.__version__)"
                   python3 -c "from google.cloud import storage; storage.Client().bucket('imacheck-models-gen-lang-client-0686305779').blob('scripts/vertex_train_v2.py').download_to_filename('/tmp/vertex_train_v2.py')"
                   python3 -u /tmp/vertex_train_v2.py \
                     --gcs-output-dir=gs://imacheck-models-gen-lang-client-0686305779/v2.0.0 \
-                    --train-samples=50000 \
+                    --train-samples=80000 \
                     --val-samples=2000 \
                     --test-samples=2000 \
-                    --teacher-epochs=3 \
-                    --student-epochs=6 \
+                    --teacher-epochs=2 \
+                    --student-epochs=5 \
                     --batch-size=64 \
                     --num-workers=4
               resources:
