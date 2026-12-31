@@ -1,0 +1,33 @@
+workerPoolSpecs:
+  - machineSpec:
+      machineType: g2-standard-8
+      acceleratorType: NVIDIA_L4
+      acceleratorCount: 1
+    replicaCount: 1
+    diskSpec:
+      bootDiskType: pd-ssd
+      bootDiskSizeGb: 100
+    containerSpec:
+      imageUri: europe-docker.pkg.dev/vertex-ai/training/pytorch-gpu.2-3.py310:latest
+      command:
+        - bash
+        - -c
+      args:
+        - |
+          set -euo pipefail
+          echo "=== ImaCheck v2.0.0 Vertex AI L4 Bootstrap ==="
+          nvidia-smi
+          python3 --version
+          pip install --no-cache-dir -q "numpy<2" timm transformers peft huggingface_hub pyarrow onnx onnxruntime pillow scikit-learn google-cloud-storage
+          python3 -c "from google.cloud import storage; storage.Client().bucket('imacheck-models-gen-lang-client-0686305779').blob('scripts/vertex_train_v2.py').download_to_filename('/tmp/vertex_train_v2.py')"
+          python3 -u /tmp/vertex_train_v2.py \
+            --gcs-output-dir=gs://imacheck-models-gen-lang-client-0686305779/v2.0.0 \
+            --train-samples=40000 \
+            --val-samples=2000 \
+            --test-samples=2000 \
+            --teacher-epochs=3 \
+            --student-epochs=6 \
+            --batch-size=64 \
+            --num-workers=6
+scheduling:
+  timeout: 14400s

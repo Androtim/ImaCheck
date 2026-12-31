@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
 import cors from 'cors';
@@ -12,9 +13,12 @@ import { OnnxInferenceEngine } from './backend/onnxEngine.js';
 import { PrivacyRateLimiter } from './backend/rateLimit.js';
 import { createAuthMiddleware } from './backend/auth.js';
 import { ValidationError } from './backend/validation.js';
+import { fetchGcsObject, parseGsUri } from './backend/gcs.js';
 import { createPublicRouter } from './backend/routes/public.js';
 import { createUserRouter } from './backend/routes/user.js';
 import { createAdminRouter } from './backend/routes/admin.js';
+
+const SAFE_MODEL_FILENAME_RE = /^[a-zA-Z0-9._-]+\.(onnx|json)$/;
 
 function isOriginAllowed(origin, allowedOrigins) {
   if (!origin) return true; // Non-browser clients, curl, mobile apps, same-origin
@@ -47,6 +51,14 @@ export async function createApp(options = {}) {
     new OnnxInferenceEngine({
       modelsDir: config.modelsDir,
       modelPath: config.onnxModelPath,
+      teacherGcsUri: config.teacherGcsUri,
+      teacherLocalPath: config.teacherLocalPath,
+      teacherCachePath: config.teacherCachePath,
+      teacherInputSize: config.teacherInputSize,
+      teacherInputSizeExplicit: config.teacherInputSizeExplicit,
+      teacherVersion: config.teacherVersion,
+      fetchFn: options.gcsFetchFn,
+      getAccessToken: options.gcsGetAccessToken,
     });
   const rateLimiter = options.rateLimiter || new PrivacyRateLimiter(config);
 
@@ -57,7 +69,7 @@ export async function createApp(options = {}) {
   const auth = createAuthMiddleware({ store, config, tokenVerifier });
 
   // Hydrate AnalyticOnlineHead from approved/auto_approved Firestore submissions
-  // and eagerly load local ONNX model if present on disk.
+  // and initialize local ONNX model (Cloud Teacher GCS download runs asynchronously in background).
   await Promise.all([onlineModel.hydrateFromStore(store), onnxEngine.init()]);
 
   const app = express();
@@ -108,6 +120,34 @@ export async function createApp(options = {}) {
     });
   });
 
+  // Strict filename & path traversal guard on /models/* BEFORE static & GCS proxy
+  app.use('/models', (req, res, next) => {
+    const rawUrl = (req.originalUrl || req.url || '').split('?')[0];
+    if (
+      rawUrl.includes('..') ||
+      /%2e/i.test(rawUrl) ||
+      /%2f/i.test(rawUrl) ||
+      /%5c/i.test(rawUrl) ||
+      rawUrl.includes('\\')
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Invalid model filename',
+        code: 'INVALID_MODEL_FILENAME',
+      });
+    }
+
+    const candidate = req.path.replace(/^\/+/, '');
+    if (!candidate || candidate.includes('/') || !SAFE_MODEL_FILENAME_RE.test(candidate)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Invalid model filename',
+        code: 'INVALID_MODEL_FILENAME',
+      });
+    }
+    return next();
+  });
+
   // Serve real binary .onnx models & manifest.json BEFORE web/dist static and SPA fallback!
   app.use(
     '/models',
@@ -127,6 +167,89 @@ export async function createApp(options = {}) {
       },
     })
   );
+
+  // Optional GCS-backed /models/:filename streaming proxy for large downloadable models (e.g. Standard v2.0.0)
+  app.get('/models/:filename', async (req, res, next) => {
+    const filename = req.params.filename || '';
+    if (!SAFE_MODEL_FILENAME_RE.test(filename)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Invalid model filename',
+        code: 'INVALID_MODEL_FILENAME',
+      });
+    }
+
+    if (!config.modelsGcsPrefix) {
+      return next();
+    }
+
+    const gcsUri = `${config.modelsGcsPrefix}/${filename}`;
+    if (!parseGsUri(gcsUri)) {
+      return next();
+    }
+
+    try {
+      const gcsResp = await fetchGcsObject(gcsUri, {
+        fetchFn: options.gcsFetchFn,
+        getAccessToken: options.gcsGetAccessToken,
+      });
+
+      if (gcsResp.status === 404) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Model file not found',
+          code: 'MODEL_NOT_FOUND',
+        });
+      }
+
+      if (!gcsResp.ok) {
+        return res.status(502).json({
+          ok: false,
+          error: 'Upstream model storage temporarily unavailable',
+          code: 'MODEL_STORAGE_ERROR',
+        });
+      }
+
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (filename.endsWith('.onnx')) {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+
+      const contentLength = gcsResp.headers.get('content-length');
+      if (contentLength) {
+        res.setHeader('Content-Length', contentLength);
+      }
+
+      if (gcsResp.body) {
+        const readable = Readable.fromWeb(gcsResp.body);
+        readable.on('error', () => {
+          if (!res.headersSent) {
+            res.status(502).json({
+              ok: false,
+              error: 'Model stream interrupted',
+              code: 'MODEL_STREAM_ERROR',
+            });
+          } else {
+            res.end();
+          }
+        });
+        return readable.pipe(res);
+      }
+
+      const buf = Buffer.from(await gcsResp.arrayBuffer());
+      return res.status(200).send(buf);
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: 'Upstream model storage temporarily unavailable',
+        code: 'MODEL_STORAGE_ERROR',
+      });
+    }
+  });
 
   // Missing /models/* paths MUST return HTTP 404 JSON — NEVER fall through to index.html!
   app.use('/models', (_req, res) => {

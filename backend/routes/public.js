@@ -103,7 +103,14 @@ export function createPublicRouter({ store, config, onlineModel, onnxEngine, rat
 
     const onnxStatus = onnxEngine
       ? onnxEngine.getStatus()
-      : { onnxLoaded: false, onnxModelVersion: null };
+      : {
+          onnxLoaded: false,
+          onnxModelVersion: null,
+          teacherLoaded: false,
+          teacherModelVersion: null,
+          teacherInputSize: null,
+          teacherStatus: 'disabled',
+        };
 
     return res.json({
       ok: true,
@@ -113,6 +120,10 @@ export function createPublicRouter({ store, config, onlineModel, onnxEngine, rat
       firestoreConnected,
       onnxLoaded: onnxStatus.onnxLoaded,
       onnxModelVersion: onnxStatus.onnxModelVersion,
+      teacherLoaded: Boolean(onnxStatus.teacherLoaded),
+      teacherModelVersion: onnxStatus.teacherModelVersion ?? null,
+      teacherInputSize: onnxStatus.teacherInputSize ?? null,
+      teacherStatus: onnxStatus.teacherStatus || 'disabled',
     });
   });
 

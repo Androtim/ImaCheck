@@ -81,6 +81,13 @@ export function getRuntimeConfig() {
     maxVideoPayloadBytes: 25 * 1024 * 1024,
     modelsDir: path.join(ROOT_DIR, 'public', 'models'),
     onnxModelPath: (process.env.ONNX_MODEL_PATH || '').trim(),
+    teacherGcsUri: (process.env.IMACHECK_TEACHER_GCS_URI || '').trim(),
+    teacherLocalPath: (process.env.IMACHECK_TEACHER_LOCAL_PATH || '').trim(),
+    teacherCachePath: (process.env.IMACHECK_TEACHER_CACHE_PATH || '/tmp/imacheck-teacher.onnx').trim(),
+    teacherInputSize: parseIntEnv('IMACHECK_TEACHER_INPUT_SIZE', 256, 32, 1024),
+    teacherInputSizeExplicit: Boolean((process.env.IMACHECK_TEACHER_INPUT_SIZE || '').trim()),
+    teacherVersion: (process.env.IMACHECK_TEACHER_VERSION || '2.0.0').trim(),
+    modelsGcsPrefix: (process.env.IMACHECK_MODELS_GCS_PREFIX || '').trim().replace(/\/+$/, ''),
     webDistDir: path.join(ROOT_DIR, 'web', 'dist'),
     testMemoryMode: isTestMemoryMode(),
   };

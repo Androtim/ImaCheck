@@ -360,7 +360,10 @@ export async function runDeepCheckPipeline({
           mediaType: mediaType || onnxPred.mediaType || 'photo',
           mediaTypeProbabilities: onnxPred.mediaTypeProbabilities,
           modelVersion: onnxPred.modelVersion,
+          teacherModelVersion: onnxPred.teacherModelVersion ?? null,
           modelTier: onnxPred.modelTier,
+          architecture: onnxPred.architecture ?? null,
+          inputSize: onnxPred.inputSize ?? null,
           provider: onnxPred.provider,
         }
       : runBuiltinTeacherScorer(featureVec, provenance, mediaType || localMl?.mediaType));
@@ -436,7 +439,10 @@ export async function runDeepCheckPipeline({
       mediaType: primaryPred.mediaType,
       mediaTypeProbabilities: primaryPred.mediaTypeProbabilities,
       modelVersion: primaryPred.modelVersion,
+      teacherModelVersion: primaryPred.teacherModelVersion ?? null,
       modelTier: primaryPred.modelTier,
+      architecture: primaryPred.architecture ?? null,
+      inputSize: primaryPred.inputSize ?? null,
       provider: primaryPred.provider,
     },
     embedding: featureVec,

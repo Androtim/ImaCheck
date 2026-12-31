@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -14,7 +15,12 @@ import {
 import { startServer, createApp } from '../server.js';
 import { getRuntimeConfig, isTestMemoryMode } from '../backend/config.js';
 import { MemoryStore } from '../backend/store.js';
-import { OnnxInferenceEngine } from '../backend/onnxEngine.js';
+import {
+  OnnxInferenceEngine,
+  preprocessImageBufferToTensor,
+  detectSessionInputSize,
+} from '../backend/onnxEngine.js';
+import { parseGsUri } from '../backend/gcs.js';
 
 process.env.IMACHECK_TEST_STORE = 'memory';
 
@@ -187,6 +193,10 @@ test('ImaCheck full end-to-end backend API, 2-tier approval, retroactive unlearn
     assert.equal(json.firestoreConnected, true);
     assert.equal(json.onnxLoaded, true);
     assert.equal(json.onnxModelVersion, '1.1.0');
+    assert.equal(json.teacherLoaded, false);
+    assert.equal(json.teacherModelVersion, null);
+    assert.equal(json.teacherInputSize, null);
+    assert.equal(json.teacherStatus, 'disabled');
   }
 
   // 2. Models manifest returns real trained v1.1.0 OpenFake ONNX artifact metadata
@@ -1014,4 +1024,246 @@ test('POST /api/deep-check-video validates consent/frames, scores all-real video
     'Must include EU AI Act probabilistic disclosure caveat'
   );
 });
+
+test('v2.0.0 Cloud Teacher supports dynamic 224/256 preprocessing, IMACHECK_TEACHER_LOCAL_PATH fallback, and prefers Cloud Teacher over local-lite when ready', async (t) => {
+  const pngBuffer = await sharp({
+    create: {
+      width: 96,
+      height: 64,
+      channels: 4,
+      background: { r: 180, g: 110, b: 210, alpha: 1 },
+    },
+  })
+    .png()
+    .toBuffer();
+
+  // 1. Dynamic inputSize preprocessing helper works cleanly for both 224 and 256
+  const tensor224 = await preprocessImageBufferToTensor(pngBuffer, 224);
+  assert.deepEqual(tensor224.dims, [1, 3, 224, 224]);
+  assert.equal(tensor224.data.length, 3 * 224 * 224);
+
+  const tensor256 = await preprocessImageBufferToTensor(pngBuffer, 256);
+  assert.deepEqual(tensor256.dims, [1, 3, 256, 256]);
+  assert.equal(tensor256.data.length, 3 * 256 * 256);
+
+  // 2. Dynamic input metadata detection extracts 256 from session.inputMetadata
+  assert.equal(
+    detectSessionInputSize(
+      { inputNames: ['input'], inputMetadata: { input: { shape: [1, 3, 256, 256] } } },
+      224
+    ),
+    256
+  );
+  assert.equal(
+    detectSessionInputSize(
+      { inputNames: ['input'], inputMetadata: [{ dimensions: ['batch', 3, 256, 256] }] },
+      224
+    ),
+    256
+  );
+  assert.equal(detectSessionInputSize({ inputNames: ['input'] }, 256), 256);
+
+  // 3. IMACHECK_TEACHER_LOCAL_PATH pointing to missing file cleanly enters error state & falls back to local-lite
+  const fallbackEngine = new OnnxInferenceEngine({
+    modelsDir: os.tmpdir(),
+    teacherLocalPath: path.join(os.tmpdir(), 'definitely-missing-teacher-v2.onnx'),
+    teacherInputSize: 256,
+    teacherVersion: '2.0.0',
+  });
+  await fallbackEngine.init();
+  const errStatus = fallbackEngine.getStatus();
+  assert.equal(errStatus.teacherLoaded, false);
+  assert.equal(errStatus.teacherStatus, 'error');
+  assert.equal(errStatus.teacherModelVersion, null);
+  assert.equal(errStatus.teacherInputSize, null);
+
+  // Attach local-lite session and confirm fallback returns local-lite with 224x224
+  let liteCapturedDims = null;
+  fallbackEngine.loaded = true;
+  fallbackEngine.modelVersion = '1.0.0';
+  fallbackEngine.architecture = 'mobilenet_v3_small-multihead-fp32-onnx';
+  fallbackEngine.localInputSize = 224;
+  fallbackEngine.session = {
+    inputNames: ['input'],
+    outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+    async run(feeds) {
+      liteCapturedDims = feeds.input.dims;
+      return {
+        ai_logit: { data: new Float32Array([-1.8]) },
+        media_type_logits: { data: new Float32Array([2.5, 0.1, 0.0, 0.0, 0.0]) },
+        embedding: { data: new Float32Array(64).fill(0.1) },
+      };
+    },
+  };
+
+  const fallbackPred = await fallbackEngine.inferFromImageBuffer(new Uint8Array(pngBuffer));
+  assert.ok(fallbackPred);
+  assert.deepEqual(liteCapturedDims, [1, 3, 224, 224]);
+  assert.equal(fallbackPred.modelTier, 'local-lite');
+  assert.equal(fallbackPred.teacherModelVersion, null);
+
+  // 4. Once Cloud Teacher session is ready, /api/health reports teacherStatus='ready' and
+  //    both /api/deep-check & /api/deep-check-video prefer Cloud Teacher at 256x256!
+  let teacherCapturedDims = null;
+  fallbackEngine.teacherLoaded = true;
+  fallbackEngine.teacherStatus = 'ready';
+  fallbackEngine.teacherModelVersion = '2.0.0';
+  fallbackEngine.teacherInputSize = 256;
+  fallbackEngine.teacherArchitecture = 'convnext_small-multihead-int8-onnx';
+  fallbackEngine.teacherSession = {
+    inputNames: ['input'],
+    outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+    async run(feeds) {
+      teacherCapturedDims = feeds.input.dims;
+      return {
+        ai_logit: { data: new Float32Array([2.6]) },
+        media_type_logits: { data: new Float32Array([3.2, 0.0, 0.0, 0.1, 0.0]) },
+        embedding: { data: new Float32Array(64).fill(0.2) },
+      };
+    },
+  };
+
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    onnxEngine: fallbackEngine,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  const health = await api(baseUrl, '/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.onnxLoaded, true);
+  assert.equal(health.json.onnxModelVersion, '1.0.0');
+  assert.equal(health.json.teacherLoaded, true);
+  assert.equal(health.json.teacherModelVersion, '2.0.0');
+  assert.equal(health.json.teacherInputSize, 256);
+  assert.equal(health.json.teacherStatus, 'ready');
+
+  const deepRes = await api(baseUrl, '/api/deep-check', {
+    method: 'POST',
+    body: {
+      imageBase64: `data:image/png;base64,${pngBuffer.toString('base64')}`,
+      filename: 'teacher-test.png',
+      consentConfirmed: true,
+    },
+  });
+  assert.equal(deepRes.status, 200);
+  assert.deepEqual(teacherCapturedDims, [1, 3, 256, 256]);
+  assert.equal(deepRes.json.ml.modelTier, 'cloud-teacher');
+  assert.equal(deepRes.json.ml.teacherModelVersion, '2.0.0');
+  assert.equal(deepRes.json.ml.architecture, 'convnext_small-multihead-int8-onnx');
+  assert.equal(deepRes.json.ml.inputSize, 256);
+});
+
+test('/models/* rejects path traversal (400/404) and streams missing large models from IMACHECK_MODELS_GCS_PREFIX via ADC', async (t) => {
+  assert.deepEqual(parseGsUri('gs://imacheck-models-demo/v2.0.0/model.onnx'), {
+    bucket: 'imacheck-models-demo',
+    objectPath: 'v2.0.0/model.onnx',
+  });
+  assert.equal(parseGsUri('gs://imacheck-models-demo/v2.0.0/../secret'), null);
+
+  const tmpModelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imacheck-gcs-models-'));
+  t.after(() => fs.rmSync(tmpModelsDir, { recursive: true, force: true }));
+
+  const fakeStandardBytes = crypto.randomBytes(2048);
+  const fakeManifestJson = JSON.stringify({ version: '2.0.0', tier: 'standard' });
+  const requestedUrls = [];
+
+  const mockGcsFetch = async (url, init) => {
+    requestedUrls.push({ url, auth: init?.headers?.Authorization });
+    if (url.includes('imacheck-standard-v2.0.0.onnx')) {
+      return new Response(fakeStandardBytes, {
+        status: 200,
+        headers: { 'content-length': String(fakeStandardBytes.byteLength) },
+      });
+    }
+    if (url.includes('manifest.json')) {
+      return new Response(fakeManifestJson, { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const store = new MemoryStore();
+  const config = {
+    ...getRuntimeConfig(),
+    testMemoryMode: true,
+    modelsDir: tmpModelsDir,
+    modelsGcsPrefix: 'gs://imacheck-models-gen-lang-client-0686305779/v2.0.0',
+  };
+
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    gcsFetchFn: mockGcsFetch,
+    gcsGetAccessToken: async () => 'mock-adc-token',
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  const rawGetStatus = (rawPath) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port: started.port, path: rawPath, method: 'GET' },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+  // 1. Path traversal attempts MUST be rejected with 400 or 404 (never served or proxied!)
+  const encodedTraversalStatus = await rawGetStatus('/models/%2e%2e/package.json');
+  assert.ok(encodedTraversalStatus === 400 || encodedTraversalStatus === 404);
+  assert.equal(requestedUrls.length, 0);
+
+  const rawDotDotStatus = await rawGetStatus('/models/../package.json');
+  assert.ok(rawDotDotStatus === 400 || rawDotDotStatus === 404);
+  assert.equal(requestedUrls.length, 0);
+
+  const slashTraversal = await fetch(`${baseUrl}/models/..%2fserver.js`);
+  assert.ok(slashTraversal.status === 400 || slashTraversal.status === 404);
+  assert.equal(requestedUrls.length, 0);
+
+  const nestedPath = await fetch(`${baseUrl}/models/sub/evil.onnx`);
+  assert.ok(nestedPath.status === 400 || nestedPath.status === 404);
+  assert.equal(requestedUrls.length, 0);
+
+  const badExt = await fetch(`${baseUrl}/models/secrets.env`);
+  assert.ok(badExt.status === 400 || badExt.status === 404);
+  assert.equal(requestedUrls.length, 0);
+
+  // 2. Valid .onnx not on local disk streams from GCS with immutable caching & octet-stream
+  const gcsOnnxRes = await fetch(`${baseUrl}/models/imacheck-standard-v2.0.0.onnx`);
+  assert.equal(gcsOnnxRes.status, 200);
+  assert.equal(gcsOnnxRes.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(gcsOnnxRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const streamedBuf = Buffer.from(await gcsOnnxRes.arrayBuffer());
+  assert.deepEqual(streamedBuf, fakeStandardBytes);
+  assert.equal(requestedUrls[0].auth, 'Bearer mock-adc-token');
+
+  // 3. manifest.json streamed from GCS uses Cache-Control: no-cache
+  const gcsManifestRes = await fetch(`${baseUrl}/models/manifest.json`);
+  assert.equal(gcsManifestRes.status, 200);
+  assert.equal(gcsManifestRes.headers.get('cache-control'), 'no-cache');
+  assert.deepEqual(await gcsManifestRes.json(), { version: '2.0.0', tier: 'standard' });
+
+  // 4. Missing file in GCS returns 404 JSON
+  const missingGcsRes = await fetch(`${baseUrl}/models/does-not-exist.onnx`);
+  assert.equal(missingGcsRes.status, 404);
+  const missingJson = await missingGcsRes.json();
+  assert.equal(missingJson.ok, false);
+  assert.equal(missingJson.error, 'Model file not found');
+});
+
 
