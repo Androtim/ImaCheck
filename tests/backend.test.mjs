@@ -1679,6 +1679,119 @@ test('Personal Device Tokens authenticate /api/me/profile, /api/contributions, a
   assert.equal(invalidTokenRes.status, 401);
 });
 
+test('waitForTeacherReady, GET /api/health?warmup=1, and inferFromImageBuffer await an in-flight async Cloud Teacher download', async (t) => {
+  const pngBuffer = await sharp({
+    create: { width: 64, height: 64, channels: 4, background: { r: 100, g: 140, b: 180, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  // 1. Test GET /api/health (instant) vs GET /api/health?warmup=1 (awaits in-flight teacher load)
+  let resolveWarmupLoad;
+  const warmupEngine = new OnnxInferenceEngine({
+    modelsDir: os.tmpdir(),
+    teacherGcsUri: 'gs://imacheck-models-demo/v2.0.0/imacheck-teacher-v2.0.0-int8.onnx',
+    teacherInputSize: 256,
+    teacherVersion: '2.0.0',
+  });
+  warmupEngine.teacherStatus = 'downloading';
+  warmupEngine._teacherLoadingPromise = new Promise((resolve) => {
+    resolveWarmupLoad = () => {
+      warmupEngine.teacherSession = {
+        inputNames: ['input'],
+        outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+        async run() {
+          return {
+            ai_logit: { data: new Float32Array([2.1]) },
+            media_type_logits: { data: new Float32Array([3.0, 0.1, 0.0, 0.0, 0.0]) },
+            embedding: { data: new Float32Array(64).fill(0.125) },
+          };
+        },
+      };
+      warmupEngine.teacherLoaded = true;
+      warmupEngine.teacherModelVersion = '2.0.0';
+      warmupEngine.teacherInputSize = 256;
+      warmupEngine.teacherStatus = 'ready';
+      warmupEngine._teacherLoadingPromise = null;
+      resolve(warmupEngine.getStatus());
+    };
+  });
+
+  // Override init() so startServer does not replace our controlled in-flight promise
+  warmupEngine.init = async () => warmupEngine.getStatus();
+
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    onnxEngine: warmupEngine,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // Default GET /api/health returns immediately while downloading
+  const instantHealth = await api(baseUrl, '/api/health');
+  assert.equal(instantHealth.status, 200);
+  assert.equal(instantHealth.json.teacherStatus, 'downloading');
+  assert.equal(instantHealth.json.teacherLoaded, false);
+
+  // waitForTeacherReady respects short timeout while still downloading
+  const timedOut = await warmupEngine.waitForTeacherReady(25);
+  assert.equal(timedOut, false);
+
+  // GET /api/health?warmup=1 awaits in-flight load and returns ready!
+  setTimeout(resolveWarmupLoad, 40);
+  const warmedHealth = await api(baseUrl, '/api/health?warmup=1');
+  assert.equal(warmedHealth.status, 200);
+  assert.equal(warmedHealth.json.teacherStatus, 'ready');
+  assert.equal(warmedHealth.json.teacherLoaded, true);
+  assert.equal(warmedHealth.json.teacherModelVersion, '2.0.0');
+  assert.equal(warmedHealth.json.teacherInputSize, 256);
+
+  // 2. inferFromImageBuffer() awaits an in-flight async teacher download and prefers cloud-teacher
+  const inferEngine = new OnnxInferenceEngine({
+    modelsDir: os.tmpdir(),
+    teacherGcsUri: 'gs://imacheck-models-demo/v2.0.0/imacheck-teacher-v2.0.0-int8.onnx',
+    teacherInputSize: 256,
+    teacherVersion: '2.0.0',
+  });
+  inferEngine.teacherStatus = 'downloading';
+  inferEngine._teacherLoadingPromise = new Promise((resolve) => {
+    setTimeout(() => {
+      inferEngine.teacherSession = {
+        inputNames: ['input'],
+        outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+        async run(feeds) {
+          assert.deepEqual(feeds.input.dims, [1, 3, 256, 256]);
+          return {
+            ai_logit: { data: new Float32Array([2.4]) },
+            media_type_logits: { data: new Float32Array([3.1, 0.0, 0.0, 0.0, 0.0]) },
+            embedding: { data: new Float32Array(64).fill(0.2) },
+          };
+        },
+      };
+      inferEngine.teacherLoaded = true;
+      inferEngine.teacherModelVersion = '2.0.0';
+      inferEngine.teacherInputSize = 256;
+      inferEngine.teacherStatus = 'ready';
+      inferEngine._teacherLoadingPromise = null;
+      resolve(inferEngine.getStatus());
+    }, 50);
+  });
+
+  const pred = await inferEngine.inferFromImageBuffer(new Uint8Array(pngBuffer));
+  assert.ok(pred);
+  assert.equal(pred.modelTier, 'cloud-teacher');
+  assert.equal(pred.teacherModelVersion, '2.0.0');
+  assert.equal(pred.architecture, 'swinv2_base_window16_256-multihead-int8-onnx');
+  assert.equal(pred.inputSize, 256);
+});
+
+
 
 
 

@@ -12,9 +12,10 @@ import { downloadGcsFileAtomic, fetchGcsObject, parseGsUri } from './gcs.js';
 
 const DEFAULT_TEACHER_INPUT_SIZE = 256;
 const DEFAULT_TEACHER_VERSION = '2.0.0';
-const DEFAULT_TEACHER_ARCH = 'convnext_small-multihead-int8-onnx';
+const DEFAULT_TEACHER_ARCH = 'swinv2_base_window16_256-multihead-int8-onnx';
 const DEFAULT_MAX_NATIVE_CROPS = 4;
 const BLANK_PATCH_ENERGY_THRESHOLD = 0.004;
+const TEACHER_ERROR_RETRY_MS = 60_000;
 
 function l2NormalizeArray(vec) {
   const len = vec.length;
@@ -416,6 +417,7 @@ export class OnnxInferenceEngine {
     this.teacherStatus =
       this.teacherLocalPath || this.teacherGcsUri ? 'downloading' : 'disabled';
     this._teacherLoadingPromise = null;
+    this._teacherLastErrorAt = 0;
   }
 
   resolveModelTarget() {
@@ -497,6 +499,7 @@ export class OnnxInferenceEngine {
   }
 
   async _loadTeacherFromFile(filePath, metadataOverride = null) {
+    const loadStartedAt = Date.now();
     const localManifest = metadataOverride || readAdjacentLocalManifest(filePath);
     const meta = extractTeacherMetadataFromManifest(
       localManifest,
@@ -519,6 +522,12 @@ export class OnnxInferenceEngine {
     this.teacherInputSize = detectedSize;
     this.teacherArchitecture = meta.architecture;
     this.teacherStatus = 'ready';
+    this._teacherLastErrorAt = 0;
+
+    const loadMs = Math.max(1, Date.now() - loadStartedAt);
+    console.log(
+      `[ImaCheck] Cloud Teacher ready (v${meta.version}, ${detectedSize}x${detectedSize}, loaded in ${loadMs}ms)`
+    );
   }
 
   async _fetchAdjacentGcsManifest(teacherGcsUri) {
@@ -564,6 +573,7 @@ export class OnnxInferenceEngine {
             console.error('[ImaCheck] Cloud Teacher local path not found');
             this.teacherStatus = 'error';
             this.teacherLoaded = false;
+            this._teacherLastErrorAt = Date.now();
             return this.getStatus();
           }
           this.teacherStatus = 'downloading';
@@ -573,6 +583,8 @@ export class OnnxInferenceEngine {
 
         // GCS-backed Cloud Teacher: never blocks server startup
         this.teacherStatus = 'downloading';
+        console.log('[ImaCheck] Cloud Teacher downloading from GCS...');
+        const dlStartedAt = Date.now();
         const gcsManifest = await this._fetchAdjacentGcsManifest(this.teacherGcsUri);
 
         if (!fs.existsSync(this.teacherCachePath)) {
@@ -581,6 +593,15 @@ export class OnnxInferenceEngine {
             getAccessToken: this._getAccessToken,
           });
         }
+
+        const dlMs = Math.max(1, Date.now() - dlStartedAt);
+        const sizeBytes = fs.existsSync(this.teacherCachePath)
+          ? fs.statSync(this.teacherCachePath).size
+          : 0;
+        const sizeMB = (sizeBytes / (1024 * 1024)).toFixed(1);
+        console.log(
+          `[ImaCheck] Cloud Teacher downloaded (${sizeMB} MB in ${dlMs}ms), initializing ONNX session...`
+        );
 
         await this._loadTeacherFromFile(this.teacherCachePath, gcsManifest);
         return this.getStatus();
@@ -595,6 +616,7 @@ export class OnnxInferenceEngine {
         this.teacherInputSize = null;
         this.teacherArchitecture = null;
         this.teacherStatus = 'error';
+        this._teacherLastErrorAt = Date.now();
         return this.getStatus();
       } finally {
         this._teacherLoadingPromise = null;
@@ -602,6 +624,40 @@ export class OnnxInferenceEngine {
     })();
 
     return this._teacherLoadingPromise;
+  }
+
+  /**
+   * Awaits an in-flight Cloud Teacher GCS download + ORT session init up to `timeoutMs`
+   * so Cloud Run keeps CPUs unthrottled during cold-start warmup or the first Deep Check.
+   */
+  async waitForTeacherReady(timeoutMs = 25000) {
+    if (this.teacherLoaded && this.teacherSession) {
+      return true;
+    }
+    if (!this.teacherGcsUri && !this.teacherLocalPath) {
+      return false;
+    }
+    if (this.teacherStatus === 'error') {
+      if (Date.now() - this._teacherLastErrorAt < TEACHER_ERROR_RETRY_MS) {
+        return false;
+      }
+    }
+
+    const loadPromise = this._teacherLoadingPromise || this.startTeacherBackgroundLoad();
+    let timer;
+    try {
+      await Promise.race([
+        loadPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    return this.teacherLoaded && Boolean(this.teacherSession);
   }
 
   async init() {
@@ -756,6 +812,15 @@ export class OnnxInferenceEngine {
    * while downloading or if unconfigured. Returns null if no ONNX model is available or image bytes are invalid.
    */
   async inferFromImageBuffer(imageBytes, { maxNativeCrops = DEFAULT_MAX_NATIVE_CROPS } = {}) {
+    // Keep Cloud Run CPUs unthrottled on the first cold-start Deep Check if GCS download is still in flight
+    if (
+      this.teacherGcsUri &&
+      !this.teacherLoaded &&
+      this.teacherStatus === 'downloading'
+    ) {
+      await this.waitForTeacherReady(25000);
+    }
+
     if (this.teacherLoaded && this.teacherSession) {
       try {
         const teacherRes = await this._runSession(this.teacherSession, imageBytes, {

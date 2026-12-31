@@ -161,7 +161,15 @@ export function createPublicRouter({
   let releasesCache = null; // { payload, expiresAt }
   let releasesInFlight = null;
 
-  router.get('/health', async (_req, res) => {
+  router.get('/health', async (req, res) => {
+    if (
+      onnxEngine &&
+      typeof onnxEngine.waitForTeacherReady === 'function' &&
+      (req.query?.warmup === '1' || req.query?.warmup === 'true')
+    ) {
+      await onnxEngine.waitForTeacherReady(25000);
+    }
+
     let firestoreConnected = false;
     try {
       firestoreConnected = await store.checkConnection();
