@@ -46,22 +46,54 @@ Required packages on Vertex AI container (`pytorch-gpu.2-3.py310:latest`):
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import gc
 import hashlib
+import importlib.abc
+import importlib.util
 import io
 import json
 import math
+import multiprocessing as mp
 import os
 import random
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Block `torch_xla` BEFORE importing torch/transformers/peft so Vertex AI GPU containers
+# (which pre-install torch_xla) never abort with `$PJRT_DEVICE is not set` in main or spawned workers.
+os.environ.setdefault("USE_TORCH_XLA", "0")
+
+
+class _BlockTorchXLAFinder(importlib.abc.MetaPathFinder):
+    """Wraps existing meta_path finders so `torch_xla` is invisible to find_spec & import."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+        if fullname == "torch_xla" or fullname.startswith("torch_xla."):
+            return None
+        return self._inner.find_spec(fullname, path, target)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _install_torch_xla_guard() -> None:
+    if not any(isinstance(f, _BlockTorchXLAFinder) for f in sys.meta_path):
+        sys.meta_path = [_BlockTorchXLAFinder(f) for f in sys.meta_path]
+
+
+_install_torch_xla_guard()
 
 import numpy as np
 import onnx
@@ -186,31 +218,30 @@ def center_crop_resize(img: Image.Image, size: int) -> Image.Image:
     return cropped.resize((size, size), resample=Image.Resampling.BILINEAR)
 
 
-def upload_file_to_destination(local_path: Path, destination: str | None) -> str | None:
-    """Upload `local_path` to a `gs://bucket/prefix` URI or copy into a local output directory."""
-    if not destination:
-        return None
+def _parse_gcs_uri(uri: str) -> tuple[str, str]:
+    without_scheme = uri[len("gs://") :]
+    parts = without_scheme.split("/", 1)
+    bucket_name = parts[0]
+    blob_name = parts[1].strip("/") if len(parts) > 1 else ""
+    return bucket_name, blob_name
+
+
+def upload_exact_object(local_path: Path, target_uri: str) -> str:
+    """Upload `local_path` to an exact `gs://bucket/path/to/object` URI or local file path."""
     if not local_path.exists():
         raise FileNotFoundError(f"Cannot upload missing file: {local_path}")
 
-    dest = destination.rstrip("/")
-    if dest.startswith("gs://"):
-        without_scheme = dest[len("gs://") :]
-        parts = without_scheme.split("/", 1)
-        bucket_name = parts[0]
-        prefix = parts[1].strip("/") if len(parts) > 1 else ""
-        blob_name = f"{prefix}/{local_path.name}" if prefix else local_path.name
-        target_uri = f"gs://{bucket_name}/{blob_name}"
-
+    if target_uri.startswith("gs://"):
+        bucket_name, blob_name = _parse_gcs_uri(target_uri)
+        if not blob_name:
+            raise ValueError(f"Target GCS object URI must include an object path: {target_uri}")
         if gcs_storage is not None:
             client = gcs_storage.Client()
             bucket = client.bucket(bucket_name)
             blob = bucket.blob(blob_name)
-            blob.upload_from_filename(str(local_path), timeout=600)
+            blob.upload_from_filename(str(local_path), timeout=900)
             print(f"[GCS] Uploaded {local_path.name} ({local_path.stat().st_size:,} B) -> {target_uri}")
             return target_uri
-
-        # Fallback to gcloud / gsutil CLI if google-cloud-storage isn't installed
         for cmd in (
             ["gcloud", "storage", "cp", str(local_path), target_uri],
             ["gsutil", "cp", str(local_path), target_uri],
@@ -219,18 +250,196 @@ def upload_file_to_destination(local_path: Path, destination: str | None) -> str
                 subprocess.run(cmd, check=True)
                 print(f"[GCS-CLI] Uploaded {local_path.name} -> {target_uri}")
                 return target_uri
-
         raise RuntimeError(
             f"google-cloud-storage library and gcloud/gsutil CLI unavailable; cannot upload to {target_uri}"
         )
 
-    out_dir = Path(dest)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dst_file = out_dir / local_path.name
-    if local_path.resolve() != dst_file.resolve():
-        shutil.copy2(local_path, dst_file)
-    print(f"[Output] Saved {local_path.name} ({local_path.stat().st_size:,} B) -> {dst_file}")
-    return str(dst_file)
+    dst = Path(target_uri)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if local_path.resolve() != dst.resolve():
+        shutil.copy2(local_path, dst)
+    print(f"[Output] Saved {local_path.name} ({local_path.stat().st_size:,} B) -> {dst}")
+    return str(dst)
+
+
+def object_exists(uri: str) -> bool:
+    """Check whether a GCS object URI (`gs://bucket/key`) or local file path already exists."""
+    if not uri:
+        return False
+    if uri.startswith("gs://"):
+        bucket_name, blob_name = _parse_gcs_uri(uri)
+        if not blob_name:
+            return False
+        if gcs_storage is not None:
+            client = gcs_storage.Client()
+            return bool(client.bucket(bucket_name).blob(blob_name).exists())
+        for cmd in (
+            ["gcloud", "storage", "ls", uri],
+            ["gsutil", "-q", "stat", uri],
+        ):
+            if shutil.which(cmd[0]):
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return res.returncode == 0
+        return False
+    return Path(uri).is_file()
+
+
+def download_exact_object(source_uri: str, local_path: Path) -> Path:
+    """Download an exact `gs://bucket/path/to/object` URI or copy a local file to `local_path`."""
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    if source_uri.startswith("gs://"):
+        bucket_name, blob_name = _parse_gcs_uri(source_uri)
+        if gcs_storage is not None:
+            client = gcs_storage.Client()
+            blob = client.bucket(bucket_name).blob(blob_name)
+            blob.download_to_filename(str(local_path), timeout=900)
+            print(f"[GCS] Downloaded {source_uri} ({local_path.stat().st_size:,} B) -> {local_path}")
+            return local_path
+        for cmd in (
+            ["gcloud", "storage", "cp", source_uri, str(local_path)],
+            ["gsutil", "cp", source_uri, str(local_path)],
+        ):
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd, check=True)
+                print(f"[GCS-CLI] Downloaded {source_uri} -> {local_path}")
+                return local_path
+        raise RuntimeError(
+            f"google-cloud-storage library and gcloud/gsutil CLI unavailable; cannot download {source_uri}"
+        )
+
+    src = Path(source_uri)
+    if src.resolve() != local_path.resolve():
+        shutil.copy2(src, local_path)
+    return local_path
+
+
+def upload_file_to_destination(local_path: Path, destination: str | None) -> str | None:
+    """Upload `local_path` to a `gs://bucket/prefix` directory URI or copy into a local output directory."""
+    if not destination:
+        return None
+    dest = destination.rstrip("/")
+    if dest.startswith("gs://"):
+        return upload_exact_object(local_path, f"{dest}/{local_path.name}")
+    return upload_exact_object(local_path, str(Path(dest) / local_path.name))
+
+
+class _PreflightDummyDataset(Dataset):
+    """Top-level picklable dataset used by `run_preflight_check` to validate spawn DataLoader workers."""
+
+    def __init__(self, count: int = 16) -> None:
+        self.count = count
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, float]:
+        gen = torch.Generator().manual_seed(idx + 17)
+        x = torch.randn(3, 64, 64, generator=gen)
+        y = float(idx % 2)
+        return x, y
+
+
+def _make_dataloader(
+    dataset: Dataset,
+    *,
+    batch_size: int,
+    shuffle: bool,
+    num_workers: int,
+    pin_memory: bool = False,
+    drop_last: bool = False,
+    persistent_workers: bool = False,
+) -> DataLoader:
+    """Construct a DataLoader using `spawn` multiprocessing when `num_workers > 0` (safe after CUDA/HF init)."""
+    kwargs: dict[str, Any] = {
+        "batch_size": batch_size,
+        "shuffle": shuffle,
+        "num_workers": num_workers,
+        "pin_memory": pin_memory,
+        "drop_last": drop_last,
+    }
+    if num_workers > 0:
+        kwargs["multiprocessing_context"] = "spawn"
+        kwargs["persistent_workers"] = bool(persistent_workers)
+    return DataLoader(dataset, **kwargs)
+
+
+def run_preflight_check(
+    device: torch.device,
+    use_bf16: bool,
+    num_workers: int,
+    gcs_output_dir: str | None,
+    work_dir: Path,
+    dry_run: bool = False,
+) -> None:
+    """5-second fail-fast preflight verifying no torch_xla, spawn DataLoader, BF16 step, and GCS write access."""
+    t0 = time.time()
+    print(f"[Preflight] Starting fail-fast check (device={device}, bf16={use_bf16}, num_workers={num_workers})...")
+
+    # 1. Guarantee torch_xla is neither imported nor discoverable
+    if "torch_xla" in sys.modules:
+        raise RuntimeError(
+            "FATAL: `torch_xla` is already loaded in sys.modules; aborting before dataset streaming."
+        )
+    if importlib.util.find_spec("torch_xla") is not None:
+        raise RuntimeError("FATAL: `torch_xla` spec is still visible; XLA import guard failed.")
+
+    # 2. Verify spawn DataLoader workers + 2-batch iteration + 1 forward/backward/optimizer step
+    dummy_ds = _PreflightDummyDataset(count=16)
+    dummy_loader = _make_dataloader(
+        dummy_ds,
+        batch_size=4,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+    )
+    tiny_net = nn.Sequential(
+        nn.Conv2d(3, 16, kernel_size=3, padding=1),
+        nn.ReLU(inplace=True),
+        nn.AdaptiveAvgPool2d(1),
+        nn.Flatten(),
+        nn.Linear(16, 1),
+    ).to(device)
+    opt = torch.optim.AdamW(tiny_net.parameters(), lr=1e-3)
+
+    batches_seen = 0
+    for x, y in dummy_loader:
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True).float()
+        opt.zero_grad(set_to_none=True)
+        with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
+            logits = tiny_net(x).squeeze(-1)
+            loss = F.binary_cross_entropy_with_logits(logits, y)
+        loss.backward()
+        opt.step()
+        batches_seen += 1
+        if batches_seen >= 2:
+            break
+
+    assert batches_seen == 2, f"Preflight expected 2 batches, got {batches_seen}"
+    del tiny_net, opt, dummy_loader, dummy_ds
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+
+    # 3. Verify GCS write permission up front (skip in --dry-run)
+    if gcs_output_dir and not dry_run:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        preflight_file = work_dir / "preflight.json"
+        payload = {
+            "ok": True,
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "device": str(device),
+            "bf16": bool(use_bf16),
+            "num_workers": int(num_workers),
+            "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
+            "torch_version": torch.__version__,
+            "ort_version": ort.__version__,
+        }
+        preflight_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        uploaded = upload_file_to_destination(preflight_file, gcs_output_dir)
+        print(f"[Preflight] Verified output write permission: {uploaded}")
+
+    print(f"[Preflight] ALL CHECKS PASSED in {time.time() - t0:.2f}s.")
 
 
 # ---------------------------------------------------------------------------
@@ -618,6 +827,21 @@ def _parse_label(raw_label: Any) -> int | None:
     return None
 
 
+def _decode_and_save_jpeg_task(
+    task: tuple[str, Path, bytes, int, str, str, str, int, int],
+) -> tuple[SampleRecord | None, str]:
+    """Worker function releasing GIL during Pillow JPEG decode, center-crop, resize, and save."""
+    sample_id, dst, img_bytes, lbl, gen, domain, sha, image_size, jpeg_quality = task
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            im_sq = center_crop_resize(im, image_size)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            im_sq.save(dst, format="JPEG", quality=jpeg_quality, subsampling="4:2:0")
+        return SampleRecord(sample_id, dst, lbl, gen, domain, sha), sha
+    except Exception:
+        return None, sha
+
+
 def stream_parquet_shards_to_jpegs(
     shard_paths: list[str],
     out_dir: Path,
@@ -630,8 +854,9 @@ def stream_parquet_shards_to_jpegs(
     max_per_shard_per_class: int | None = None,
     jpeg_quality: int = 92,
     image_size: int = 256,
+    decode_workers: int = 6,
 ) -> list[SampleRecord]:
-    """Download Parquet shards one-by-one, decode balanced 256x256 JPEGs, and immediately delete raw shards."""
+    """Download Parquet shards one-by-one, decode balanced 256x256 JPEGs with 6 threads, and delete raw shards."""
     if hf_hub_download is None:
         raise ImportError("huggingface_hub is required for Parquet shard streaming.")
 
@@ -660,108 +885,120 @@ def stream_parquet_shards_to_jpegs(
     fakes: list[SampleRecord] = []
 
     hf_cache_dir = shard_tmp_dir / "_hf_cache"
-    for shard_idx, rel_shard in enumerate(shard_paths):
-        if len(reals) >= target_per_class and len(fakes) >= target_per_class:
-            break
+    with concurrent.futures.ThreadPoolExecutor(max_workers=decode_workers) as decode_pool:
+        for shard_idx, rel_shard in enumerate(shard_paths):
+            if len(reals) >= target_per_class and len(fakes) >= target_per_class:
+                break
 
-        shard_t0 = time.time()
-        shard_tmp_dir.mkdir(parents=True, exist_ok=True)
-        hf_cache_dir.mkdir(parents=True, exist_ok=True)
-        local_shard: Path | None = None
+            shard_t0 = time.time()
+            shard_tmp_dir.mkdir(parents=True, exist_ok=True)
+            hf_cache_dir.mkdir(parents=True, exist_ok=True)
+            local_shard: Path | None = None
 
-        try:
-            print(
-                f"[Data:{split_name}] Downloading shard {shard_idx + 1}/{len(shard_paths)}: {rel_shard} "
-                f"(progress: real={len(reals)}/{target_per_class}, fake={len(fakes)}/{target_per_class})"
-            )
-            dl_path = hf_hub_download(
-                repo_id=OPENFAKE_REPO_ID,
-                repo_type="dataset",
-                filename=rel_shard,
-                cache_dir=str(hf_cache_dir),
-                token=hf_token,
-            )
-            local_shard = Path(dl_path)
+            try:
+                print(
+                    f"[Data:{split_name}] Downloading shard {shard_idx + 1}/{len(shard_paths)}: {rel_shard} "
+                    f"(progress: real={len(reals)}/{target_per_class}, fake={len(fakes)}/{target_per_class})"
+                )
+                dl_path = hf_hub_download(
+                    repo_id=OPENFAKE_REPO_ID,
+                    repo_type="dataset",
+                    filename=rel_shard,
+                    cache_dir=str(hf_cache_dir),
+                    token=hf_token,
+                )
+                local_shard = Path(dl_path)
 
-            pf = pq.ParquetFile(str(local_shard))
-            avail_cols = set(pf.schema_arrow.names)
-            cols = [c for c in ("image", "label", "model", "image_sha256", "row_id") if c in avail_cols]
+                pf = pq.ParquetFile(str(local_shard))
+                avail_cols = set(pf.schema_arrow.names)
+                cols = [c for c in ("image", "label", "model", "image_sha256", "row_id") if c in avail_cols]
 
-            shard_reals = 0
-            shard_fakes = 0
-            cap = max_per_shard_per_class or target_per_class
+                shard_reals = 0
+                shard_fakes = 0
+                cap = max_per_shard_per_class or target_per_class
 
-            for batch in pf.iter_batches(batch_size=256, columns=cols):
-                rows = batch.to_pylist()
-                for row in rows:
+                for batch in pf.iter_batches(batch_size=256, columns=cols):
                     if len(reals) >= target_per_class and len(fakes) >= target_per_class:
                         break
                     if shard_reals >= cap and shard_fakes >= cap:
                         break
 
-                    lbl = _parse_label(row.get("label"))
-                    if lbl is None:
-                        continue
-                    if lbl == 0 and (len(reals) >= target_per_class or shard_reals >= cap):
-                        continue
-                    if lbl == 1 and (len(fakes) >= target_per_class or shard_fakes >= cap):
+                    rows = batch.to_pylist()
+                    # Main thread deterministically enforces SHA deduplication & exact class quotas
+                    rem_real = min(target_per_class - len(reals), cap - shard_reals)
+                    rem_fake = min(target_per_class - len(fakes), cap - shard_fakes)
+                    batch_tasks: list[tuple[str, Path, bytes, int, str, str, str, int, int]] = []
+                    queued_real = 0
+                    queued_fake = 0
+
+                    for row in rows:
+                        if queued_real >= rem_real and queued_fake >= rem_fake:
+                            break
+                        lbl = _parse_label(row.get("label"))
+                        if lbl is None:
+                            continue
+                        if lbl == 0 and queued_real >= rem_real:
+                            continue
+                        if lbl == 1 and queued_fake >= rem_fake:
+                            continue
+
+                        img_bytes = _extract_image_bytes(row.get("image"))
+                        if not img_bytes:
+                            continue
+
+                        sha = str(row.get("image_sha256") or "").strip()
+                        if not sha:
+                            sha = hashlib.sha256(img_bytes).hexdigest()
+                        if sha in seen_shas:
+                            continue
+
+                        seen_shas.add(sha)
+                        sample_id = f"{split_name}_{sha[:16]}"
+                        sub = sample_id[-2:]
+                        dst = out_dir / sub / f"{sample_id}.jpg"
+                        gen = str(row.get("model") or ("real" if lbl == 0 else "unknown_ai"))
+                        batch_tasks.append(
+                            (sample_id, dst, img_bytes, lbl, gen, domain, sha, image_size, jpeg_quality)
+                        )
+                        if lbl == 0:
+                            queued_real += 1
+                        else:
+                            queued_fake += 1
+
+                    if not batch_tasks:
                         continue
 
-                    img_bytes = _extract_image_bytes(row.get("image"))
-                    if not img_bytes:
-                        continue
+                    # Parallel GIL-free PIL decode + resize + JPEG encode across 6 threads (deterministic order)
+                    for rec, sha in decode_pool.map(_decode_and_save_jpeg_task, batch_tasks):
+                        if rec is None:
+                            seen_shas.discard(sha)
+                            continue
+                        if rec.label == 0:
+                            reals.append(rec)
+                            shard_reals += 1
+                        else:
+                            fakes.append(rec)
+                            shard_fakes += 1
 
-                    sha = str(row.get("image_sha256") or "").strip()
-                    if not sha:
-                        sha = hashlib.sha256(img_bytes).hexdigest()
-                    if sha in seen_shas:
-                        continue
-
+                print(
+                    f"[Data:{split_name}] Decoded +{shard_reals} real / +{shard_fakes} fake "
+                    f"from {rel_shard} in {time.time() - shard_t0:.1f}s "
+                    f"(totals: {len(reals)} real, {len(fakes)} fake)"
+                )
+            finally:
+                # IMMEDIATELY delete the raw ~5GB Parquet shard & HF blob cache to keep disk < 15 GB!
+                if local_shard is not None and local_shard.exists():
                     try:
-                        with Image.open(io.BytesIO(img_bytes)) as im:
-                            im_sq = center_crop_resize(im, image_size)
-                            sample_id = f"{split_name}_{sha[:16]}"
-                            sub = sample_id[-2:]
-                            dst = out_dir / sub / f"{sample_id}.jpg"
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            im_sq.save(dst, format="JPEG", quality=jpeg_quality, subsampling="4:2:0")
-                    except Exception:
-                        continue
-
-                    seen_shas.add(sha)
-                    gen = str(row.get("model") or ("real" if lbl == 0 else "unknown_ai"))
-                    rec = SampleRecord(sample_id, dst, lbl, gen, domain, sha)
-                    if lbl == 0:
-                        reals.append(rec)
-                        shard_reals += 1
-                    else:
-                        fakes.append(rec)
-                        shard_fakes += 1
-
-                if len(reals) >= target_per_class and len(fakes) >= target_per_class:
-                    break
-                if shard_reals >= cap and shard_fakes >= cap:
-                    break
-
-            print(
-                f"[Data:{split_name}] Decoded +{shard_reals} real / +{shard_fakes} fake "
-                f"from {rel_shard} in {time.time() - shard_t0:.1f}s "
-                f"(totals: {len(reals)} real, {len(fakes)} fake)"
-            )
-        finally:
-            # IMMEDIATELY delete the raw ~5GB Parquet shard & HF blob cache to keep disk < 15 GB!
-            if local_shard is not None and local_shard.exists():
-                try:
-                    if local_shard.is_symlink():
-                        target_blob = local_shard.resolve()
-                        local_shard.unlink(missing_ok=True)
-                        target_blob.unlink(missing_ok=True)
-                    else:
-                        local_shard.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            shutil.rmtree(hf_cache_dir, ignore_errors=True)
-            gc.collect()
+                        if local_shard.is_symlink():
+                            target_blob = local_shard.resolve()
+                            local_shard.unlink(missing_ok=True)
+                            target_blob.unlink(missing_ok=True)
+                        else:
+                            local_shard.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                shutil.rmtree(hf_cache_dir, ignore_errors=True)
+                gc.collect()
 
     n_pairs = min(len(reals), len(fakes), target_per_class)
     if n_pairs < int(target_per_class * 0.8):
@@ -923,6 +1160,131 @@ def prepare_dry_run_datasets(
         _make_split("core_test", "core", 4),
         _make_split("reddit_test", "reddit", 4),
     )
+
+
+def save_dataset_records_manifest(
+    dataset_dir: Path,
+    train_recs: list[SampleRecord],
+    val_recs: list[SampleRecord],
+    core_test_recs: list[SampleRecord],
+    reddit_test_recs: list[SampleRecord],
+) -> Path:
+    """Write portable `records.json` with paths relative to `dataset_dir` for tar caching."""
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    base = dataset_dir.resolve()
+
+    def _serialize(recs: list[SampleRecord]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in recs:
+            rel = str(r.path.resolve().relative_to(base))
+            out.append(
+                {
+                    "sample_id": r.sample_id,
+                    "rel_path": rel,
+                    "label": r.label,
+                    "generator": r.generator,
+                    "domain": r.domain,
+                    "sha256": r.sha256,
+                }
+            )
+        return out
+
+    manifest_path = dataset_dir / "records.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "train": _serialize(train_recs),
+                "val": _serialize(val_recs),
+                "core_test": _serialize(core_test_recs),
+                "reddit_test": _serialize(reddit_test_recs),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def load_dataset_records_manifest(
+    dataset_dir: Path,
+) -> tuple[list[SampleRecord], list[SampleRecord], list[SampleRecord], list[SampleRecord]]:
+    """Load portable `records.json` from `dataset_dir` and resolve image paths."""
+    manifest_path = dataset_dir / "records.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    def _deserialize(entries: list[dict[str, Any]]) -> list[SampleRecord]:
+        return [
+            SampleRecord(
+                sample_id=e["sample_id"],
+                path=dataset_dir / e["rel_path"],
+                label=int(e["label"]),
+                generator=e["generator"],
+                domain=e["domain"],
+                sha256=e["sha256"],
+            )
+            for e in entries
+        ]
+
+    splits = (
+        _deserialize(data["train"]),
+        _deserialize(data["val"]),
+        _deserialize(data["core_test"]),
+        _deserialize(data["reddit_test"]),
+    )
+    for split in splits:
+        if split and not split[0].path.exists():
+            raise FileNotFoundError(f"Cached dataset file missing after extract: {split[0].path}")
+    return splits
+
+
+def restore_dataset_from_tar_cache(
+    cache_uri: str,
+    work_dir: Path,
+    dataset_dir: Path,
+) -> tuple[list[SampleRecord], list[SampleRecord], list[SampleRecord], list[SampleRecord]] | None:
+    """If `cache_uri` exists in GCS/local, download & extract uncompressed `.tar` into `dataset_dir`."""
+    if not cache_uri or not object_exists(cache_uri):
+        return None
+    t0 = time.time()
+    tar_local = work_dir / "dataset_cache.tar"
+    try:
+        print(f"[DataCache] Found existing dataset cache at {cache_uri}. Downloading & extracting...")
+        download_exact_object(cache_uri, tar_local)
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_local, mode="r:") as tf:
+            tf.extractall(path=dataset_dir)
+        splits = load_dataset_records_manifest(dataset_dir)
+        print(
+            f"[DataCache] Restored dataset in {time.time() - t0:.1f}s: "
+            f"train={len(splits[0])}, val={len(splits[1])}, "
+            f"core_test={len(splits[2])}, reddit_test={len(splits[3])}"
+        )
+        return splits
+    finally:
+        tar_local.unlink(missing_ok=True)
+
+
+def pack_and_upload_dataset_tar_cache(
+    dataset_dir: Path,
+    work_dir: Path,
+    cache_uri: str,
+) -> None:
+    """Pack `dataset_dir` into an uncompressed `.tar`, upload to `cache_uri`, and delete local `.tar`."""
+    if not cache_uri:
+        return
+    t0 = time.time()
+    tar_local = work_dir / "dataset_cache.tar"
+    try:
+        print(f"[DataCache] Packing uncompressed tar from {dataset_dir} -> {tar_local}...")
+        with tarfile.open(tar_local, mode="w:") as tf:
+            for item in sorted(dataset_dir.iterdir()):
+                tf.add(item, arcname=item.name)
+        tar_mb = tar_local.stat().st_size / (1024.0 * 1024.0)
+        print(f"[DataCache] Packed {tar_mb:.1f} MB in {time.time() - t0:.1f}s. Uploading to {cache_uri}...")
+        upload_exact_object(tar_local, cache_uri)
+    finally:
+        tar_local.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1935,6 +2297,12 @@ def main() -> None:
         default=os.environ.get("AIP_MODEL_DIR", ""),
         help="Destination GCS URI (gs://bucket/prefix) or local directory for exported ONNX & manifests (defaults to AIP_MODEL_DIR).",
     )
+    parser.add_argument(
+        "--gcs-dataset-cache",
+        type=str,
+        default="",
+        help="Optional GCS object URI (e.g. gs://bucket/datasets/openfake_50k_v2.tar) to reuse/save unpacked JPEG dataset.",
+    )
     parser.add_argument("--train-samples", type=int, default=40000, help="Balanced train images (default 40,000)")
     parser.add_argument("--val-samples", type=int, default=2000, help="Balanced calibration val images (default 2,000)")
     parser.add_argument("--test-samples", type=int, default=2000, help="Balanced held-out core+reddit test images (default 2,000)")
@@ -1948,7 +2316,7 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Fast <15s local CPU smoke test exercising data, teacher, students, KD loss, ONNX export, INT8 quant, ORT eval, and manifest.",
+        help="Fast local CPU smoke test exercising preflight, spawn DataLoader, teacher, students, KD loss, ONNX export, INT8 quant, ORT eval, and manifest.",
     )
     args = parser.parse_args()
 
@@ -1962,21 +2330,28 @@ def main() -> None:
         args.teacher_epochs = 1
         args.student_epochs = 1
         args.batch_size = 4
-        args.num_workers = 0
+        # Respect explicit --num-workers (e.g. --num-workers=2); cap default 6 to 2 for fast CPU dry-run
+        if args.num_workers > 2:
+            args.num_workers = 2
         if not args.gcs_output_dir:
             args.gcs_output_dir = str(args.work_dir / "published")
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.dry_run else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     if device.type == "cuda":
+        try:
+            mp.set_start_method("spawn", force=True)
+        except RuntimeError:
+            pass
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
         torch.backends.cudnn.benchmark = True
 
     print("=== ImaCheck v2.0.0 Vertex AI GPU Training & Knowledge Distillation ===")
     print(
-        f"device={device} | bf16={use_bf16} | dry_run={args.dry_run} | "
-        f"torch={torch.__version__} | ort={ort.__version__} | gcs_output={args.gcs_output_dir or 'local-only'}"
+        f"device={device} | bf16={use_bf16} | num_workers={args.num_workers} | dry_run={args.dry_run} | "
+        f"torch={torch.__version__} | ort={ort.__version__} | gcs_output={args.gcs_output_dir or 'local-only'} | "
+        f"gcs_dataset_cache={args.gcs_dataset_cache or 'disabled'}"
     )
     if device.type == "cuda":
         print(f"GPU: {torch.cuda.get_device_name(0)} ({torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB VRAM)")
@@ -1987,23 +2362,49 @@ def main() -> None:
     export_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
-    # 1. Stream OpenFake Parquet Shards (or synthesize dry-run splits)
+    # 0. Fail-Fast 5-Second Preflight BEFORE Downloading Any Shard
+    # ------------------------------------------------------------------
+    run_preflight_check(
+        device=device,
+        use_bf16=use_bf16,
+        num_workers=args.num_workers,
+        gcs_output_dir=args.gcs_output_dir,
+        work_dir=args.work_dir,
+        dry_run=args.dry_run,
+    )
+
+    # ------------------------------------------------------------------
+    # 1. Restore from GCS Tarball Cache OR Stream OpenFake Parquet Shards
     # ------------------------------------------------------------------
     hf_token = args.hf_token.strip() or None
     if args.dry_run:
         train_recs, val_recs, core_test_recs, reddit_test_recs = prepare_dry_run_datasets(
             dataset_dir, seed=args.seed
         )
+        save_dataset_records_manifest(dataset_dir, train_recs, val_recs, core_test_recs, reddit_test_recs)
     else:
-        train_recs, val_recs, core_test_recs, reddit_test_recs = prepare_openfake_datasets(
-            dataset_dir=dataset_dir,
-            shard_tmp_dir=shard_tmp_dir,
-            train_samples=args.train_samples,
-            val_samples=args.val_samples,
-            test_samples=args.test_samples,
-            seed=args.seed,
-            hf_token=hf_token,
+        restored = (
+            restore_dataset_from_tar_cache(args.gcs_dataset_cache, args.work_dir, dataset_dir)
+            if args.gcs_dataset_cache
+            else None
         )
+        if restored is not None:
+            train_recs, val_recs, core_test_recs, reddit_test_recs = restored
+        else:
+            train_recs, val_recs, core_test_recs, reddit_test_recs = prepare_openfake_datasets(
+                dataset_dir=dataset_dir,
+                shard_tmp_dir=shard_tmp_dir,
+                train_samples=args.train_samples,
+                val_samples=args.val_samples,
+                test_samples=args.test_samples,
+                seed=args.seed,
+                hf_token=hf_token,
+            )
+            save_dataset_records_manifest(
+                dataset_dir, train_recs, val_recs, core_test_recs, reddit_test_recs
+            )
+            if args.gcs_dataset_cache:
+                pack_and_upload_dataset_tar_cache(dataset_dir, args.work_dir, args.gcs_dataset_cache)
 
     pooled_test_recs = core_test_recs + reddit_test_recs
     print(
@@ -2020,20 +2421,37 @@ def main() -> None:
     reddit_test_ds = OpenFakeV2Dataset(reddit_test_recs, mode="eval_clean", image_size=TEACHER_INPUT_SIZE, seed=args.seed)
     domain_test_ds = OpenFakeV2Dataset(pooled_test_recs, mode="eval_domain", image_size=TEACHER_INPUT_SIZE, seed=args.seed + 200)
 
-    train_loader = DataLoader(
+    train_loader = _make_dataloader(
         train_ds,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
         pin_memory=pin,
         drop_last=not args.dry_run,
+        persistent_workers=(args.num_workers > 0),
     )
     eval_bs = max(4, min(64, args.batch_size))
-    val_clean_loader = DataLoader(val_clean_ds, batch_size=eval_bs, shuffle=False, num_workers=min(4, args.num_workers), pin_memory=pin)
-    val_domain_loader = DataLoader(val_domain_ds, batch_size=eval_bs, shuffle=False, num_workers=min(4, args.num_workers), pin_memory=pin)
-    core_test_loader = DataLoader(core_test_ds, batch_size=eval_bs, shuffle=False, num_workers=min(4, args.num_workers))
-    reddit_test_loader = DataLoader(reddit_test_ds, batch_size=eval_bs, shuffle=False, num_workers=min(4, args.num_workers))
-    domain_test_loader = DataLoader(domain_test_ds, batch_size=eval_bs, shuffle=False, num_workers=min(4, args.num_workers))
+    val_workers = min(2, args.num_workers)
+    val_clean_loader = _make_dataloader(
+        val_clean_ds,
+        batch_size=eval_bs,
+        shuffle=False,
+        num_workers=val_workers,
+        pin_memory=pin,
+        persistent_workers=(val_workers > 0),
+    )
+    val_domain_loader = _make_dataloader(
+        val_domain_ds,
+        batch_size=eval_bs,
+        shuffle=False,
+        num_workers=val_workers,
+        pin_memory=pin,
+        persistent_workers=(val_workers > 0),
+    )
+    # Test loaders feed CPU ONNX Runtime; num_workers=0 avoids repeated spawn startup & CPU thread contention
+    core_test_loader = _make_dataloader(core_test_ds, batch_size=eval_bs, shuffle=False, num_workers=0)
+    reddit_test_loader = _make_dataloader(reddit_test_ds, batch_size=eval_bs, shuffle=False, num_workers=0)
+    domain_test_loader = _make_dataloader(domain_test_ds, batch_size=eval_bs, shuffle=False, num_workers=0)
 
     # ------------------------------------------------------------------
     # 2. Stage 1: Fine-Tune 88M SwinV2-Base Teacher & Immediately Upload
