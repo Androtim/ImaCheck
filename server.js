@@ -57,6 +57,7 @@ export async function createApp(options = {}) {
       teacherInputSize: config.teacherInputSize,
       teacherInputSizeExplicit: config.teacherInputSizeExplicit,
       teacherVersion: config.teacherVersion,
+      modelsGcsBucket: config.modelsGcsBucket,
       fetchFn: options.gcsFetchFn,
       getAccessToken: options.gcsGetAccessToken,
     });
@@ -133,6 +134,7 @@ export async function createApp(options = {}) {
       store,
       config,
       onlineModel,
+      onnxEngine,
       auth,
       gcsFetchFn: options.gcsFetchFn,
       gcsGetAccessToken: options.gcsGetAccessToken,
@@ -207,11 +209,24 @@ export async function createApp(options = {}) {
       });
     }
 
-    if (!config.modelsGcsPrefix) {
+    if (
+      filename === 'manifest.json' &&
+      config.modelsGcsBucket &&
+      typeof onnxEngine.checkAndReloadFromLatestPointer === 'function'
+    ) {
+      await onnxEngine.checkAndReloadFromLatestPointer({ force: false }).catch(() => {});
+    }
+
+    const effectiveGcsPrefix =
+      typeof onnxEngine.getEffectiveModelsGcsPrefix === 'function'
+        ? onnxEngine.getEffectiveModelsGcsPrefix(config.modelsGcsPrefix)
+        : config.modelsGcsPrefix;
+
+    if (!effectiveGcsPrefix) {
       return next();
     }
 
-    const gcsUri = `${config.modelsGcsPrefix}/${filename}`;
+    const gcsUri = `${effectiveGcsPrefix}/${filename}`;
     if (!parseGsUri(gcsUri)) {
       return next();
     }

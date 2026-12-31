@@ -136,6 +136,33 @@ if TORCH_AVAILABLE:
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.features(x)
 
+    class ResidualRefinementBlock(nn.Module):
+        """Identity-preserving residual MLP block for zero-disruption capacity expansion.
+
+        Architecture:
+            LayerNorm(dim) -> Linear(dim, dim) -> GELU -> Linear(dim, dim)
+
+        The final Linear layer's weight and bias are strictly zero-initialized so at
+        initialization `block(x) == x + 0 == x`, allowing continual capacity expansion
+        without perturbing pretrained representations while still receiving non-zero
+        gradients on the first backward pass.
+        """
+
+        def __init__(self, dim: int) -> None:
+            super().__init__()
+            if dim <= 0:
+                raise ValueError(f"ResidualRefinementBlock dim must be > 0, got {dim}.")
+            self.dim = int(dim)
+            self.norm = nn.LayerNorm(self.dim)
+            self.fc1 = nn.Linear(self.dim, self.dim)
+            self.act = nn.GELU()
+            self.fc2 = nn.Linear(self.dim, self.dim)
+            nn.init.zeros_(self.fc2.weight)
+            nn.init.zeros_(self.fc2.bias)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x + self.fc2(self.act(self.fc1(self.norm(x))))
+
     class ImaCheckMultiHeadNet(nn.Module):
         """Multi-head AI detector wrapping `timm` backbones or a lightweight fallback.
 
@@ -158,6 +185,8 @@ if TORCH_AVAILABLE:
             num_generators: int | None = 12,
             dropout: float = 0.2,
             use_fallback_backbone: bool = False,
+            head_hidden_dim: int | None = None,
+            extra_residual_blocks: int = 0,
         ) -> None:
             super().__init__()
             spec = get_tier_spec(tier)
@@ -166,6 +195,8 @@ if TORCH_AVAILABLE:
             self.embedding_dim = embedding_dim or spec.embedding_dim
             self.num_media_types = num_media_types
             self.num_generators = num_generators
+            self.head_hidden_dim = head_hidden_dim
+            self.extra_residual_blocks = max(0, int(extra_residual_blocks))
 
             if not use_fallback_backbone and TIMM_AVAILABLE:
                 self.backbone = timm.create_model(
@@ -181,12 +212,28 @@ if TORCH_AVAILABLE:
                 self.backbone = LightweightFallbackBackbone(out_features=backbone_dim)
                 self.using_fallback = True
 
-            self.embedding_proj = nn.Sequential(
-                nn.LayerNorm(backbone_dim),
-                nn.Dropout(p=dropout),
-                nn.Linear(backbone_dim, self.embedding_dim),
-                nn.GELU(),
-                nn.LayerNorm(self.embedding_dim),
+            if head_hidden_dim is not None:
+                self.embedding_proj = nn.Sequential(
+                    nn.LayerNorm(backbone_dim),
+                    nn.Dropout(p=dropout),
+                    nn.Linear(backbone_dim, head_hidden_dim),
+                    nn.GELU(),
+                    nn.LayerNorm(head_hidden_dim),
+                    nn.Linear(head_hidden_dim, self.embedding_dim),
+                    nn.GELU(),
+                    nn.LayerNorm(self.embedding_dim),
+                )
+            else:
+                self.embedding_proj = nn.Sequential(
+                    nn.LayerNorm(backbone_dim),
+                    nn.Dropout(p=dropout),
+                    nn.Linear(backbone_dim, self.embedding_dim),
+                    nn.GELU(),
+                    nn.LayerNorm(self.embedding_dim),
+                )
+
+            self.residual_blocks = nn.ModuleList(
+                [ResidualRefinementBlock(self.embedding_dim) for _ in range(self.extra_residual_blocks)]
             )
 
             # Primary binary AI head + learnable log-temperature (initialized to T=1.0)
@@ -208,15 +255,20 @@ if TORCH_AVAILABLE:
             """Clamped positive inference temperature scalar."""
             return torch.exp(self.log_temperature).clamp(min=0.05, max=10.0)
 
-        def extract_embedding(self, x: torch.Tensor) -> torch.Tensor:
-            """Extract L2-normalized penultimate embedding of shape `(B, embedding_dim)`."""
+        def _project_and_refine(self, x: torch.Tensor) -> torch.Tensor:
             feats = self.backbone(x)
             proj = self.embedding_proj(feats)
+            for block in self.residual_blocks:
+                proj = block(proj)
+            return proj
+
+        def extract_embedding(self, x: torch.Tensor) -> torch.Tensor:
+            """Extract L2-normalized penultimate embedding of shape `(B, embedding_dim)`."""
+            proj = self._project_and_refine(x)
             return F.normalize(proj, p=2, dim=-1, eps=1e-8)
 
         def forward(self, x: torch.Tensor) -> MultiHeadOutput:
-            feats = self.backbone(x)
-            proj = self.embedding_proj(feats)
+            proj = self._project_and_refine(x)
             embedding = F.normalize(proj, p=2, dim=-1, eps=1e-8)
 
             raw_ai_logit = self.ai_head(proj).squeeze(-1)
@@ -239,6 +291,108 @@ if TORCH_AVAILABLE:
                 embedding=embedding,
                 generator_logits=generator_logits,
             )
+
+    class MultiHeadDetector(nn.Module):
+        """Production 3-head ONNX detector with adaptive residual head capacity expansion.
+
+        Strict ONNX Contract:
+          Input:  `input`             -> float32 `[B, 3, H, W]`
+          Output: `ai_logit`          -> float32 `[B, 1]`  (temperature-calibrated AI logit)
+                  `media_type_logits` -> float32 `[B, 5]`  (5-class Media-Type logits)
+                  `embedding`         -> float32 `[B, 64]` (L2-normalized unit embedding)
+
+        Supports widening `head_hidden_dim` (default 512, expandable to 768) and stacking
+        identity-preserving `ResidualRefinementBlock`s (`extra_residual_blocks`: 0, 1, 2)
+        while preserving the exact 3-head ONNX interface.
+        """
+
+        def __init__(
+            self,
+            tier: ModelTierName = "standard",
+            backbone_name: str | None = None,
+            pretrained: bool = False,
+            embedding_dim: int = 64,
+            num_media_types: int = len(MEDIA_TYPES),
+            head_hidden_dim: int = 512,
+            extra_residual_blocks: int = 0,
+            dropout: float = 0.2,
+            use_fallback_backbone: bool = False,
+        ) -> None:
+            super().__init__()
+            if head_hidden_dim <= 0:
+                raise ValueError(f"head_hidden_dim must be > 0, got {head_hidden_dim}.")
+            if extra_residual_blocks < 0:
+                raise ValueError(f"extra_residual_blocks must be >= 0, got {extra_residual_blocks}.")
+
+            spec = get_tier_spec(tier)
+            self.tier = tier
+            self.backbone_name = backbone_name or spec.backbone_name
+            self.embedding_dim = int(embedding_dim)
+            self.num_media_types = int(num_media_types)
+            self.head_hidden_dim = int(head_hidden_dim)
+            self.extra_residual_blocks = int(extra_residual_blocks)
+
+            if not use_fallback_backbone and TIMM_AVAILABLE:
+                self.backbone = timm.create_model(
+                    self.backbone_name,
+                    pretrained=pretrained,
+                    num_classes=0,
+                    global_pool="avg",
+                )
+                backbone_dim = int(getattr(self.backbone, "num_features", self.head_hidden_dim))
+                self.using_fallback = False
+            else:
+                backbone_dim = max(128, min(512, self.head_hidden_dim))
+                self.backbone = LightweightFallbackBackbone(out_features=backbone_dim)
+                self.using_fallback = True
+
+            self.backbone_dim = backbone_dim
+            self.fusion_head = nn.Sequential(
+                nn.LayerNorm(backbone_dim),
+                nn.Dropout(p=dropout),
+                nn.Linear(backbone_dim, self.head_hidden_dim),
+                nn.GELU(),
+                nn.LayerNorm(self.head_hidden_dim),
+            )
+            self.residual_blocks = nn.ModuleList(
+                [ResidualRefinementBlock(self.head_hidden_dim) for _ in range(self.extra_residual_blocks)]
+            )
+
+            self.ai_head = nn.Linear(self.head_hidden_dim, 1)
+            self.ai_bias_shift = nn.Parameter(torch.zeros(1))
+            self.register_buffer("temperature", torch.tensor([1.0], dtype=torch.float32))
+
+            self.media_type_head = nn.Linear(self.head_hidden_dim, self.num_media_types)
+            self.embedding_head = nn.Sequential(
+                nn.Linear(self.head_hidden_dim, self.embedding_dim),
+                nn.LayerNorm(self.embedding_dim),
+            )
+
+        def set_temperature(self, temp: float) -> None:
+            self.temperature.fill_(max(0.25, min(5.0, float(temp))))
+
+        def add_residual_refinement_block(self) -> ResidualRefinementBlock:
+            """Append a zero-initialized identity-preserving ResidualRefinementBlock in-place."""
+            device = self.ai_head.weight.device
+            dtype = self.ai_head.weight.dtype
+            block = ResidualRefinementBlock(self.head_hidden_dim).to(device=device, dtype=dtype)
+            self.residual_blocks.append(block)
+            self.extra_residual_blocks = len(self.residual_blocks)
+            return block
+
+        def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            feats = self.backbone(x)
+            hidden = self.fusion_head(feats)
+            for block in self.residual_blocks:
+                hidden = block(hidden)
+
+            ai_logit = (self.ai_head(hidden) + self.ai_bias_shift) / self.temperature
+            media_type_logits = self.media_type_head(hidden)
+
+            emb_raw = self.embedding_head(hidden)
+            norm = torch.sqrt(torch.sum(emb_raw * emb_raw, dim=-1, keepdim=True) + 1e-12)
+            embedding = emb_raw / norm
+            return ai_logit, media_type_logits, embedding
 
     class OnnxExportWrapper(nn.Module):
         """Thin wrapper returning plain tensors `(ai_prob, ai_logit, media_type_probs, embedding)` for ONNX."""
@@ -377,12 +531,30 @@ if TORCH_AVAILABLE:
 
 else:
 
+    class ResidualRefinementBlock:  # type: ignore[no-redef]
+        """Import-guarded stub raising a clear error when PyTorch is unavailable."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ImportError(
+                "PyTorch is required to instantiate `ResidualRefinementBlock`. "
+                "Install with `pip install torch`."
+            )
+
     class ImaCheckMultiHeadNet:  # type: ignore[no-redef]
         """Import-guarded stub raising a clear error when PyTorch is unavailable."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise ImportError(
                 "PyTorch is required to instantiate `ImaCheckMultiHeadNet`. "
+                "Install with `pip install torch timm`."
+            )
+
+    class MultiHeadDetector:  # type: ignore[no-redef]
+        """Import-guarded stub raising a clear error when PyTorch is unavailable."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ImportError(
+                "PyTorch is required to instantiate `MultiHeadDetector`. "
                 "Install with `pip install torch timm`."
             )
 

@@ -164,10 +164,14 @@ export function createPublicRouter({
   router.get('/health', async (req, res) => {
     if (
       onnxEngine &&
-      typeof onnxEngine.waitForTeacherReady === 'function' &&
       (req.query?.warmup === '1' || req.query?.warmup === 'true')
     ) {
-      await onnxEngine.waitForTeacherReady(25000);
+      if (config.modelsGcsBucket && typeof onnxEngine.checkAndReloadFromLatestPointer === 'function') {
+        await onnxEngine.checkAndReloadFromLatestPointer({ force: false }).catch(() => {});
+      }
+      if (typeof onnxEngine.waitForTeacherReady === 'function') {
+        await onnxEngine.waitForTeacherReady(25000);
+      }
     }
 
     let firestoreConnected = false;

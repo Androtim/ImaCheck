@@ -21,6 +21,7 @@ import io.imacheck.android.model.ScanMode
 import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VideoFrameScore
 import io.imacheck.android.network.AccountAdminClient
+import io.imacheck.android.network.ConsolidationNextPlan
 import io.imacheck.android.overlay.FloatingOverlayService
 import io.imacheck.android.overlay.SilentCaptureGate
 import io.imacheck.android.overlay.SilentScreenCaptureProvider
@@ -1172,6 +1173,75 @@ class ImaCheckCoreTest {
             BitmapOrientationHelper.ExifTransform(270, flipHorizontal = true),
             BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_TRANSVERSE),
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Model Consolidation & Auto-Scaling API Parsing & Plan Formatting
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun consolidationStatus_parsesJsonAndFormatsScalingPlanLabels() {
+        val sampleJson = """
+            {
+              "ok": true,
+              "newApprovedSinceLastRun": 26,
+              "threshold": 250,
+              "autoTriggerEnabled": false,
+              "cooldownHours": 24,
+              "lastRunAt": "2026-12-31T15:00:00.000Z",
+              "lastPromotedVersion": "2.0.0",
+              "activeJob": null,
+              "currentArchitecture": {
+                "teacherBackbone": "swinv2-base",
+                "teacherParamsM": 87.2,
+                "headHiddenDim": 512,
+                "extraResidualBlocks": 0,
+                "loraRank": 8
+              },
+              "nextPlan": {
+                "action": "lora_merge",
+                "teacherBackbone": "swinv2-base",
+                "teacherParamsM": 87.2,
+                "headHiddenDim": 512,
+                "extraResidualBlocks": 0,
+                "loraRank": 8,
+                "reason": "Below 500 cumulative samples — fast LoRA merge keeps teacher crisp."
+              }
+            }
+        """.trimIndent()
+
+        val status = AccountAdminClient.parseConsolidationStatusJson(sampleJson)
+        assertEquals(26, status.newApprovedSinceLastRun)
+        assertEquals(250, status.threshold)
+        assertFalse(status.autoTriggerEnabled)
+        assertEquals(24, status.cooldownHours)
+        assertEquals("2.0.0", status.lastPromotedVersion)
+        assertNull(status.activeJob)
+        assertEquals("swinv2-base", status.currentArchitecture.teacherBackbone)
+        assertEquals(87.2, status.currentArchitecture.teacherParamsM, 0.01)
+        assertEquals("LoRA r=8 merge", AccountAdminClient.formatConsolidationAction(status.nextPlan))
+
+        val expandHeadPlan = ConsolidationNextPlan(
+            action = "expand_head",
+            teacherBackbone = "swinv2-base",
+            teacherParamsM = 87.2,
+            headHiddenDim = 768,
+            extraResidualBlocks = 1,
+            loraRank = 8,
+            reason = "Head saturation detected",
+        )
+        assertEquals("Expand head (768-d + residual)", AccountAdminClient.formatConsolidationAction(expandHeadPlan))
+
+        val upgradeBackbonePlan = ConsolidationNextPlan(
+            action = "upgrade_backbone",
+            teacherBackbone = "swinv2-large",
+            teacherParamsM = 197.0,
+            headHiddenDim = 768,
+            extraResidualBlocks = 1,
+            loraRank = 16,
+            reason = "High dataset diversity",
+        )
+        assertEquals("Upgrade → SwinV2-Large (197M)", AccountAdminClient.formatConsolidationAction(upgradeBackbonePlan))
     }
 
     // -------------------------------------------------------------------------

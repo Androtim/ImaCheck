@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,9 +31,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,7 +72,9 @@ import io.imacheck.android.network.AdminApplicationItem
 import io.imacheck.android.network.AdminContributorItem
 import io.imacheck.android.network.AdminOverviewData
 import io.imacheck.android.network.AdminSubmissionItem
+import io.imacheck.android.network.ConsolidationStatus
 import io.imacheck.android.ui.theme.ImaCheckPalette
+import io.imacheck.android.ui.theme.imaCheckSwitchColors
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,6 +88,8 @@ fun AdminScreen(
     val token = prefs.deviceToken
 
     var overview by remember { mutableStateOf<AdminOverviewData?>(null) }
+    var consolidationStatus by remember { mutableStateOf<ConsolidationStatus?>(null) }
+    var consolidationBusy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
@@ -105,6 +113,8 @@ fun AdminScreen(
                     errorMsg = err.message ?: "Unable to load admin overview."
                 },
             )
+            app.accountAdminClient.fetchConsolidationStatus(prefs.deepCheckServerUrl, token)
+                .onSuccess { status -> consolidationStatus = status }
             loading = false
         }
     }
@@ -273,6 +283,66 @@ fun AdminScreen(
                     AdminKpiTile("Total Samples", "${data.totalSubmissions}", Modifier.weight(1f))
                     AdminKpiTile("Contributors", "${data.activeContributors}", Modifier.weight(1f))
                 }
+            }
+
+            // Compact Model Consolidation & Auto-Scaling card (works cleanly in Portrait & Landscape)
+            consolidationStatus?.let { cStatus ->
+                ConsolidationAutoScalingCard(
+                    status = cStatus,
+                    isLandscape = isLandscape,
+                    busy = consolidationBusy,
+                    onUpdateConfig = { nextThreshold, nextAuto ->
+                        if (token.isNullOrBlank()) return@ConsolidationAutoScalingCard
+                        scope.launch {
+                            consolidationBusy = true
+                            app.accountAdminClient.updateConsolidationConfig(
+                                serverUrl = prefs.deepCheckServerUrl,
+                                token = token,
+                                threshold = nextThreshold,
+                                autoTriggerEnabled = nextAuto,
+                                cooldownHours = cStatus.cooldownHours,
+                            ).fold(
+                                onSuccess = { updated ->
+                                    consolidationStatus = updated
+                                    actionNotice = "Consolidation config saved (${updated.threshold} samples · Auto ${if (updated.autoTriggerEnabled) "ON" else "OFF"})"
+                                },
+                                onFailure = { err ->
+                                    errorMsg = err.message ?: "Unable to update consolidation config."
+                                },
+                            )
+                            consolidationBusy = false
+                        }
+                    },
+                    onConsolidateNow = {
+                        if (token.isNullOrBlank()) return@ConsolidationAutoScalingCard
+                        scope.launch {
+                            consolidationBusy = true
+                            app.accountAdminClient.triggerConsolidation(
+                                serverUrl = prefs.deepCheckServerUrl,
+                                token = token,
+                                force = true,
+                            ).fold(
+                                onSuccess = { receipt ->
+                                    if (receipt.status != null) {
+                                        consolidationStatus = receipt.status
+                                    } else {
+                                        app.accountAdminClient.fetchConsolidationStatus(prefs.deepCheckServerUrl, token)
+                                            .onSuccess { consolidationStatus = it }
+                                    }
+                                    actionNotice = if (receipt.triggered) {
+                                        "Consolidation started (${receipt.mode})"
+                                    } else {
+                                        "Consolidation already in progress."
+                                    }
+                                },
+                                onFailure = { err ->
+                                    errorMsg = err.message ?: "Unable to trigger consolidation."
+                                },
+                            )
+                            consolidationBusy = false
+                        }
+                    },
+                )
             }
 
             // Sub-tabs: Queue | Users
@@ -1265,6 +1335,246 @@ private fun AdminSegmentedToggle(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsolidationAutoScalingCard(
+    status: ConsolidationStatus,
+    isLandscape: Boolean,
+    busy: Boolean,
+    onUpdateConfig: (threshold: Int, autoTriggerEnabled: Boolean) -> Unit,
+    onConsolidateNow: () -> Unit,
+) {
+    val darkTheme = isSystemInDarkTheme()
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    val isRunning = status.activeJob?.state.equals("running", ignoreCase = true)
+    val progress = (status.newApprovedSinceLastRun.toFloat() / status.threshold.coerceAtLeast(1).toFloat())
+        .coerceIn(0f, 1f)
+    val thresholds = listOf(100, 250, 500)
+    val selectedThresholdIdx = thresholds.indexOf(status.threshold).takeIf { it >= 0 } ?: 1
+
+    val planLabel = AccountAdminClient.formatConsolidationAction(status.nextPlan)
+    val currentLabel = "${AccountAdminClient.formatBackboneName(status.currentArchitecture.teacherBackbone)} " +
+        "(${"%.1f".format(status.currentArchitecture.teacherParamsM)}M)"
+
+    val statusPillText = when {
+        isRunning -> "Running…"
+        status.activeJob?.state.equals("succeeded", ignoreCase = true) ||
+            status.activeJob?.state.equals("done", ignoreCase = true) -> "Done ✓"
+        !status.lastPromotedVersion.isNullOrBlank() -> "v${status.lastPromotedVersion.removePrefix("v")}"
+        else -> "Ready"
+    }
+    val statusPillAccent = when {
+        isRunning -> if (darkTheme) ImaCheckPalette.VerdictUncertainDark else ImaCheckPalette.VerdictUncertainLight
+        else -> if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+    }
+
+    val leftSummary: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${status.newApprovedSinceLastRun} / ${status.threshold} approved samples",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${(progress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape),
+                color = if (isRunning) statusPillAccent else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.outline,
+                strokeCap = StrokeCap.Round,
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) {
+                    Text(
+                        text = currentLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = "→",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = ImaCheckPalette.SwitchActiveGreen.copy(alpha = if (darkTheme) 0.18f else 0.13f),
+                ) {
+                    Text(
+                        text = planLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (status.nextPlan.reason.isNotBlank()) {
+                Text(
+                    text = status.nextPlan.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    val rightControls: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-train",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Cooldown ${status.cooldownHours}h",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = status.autoTriggerEnabled,
+                    enabled = !busy,
+                    colors = imaCheckSwitchColors(),
+                    onCheckedChange = { enabled ->
+                        onUpdateConfig(status.threshold, enabled)
+                    },
+                )
+            }
+
+            AdminSegmentedToggle(
+                options = listOf("100", "250", "500"),
+                selectedIndex = selectedThresholdIdx,
+                enabled = !busy,
+                onSelect = { idx ->
+                    val nextThreshold = thresholds[idx]
+                    if (nextThreshold != status.threshold) {
+                        onUpdateConfig(nextThreshold, status.autoTriggerEnabled)
+                    }
+                },
+            )
+
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape,
+                enabled = !busy && !isRunning,
+                onClick = onConsolidateNow,
+            ) {
+                Text(
+                    text = when {
+                        isRunning -> "Consolidating…"
+                        busy -> "Updating…"
+                        else -> "Consolidate Now"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Model Consolidation & Auto-Scaling",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = statusPillAccent.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = statusPillText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusPillAccent,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = if (expanded) "▴" else "▾",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) { leftSummary() }
+                        Box(modifier = Modifier.weight(1f)) { rightControls() }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        leftSummary()
+                        rightControls()
+                    }
+                }
             }
         }
     }

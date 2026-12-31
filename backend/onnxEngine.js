@@ -381,6 +381,7 @@ export class OnnxInferenceEngine {
     teacherInputSize = DEFAULT_TEACHER_INPUT_SIZE,
     teacherInputSizeExplicit = false,
     teacherVersion = DEFAULT_TEACHER_VERSION,
+    modelsGcsBucket = '',
     fetchFn = fetch,
     getAccessToken,
   } = {}) {
@@ -406,6 +407,10 @@ export class OnnxInferenceEngine {
         : DEFAULT_TEACHER_INPUT_SIZE;
     this.teacherInputSizeExplicit = Boolean(teacherInputSizeExplicit);
     this.configuredTeacherVersion = (teacherVersion || DEFAULT_TEACHER_VERSION).trim();
+    this.modelsGcsBucket = (modelsGcsBucket || '').trim();
+    this.dynamicModelsGcsPrefix = '';
+    this.latestPointer = null;
+    this._lastLatestCheckAt = 0;
     this._fetchFn = fetchFn;
     this._getAccessToken = getAccessToken;
 
@@ -665,6 +670,152 @@ export class OnnxInferenceEngine {
     }
 
     return this.teacherLoaded && Boolean(this.teacherSession);
+  }
+
+  getEffectiveModelsGcsPrefix(fallbackPrefix = '') {
+    return this.dynamicModelsGcsPrefix || fallbackPrefix || '';
+  }
+
+  /**
+   * Optional GCS `latest.json` pointer check so newly promoted consolidation versions (e.g. v2.1.0)
+   * hot-reload automatically without redeploying Cloud Run.
+   * 100% backwards-compatible if `IMACHECK_MODELS_GCS_BUCKET` is unset or `latest.json` does not exist.
+   */
+  async checkAndReloadFromLatestPointer({ force = false, bucket } = {}) {
+    const targetBucket = (bucket || this.modelsGcsBucket || '').trim();
+    if (!targetBucket) {
+      return {
+        ok: true,
+        checked: false,
+        reloaded: false,
+        reason: 'bucket_not_configured',
+        latestVersion: this.teacherModelVersion || this.modelVersion,
+        teacherStatus: this.teacherStatus,
+      };
+    }
+
+    const now = Date.now();
+    if (!force && now - this._lastLatestCheckAt < 60_000) {
+      return {
+        ok: true,
+        checked: false,
+        reloaded: false,
+        reason: 'throttled',
+        latestVersion: this.latestPointer?.version || this.teacherModelVersion || this.modelVersion,
+        teacherStatus: this.teacherStatus,
+      };
+    }
+    this._lastLatestCheckAt = now;
+
+    const latestUri = `gs://${targetBucket}/latest.json`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let pointer = null;
+    try {
+      const resp = await fetchGcsObject(latestUri, {
+        fetchFn: this._fetchFn,
+        getAccessToken: this._getAccessToken,
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        return {
+          ok: true,
+          checked: true,
+          reloaded: false,
+          reason: resp.status === 404 ? 'latest_not_found' : `http_${resp.status}`,
+          latestVersion: this.teacherModelVersion || this.modelVersion,
+          teacherStatus: this.teacherStatus,
+        };
+      }
+      pointer = await resp.json();
+    } catch {
+      return {
+        ok: true,
+        checked: true,
+        reloaded: false,
+        reason: 'fetch_error',
+        latestVersion: this.teacherModelVersion || this.modelVersion,
+        teacherStatus: this.teacherStatus,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!pointer || typeof pointer !== 'object') {
+      return {
+        ok: true,
+        checked: true,
+        reloaded: false,
+        reason: 'invalid_pointer',
+        latestVersion: this.teacherModelVersion || this.modelVersion,
+        teacherStatus: this.teacherStatus,
+      };
+    }
+
+    this.latestPointer = pointer;
+    const latestVersion = typeof pointer.version === 'string' ? pointer.version.trim() : '';
+    const rawPrefix =
+      typeof pointer.modelsGcsPrefix === 'string' && pointer.modelsGcsPrefix.trim()
+        ? pointer.modelsGcsPrefix.trim().replace(/\/+$/, '')
+        : typeof pointer.prefix === 'string' && pointer.prefix.trim()
+        ? `gs://${targetBucket}/${pointer.prefix.trim().replace(/^\/+|\/+$/g, '')}`
+        : latestVersion
+        ? `gs://${targetBucket}/v${latestVersion.replace(/^v/i, '')}`
+        : '';
+
+    if (rawPrefix && parseGsUri(`${rawPrefix}/manifest.json`)) {
+      this.dynamicModelsGcsPrefix = rawPrefix;
+    }
+
+    const nextTeacherUri =
+      typeof pointer.teacherGcsUri === 'string' && pointer.teacherGcsUri.trim()
+        ? pointer.teacherGcsUri.trim()
+        : typeof pointer.teacherFile === 'string' && rawPrefix
+        ? `${rawPrefix}/${path.basename(pointer.teacherFile)}`
+        : '';
+
+    const previousVersion = this.teacherModelVersion || this.configuredTeacherVersion;
+    const versionChanged = Boolean(latestVersion && latestVersion !== this.teacherModelVersion);
+    const uriChanged = Boolean(nextTeacherUri && nextTeacherUri !== this.teacherGcsUri);
+
+    if (nextTeacherUri && parseGsUri(nextTeacherUri) && (versionChanged || uriChanged || force)) {
+      const safeVer = (latestVersion || String(Date.now())).replace(/[^a-zA-Z0-9._-]/g, '_');
+      this.teacherGcsUri = nextTeacherUri;
+      if (latestVersion) this.configuredTeacherVersion = latestVersion;
+      if (Number.isInteger(pointer.inputSize) && pointer.inputSize >= 32) {
+        this.configuredTeacherInputSize = pointer.inputSize;
+      }
+      this.teacherCachePath = `/tmp/imacheck-teacher-${safeVer}.onnx`;
+      this._teacherLoadingPromise = null;
+      this.teacherStatus = 'downloading';
+      console.log(
+        `[ImaCheck] Hot-reloading Cloud Teacher from latest.json (v${latestVersion || 'unknown'})...`
+      );
+      if (force) {
+        await this.startTeacherBackgroundLoad();
+      } else {
+        void this.startTeacherBackgroundLoad();
+      }
+      return {
+        ok: true,
+        checked: true,
+        reloaded: true,
+        previousVersion,
+        latestVersion: latestVersion || this.teacherModelVersion,
+        modelsGcsPrefix: this.dynamicModelsGcsPrefix,
+        teacherStatus: this.teacherStatus,
+      };
+    }
+
+    return {
+      ok: true,
+      checked: true,
+      reloaded: false,
+      previousVersion,
+      latestVersion: latestVersion || this.teacherModelVersion || this.modelVersion,
+      modelsGcsPrefix: this.dynamicModelsGcsPrefix,
+      teacherStatus: this.teacherStatus,
+    };
   }
 
   async init() {

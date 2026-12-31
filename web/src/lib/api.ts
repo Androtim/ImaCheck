@@ -1095,3 +1095,123 @@ export async function fetchAdminSubmissionImageUrl(
     return { ok: false, error: 'Server unreachable.' };
   }
 }
+
+export interface ConsolidationArchitecture {
+  teacherBackbone: string;
+  teacherParamsM: number;
+  headHiddenDim: number;
+  extraResidualBlocks: number;
+  loraRank: number;
+}
+
+export interface ConsolidationPlan extends ConsolidationArchitecture {
+  action: 'lora_merge' | 'expand_head_and_lora' | 'upgrade_backbone';
+  reason: string;
+}
+
+export interface ConsolidationActiveJob {
+  executionName: string;
+  state: 'running' | 'succeeded' | 'failed';
+  startedAt: string;
+  triggeredBy: 'admin' | 'auto';
+  plannedAction?: string;
+}
+
+export interface ConsolidationStatus {
+  ok: boolean;
+  newApprovedSinceLastRun: number;
+  threshold: number;
+  autoTriggerEnabled: boolean;
+  cooldownHours: number;
+  lastRunAt: string | null;
+  lastPromotedVersion: string;
+  activeJob: ConsolidationActiveJob | null;
+  currentArchitecture: ConsolidationArchitecture;
+  nextPlan: ConsolidationPlan;
+}
+
+export async function fetchAdminConsolidationStatus(
+  settings: AppSettings,
+): Promise<{ ok: boolean; status?: ConsolidationStatus; error?: string }> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings, '');
+    const resp = await fetch(`${baseUrl}/api/admin/consolidation/status`, {
+      method: 'GET',
+      headers,
+    });
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok || !body.ok) {
+      return {
+        ok: false,
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    return { ok: true, status: body as unknown as ConsolidationStatus };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}
+
+export async function postAdminConsolidationConfig(
+  payload: { threshold?: number; autoTriggerEnabled?: boolean; cooldownHours?: number },
+  settings: AppSettings,
+): Promise<{ ok: boolean; status?: ConsolidationStatus; error?: string }> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings);
+    const resp = await fetch(`${baseUrl}/api/admin/consolidation/config`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok || !body.ok) {
+      return {
+        ok: false,
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    return { ok: true, status: body as unknown as ConsolidationStatus };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}
+
+export async function postAdminConsolidationTrigger(
+  payload: { force?: boolean },
+  settings: AppSettings,
+): Promise<{
+  ok: boolean;
+  triggered?: boolean;
+  mode?: string;
+  executionName?: string;
+  status?: ConsolidationStatus;
+  error?: string;
+}> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings);
+    const resp = await fetch(`${baseUrl}/api/admin/consolidation/trigger`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok || !body.ok) {
+      return {
+        ok: false,
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    return {
+      ok: true,
+      triggered: Boolean(body.triggered),
+      mode: typeof body.mode === 'string' ? body.mode : undefined,
+      executionName: typeof body.executionName === 'string' ? body.executionName : undefined,
+      status: body.status as ConsolidationStatus | undefined,
+    };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}

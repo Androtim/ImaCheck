@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import io.imacheck.android.camera.BitmapOrientationHelper
 import io.imacheck.android.ml.DeepCheckClient
+import io.imacheck.android.ml.MiniJson
 import io.imacheck.android.model.MediaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -87,6 +88,50 @@ data class SubmissionDecisionReceipt(
     val newStatus: String,
     val unlearned: Boolean,
     val onlineHeadSamples: Int?,
+)
+
+data class ConsolidationArchitecture(
+    val teacherBackbone: String,
+    val teacherParamsM: Double,
+    val headHiddenDim: Int,
+    val extraResidualBlocks: Int,
+    val loraRank: Int,
+)
+
+data class ConsolidationNextPlan(
+    val action: String,
+    val teacherBackbone: String,
+    val teacherParamsM: Double,
+    val headHiddenDim: Int,
+    val extraResidualBlocks: Int,
+    val loraRank: Int,
+    val reason: String,
+)
+
+data class ConsolidationJobInfo(
+    val state: String,
+    val executionName: String?,
+    val startedAt: String?,
+    val mode: String?,
+)
+
+data class ConsolidationStatus(
+    val newApprovedSinceLastRun: Int,
+    val threshold: Int,
+    val autoTriggerEnabled: Boolean,
+    val cooldownHours: Int,
+    val lastRunAt: String?,
+    val lastPromotedVersion: String?,
+    val activeJob: ConsolidationJobInfo?,
+    val currentArchitecture: ConsolidationArchitecture,
+    val nextPlan: ConsolidationNextPlan,
+)
+
+data class ConsolidationTriggerReceipt(
+    val triggered: Boolean,
+    val mode: String,
+    val executionName: String?,
+    val status: ConsolidationStatus?,
 )
 
 /**
@@ -397,6 +442,72 @@ class AccountAdminClient {
         }
     }
 
+    suspend fun fetchConsolidationStatus(
+        serverUrl: String,
+        token: String,
+    ): Result<ConsolidationStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = resolveServerOrigin(serverUrl)
+            val body = httpRequest(
+                url = "$origin/api/admin/consolidation/status",
+                method = "GET",
+                token = token,
+            )
+            parseConsolidationStatusJson(body)
+        }
+    }
+
+    suspend fun updateConsolidationConfig(
+        serverUrl: String,
+        token: String,
+        threshold: Int,
+        autoTriggerEnabled: Boolean,
+        cooldownHours: Int = 24,
+    ): Result<ConsolidationStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = resolveServerOrigin(serverUrl)
+            val payload = JSONObject().apply {
+                put("threshold", threshold)
+                put("autoTriggerEnabled", autoTriggerEnabled)
+                put("cooldownHours", cooldownHours)
+            }.toString()
+            val body = httpRequest(
+                url = "$origin/api/admin/consolidation/config",
+                method = "POST",
+                token = token,
+                jsonBody = payload,
+            )
+            parseConsolidationStatusJson(body)
+        }
+    }
+
+    suspend fun triggerConsolidation(
+        serverUrl: String,
+        token: String,
+        force: Boolean = true,
+    ): Result<ConsolidationTriggerReceipt> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = resolveServerOrigin(serverUrl)
+            val payload = JSONObject().put("force", force).toString()
+            val body = httpRequest(
+                url = "$origin/api/admin/consolidation/trigger",
+                method = "POST",
+                token = token,
+                jsonBody = payload,
+            )
+            val root = (MiniJson.parse(body) as? Map<*, *>)
+                ?: throw IllegalArgumentException("Invalid trigger response.")
+            val statusMap = root["status"] as? Map<*, *>
+            val parsedStatus = statusMap?.let { parseConsolidationStatusMap(it) }
+            ConsolidationTriggerReceipt(
+                triggered = root["triggered"] as? Boolean ?: true,
+                mode = (root["mode"] as? String)?.takeIf { it.isNotBlank() } ?: "manual",
+                executionName = (root["executionName"] as? String)?.takeIf { it.isNotBlank() },
+                status = parsedStatus,
+            )
+        }
+    }
+
     private fun prepareFullResContributionBytes(
         rawBytes: ByteArray,
         fallbackBitmap: Bitmap?,
@@ -649,6 +760,93 @@ class AccountAdminClient {
                 }
                 append("]}")
             }
+        }
+
+        fun formatBackboneName(backbone: String): String = when (backbone.trim().lowercase()) {
+            "swinv2-base", "swinv2_base" -> "SwinV2-Base"
+            "swinv2-large", "swinv2_large" -> "SwinV2-Large"
+            "convnext-tiny", "convnext_tiny" -> "ConvNeXt-Tiny"
+            "mobilenetv3-large", "mobilenetv3_large" -> "MobileNetV3-Large"
+            else -> backbone.trim().ifBlank { "Teacher" }
+        }
+
+        fun formatConsolidationAction(plan: ConsolidationNextPlan): String {
+            return when (plan.action.trim().lowercase()) {
+                "lora_merge", "lora" -> "LoRA r=${plan.loraRank} merge"
+                "expand_head", "head_expand", "grow_head" ->
+                    if (plan.extraResidualBlocks > 0) {
+                        "Expand head (${plan.headHiddenDim}-d + residual)"
+                    } else {
+                        "Expand head (${plan.headHiddenDim}-d)"
+                    }
+                "upgrade_backbone", "backbone_upgrade", "scale_backbone" -> {
+                    val paramsLabel = if (plan.teacherParamsM >= 100.0) {
+                        "${plan.teacherParamsM.toInt()}M"
+                    } else {
+                        "%.1fM".format(plan.teacherParamsM)
+                    }
+                    "Upgrade → ${formatBackboneName(plan.teacherBackbone)} ($paramsLabel)"
+                }
+                else -> plan.action.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+        }
+
+        fun parseConsolidationStatusJson(body: String): ConsolidationStatus {
+            val root = (MiniJson.parse(body) as? Map<*, *>)
+                ?: throw IllegalArgumentException("Invalid consolidation status JSON.")
+            val statusRoot = (root["status"] as? Map<*, *>) ?: root
+            return parseConsolidationStatusMap(statusRoot)
+        }
+
+        private fun parseConsolidationStatusMap(m: Map<*, *>): ConsolidationStatus {
+            fun asInt(v: Any?, def: Int): Int = (v as? Number)?.toInt() ?: def
+            fun asDouble(v: Any?, def: Double): Double = (v as? Number)?.toDouble() ?: def
+            fun asStr(v: Any?, def: String = ""): String = (v as? String)?.trim()?.ifBlank { def } ?: def
+            fun asOptStr(v: Any?): String? = (v as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+            val curArchMap = m["currentArchitecture"] as? Map<*, *>
+            val currentArch = ConsolidationArchitecture(
+                teacherBackbone = asStr(curArchMap?.get("teacherBackbone"), "swinv2-base"),
+                teacherParamsM = asDouble(curArchMap?.get("teacherParamsM"), 87.2),
+                headHiddenDim = asInt(curArchMap?.get("headHiddenDim"), 512),
+                extraResidualBlocks = asInt(curArchMap?.get("extraResidualBlocks"), 0),
+                loraRank = asInt(curArchMap?.get("loraRank"), 8),
+            )
+
+            val planMap = m["nextPlan"] as? Map<*, *>
+            val nextPlan = ConsolidationNextPlan(
+                action = asStr(planMap?.get("action"), "lora_merge"),
+                teacherBackbone = asStr(planMap?.get("teacherBackbone"), currentArch.teacherBackbone),
+                teacherParamsM = asDouble(planMap?.get("teacherParamsM"), currentArch.teacherParamsM),
+                headHiddenDim = asInt(planMap?.get("headHiddenDim"), currentArch.headHiddenDim),
+                extraResidualBlocks = asInt(planMap?.get("extraResidualBlocks"), currentArch.extraResidualBlocks),
+                loraRank = asInt(planMap?.get("loraRank"), currentArch.loraRank),
+                reason = asStr(planMap?.get("reason"), ""),
+            )
+
+            val jobMap = m["activeJob"] as? Map<*, *>
+            val activeJob = if (jobMap != null) {
+                ConsolidationJobInfo(
+                    state = asStr(jobMap["state"], "running").lowercase(),
+                    executionName = asOptStr(jobMap["executionName"]),
+                    startedAt = asOptStr(jobMap["startedAt"]),
+                    mode = asOptStr(jobMap["mode"]),
+                )
+            } else {
+                null
+            }
+
+            return ConsolidationStatus(
+                newApprovedSinceLastRun = asInt(m["newApprovedSinceLastRun"], 0).coerceAtLeast(0),
+                threshold = asInt(m["threshold"], 250).coerceAtLeast(1),
+                autoTriggerEnabled = m["autoTriggerEnabled"] as? Boolean ?: false,
+                cooldownHours = asInt(m["cooldownHours"], 24).coerceAtLeast(1),
+                lastRunAt = asOptStr(m["lastRunAt"]),
+                lastPromotedVersion = asOptStr(m["lastPromotedVersion"]),
+                activeJob = activeJob,
+                currentArchitecture = currentArch,
+                nextPlan = nextPlan,
+            )
         }
     }
 }

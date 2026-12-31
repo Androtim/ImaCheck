@@ -3,7 +3,9 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  Cpu,
   Maximize2,
+  Play,
   X,
   ZoomIn,
   ZoomOut,
@@ -20,10 +22,15 @@ import type { MediaType, UserRole } from '@imacheck/core';
 import { useApp, type UserProfileDoc } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
+  fetchAdminConsolidationStatus,
   fetchAdminSubmissionImageUrl,
+  postAdminConsolidationConfig,
+  postAdminConsolidationTrigger,
   postAdminDecideApplication,
   postAdminDecideSubmission,
   postAdminModerateUser,
+  type ConsolidationPlan,
+  type ConsolidationStatus,
 } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { MEDIA_TYPE_LABELS } from '../lib/forensics';
@@ -67,6 +74,18 @@ const TIER_OPTIONS: Array<{ role: 'user' | 'contributor' | 'core_trusted'; label
   { role: 'core_trusted', label: 'Auto-Approve' },
 ];
 
+const THRESHOLD_OPTIONS = [100, 250, 500] as const;
+
+function formatPlanLabel(plan: ConsolidationPlan): string {
+  if (plan.action === 'upgrade_backbone') {
+    return `Upgrade → ${plan.teacherBackbone} ${plan.teacherParamsM}M`;
+  }
+  if (plan.action === 'expand_head_and_lora') {
+    return `Expand head ${plan.headHiddenDim}-d + residual`;
+  }
+  return `LoRA r=${plan.loraRank} merge`;
+}
+
 export const AdminView: React.FC = () => {
   const { user, profile, settings, navigate, pushToast } = useApp();
 
@@ -90,6 +109,10 @@ export const AdminView: React.FC = () => {
   const [lightboxNaturalWidth, setLightboxNaturalWidth] = useState<number>(0);
   const lightboxRef = useRef<HTMLDialogElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+
+  // Model Consolidation & Auto-Scaling State
+  const [consolidation, setConsolidation] = useState<ConsolidationStatus | null>(null);
+  const [consolidationBusy, setConsolidationBusy] = useState(false);
 
   const isAdmin = Boolean(user && profile?.role === 'admin');
 
@@ -169,6 +192,32 @@ export const AdminView: React.FC = () => {
       for (const u of unsubs) u();
     };
   }, [isAdmin]);
+
+  // Fetch Model Consolidation & Auto-Scaling status when admin opens console
+  useEffect(() => {
+    if (!isAdmin) {
+      setConsolidation(null);
+      return;
+    }
+    let active = true;
+    void fetchAdminConsolidationStatus(settings).then((res) => {
+      if (active && res.ok && res.status) setConsolidation(res.status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, settings.customServerUrl, settings.customApiKey]);
+
+  // Gently poll consolidation status while an L4 job is actively running
+  useEffect(() => {
+    if (!isAdmin || consolidation?.activeJob?.state !== 'running') return;
+    const timer = window.setInterval(() => {
+      void fetchAdminConsolidationStatus(settings).then((res) => {
+        if (res.ok && res.status) setConsolidation(res.status);
+      });
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [isAdmin, consolidation?.activeJob?.state, settings]);
 
   const revokeLightboxUrl = () => {
     if (objectUrlRef.current) {
@@ -342,6 +391,43 @@ export const AdminView: React.FC = () => {
     }
   };
 
+  const handleUpdateConsolidationConfig = async (patch: {
+    threshold?: number;
+    autoTriggerEnabled?: boolean;
+  }) => {
+    setConsolidationBusy(true);
+    try {
+      const res = await postAdminConsolidationConfig(patch, settings);
+      if (!res.ok || !res.status) {
+        pushToast({ tone: 'danger', title: 'Config update failed', detail: res.error });
+        return;
+      }
+      setConsolidation(res.status);
+      pushToast({ tone: 'success', title: 'Consolidation policy updated' });
+    } finally {
+      setConsolidationBusy(false);
+    }
+  };
+
+  const handleTriggerConsolidation = async () => {
+    setConsolidationBusy(true);
+    try {
+      const res = await postAdminConsolidationTrigger({ force: true }, settings);
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: 'Consolidation trigger failed', detail: res.error });
+        return;
+      }
+      if (res.status) setConsolidation(res.status);
+      pushToast({
+        tone: 'success',
+        title: res.triggered ? 'Consolidation started' : 'Consolidation queued',
+        detail: res.executionName ? `Job ${res.executionName}` : undefined,
+      });
+    } finally {
+      setConsolidationBusy(false);
+    }
+  };
+
   if (!isAdmin) {
     return (
       <div className="page-centered" style={{ textAlign: 'center', paddingTop: '72px' }}>
@@ -378,6 +464,191 @@ export const AdminView: React.FC = () => {
           <div className="stat-val">{stats.contributors}</div>
         </div>
       </div>
+
+      {/* Model Consolidation & Auto-Scaling Panel */}
+      {consolidation && (
+        <section
+          className="group-list"
+          style={{ marginTop: '14px' }}
+          aria-label="Model Consolidation and Auto-Scaling"
+        >
+          <div className="group-row-stack" style={{ gap: '12px' }}>
+            {/* Top Header Row */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Cpu size={16} strokeWidth={1.75} style={{ color: 'var(--text-secondary)' }} />
+                <span className="row-title">Model Consolidation &amp; Auto-Scaling</span>
+                <span className="pill-tag mono" style={{ fontSize: '11.5px' }}>
+                  {consolidation.lastPromotedVersion.startsWith('v')
+                    ? consolidation.lastPromotedVersion
+                    : `v${consolidation.lastPromotedVersion}`}{' '}
+                  · {consolidation.currentArchitecture.teacherBackbone} (
+                  {consolidation.currentArchitecture.teacherParamsM}M) ·{' '}
+                  {consolidation.currentArchitecture.headHiddenDim}-d head
+                </span>
+                {consolidation.activeJob && (
+                  <span
+                    className={`pill-tag ${
+                      consolidation.activeJob.state === 'succeeded'
+                        ? 'real'
+                        : consolidation.activeJob.state === 'failed'
+                          ? 'ai'
+                          : 'uncertain'
+                    }`}
+                  >
+                    {consolidation.activeJob.state === 'running'
+                      ? 'Running'
+                      : consolidation.activeJob.state === 'succeeded'
+                        ? 'Succeeded'
+                        : 'Failed'}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={consolidationBusy || consolidation.activeJob?.state === 'running'}
+                onClick={() => void handleTriggerConsolidation()}
+              >
+                <Play size={13} />
+                {consolidation.activeJob?.state === 'running'
+                  ? 'Consolidating…'
+                  : 'Consolidate & Re-Distill'}
+              </button>
+            </div>
+
+            {/* Approved Samples Progress Bar */}
+            <div style={{ display: 'grid', gap: '6px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'baseline',
+                  fontSize: '12.5px',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <span>
+                  <strong className="mono" style={{ color: 'var(--text)' }}>
+                    {consolidation.newApprovedSinceLastRun} / {consolidation.threshold}
+                  </strong>{' '}
+                  approved samples toward next L4 retrain
+                </span>
+                <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {Math.min(
+                    100,
+                    Math.round(
+                      (consolidation.newApprovedSinceLastRun /
+                        Math.max(1, consolidation.threshold)) *
+                        100,
+                    ),
+                  )}
+                  %
+                </span>
+              </div>
+              <div className="bar-track" style={{ background: 'var(--surface-hover)' }}>
+                <div
+                  className="bar-fill"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (consolidation.newApprovedSinceLastRun /
+                          Math.max(1, consolidation.threshold)) *
+                          100,
+                      ),
+                    )}%`,
+                    background:
+                      consolidation.newApprovedSinceLastRun >= consolidation.threshold
+                        ? 'var(--verdict-real)'
+                        : 'var(--text)',
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Next Auto-Scaling Plan + Policy Controls */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+                paddingTop: '4px',
+                borderTop: '1px solid var(--border)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+                <span
+                  className={`pill-tag ${
+                    consolidation.nextPlan.action === 'upgrade_backbone'
+                      ? 'uncertain'
+                      : 'real'
+                  }`}
+                >
+                  Next: {formatPlanLabel(consolidation.nextPlan)}
+                </span>
+                <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                  {consolidation.nextPlan.reason}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                <label
+                  className="checkbox-row"
+                  style={{ fontSize: '12.5px', alignItems: 'center', gap: '6px' }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ marginTop: 0 }}
+                    checked={consolidation.autoTriggerEnabled}
+                    disabled={consolidationBusy}
+                    onChange={(e) =>
+                      void handleUpdateConsolidationConfig({
+                        autoTriggerEnabled: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>Auto-trigger</span>
+                </label>
+
+                <div className="segmented" role="group" aria-label="Retrain threshold">
+                  {THRESHOLD_OPTIONS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className="segmented-btn mono"
+                      style={{ height: '26px', padding: '0 9px', fontSize: '12px' }}
+                      aria-pressed={consolidation.threshold === val}
+                      disabled={consolidationBusy}
+                      onClick={() => {
+                        if (consolidation.threshold === val) return;
+                        void handleUpdateConsolidationConfig({ threshold: val });
+                      }}
+                    >
+                      {val}
+                    </button>
+                  ))}
+                </div>
+
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {consolidation.cooldownHours}h cooldown
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="legal-tabs" role="tablist" aria-label="Admin tabs" style={{ marginBottom: '18px' }}>
         <button

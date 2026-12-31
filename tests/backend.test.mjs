@@ -22,6 +22,11 @@ import {
   detectSessionInputSize,
 } from '../backend/onnxEngine.js';
 import { parseGsUri, uploadGcsObject, deleteGcsObject } from '../backend/gcs.js';
+import {
+  computeNextArchitecturePlan,
+  triggerConsolidationJob,
+  buildConsolidationStatus,
+} from '../backend/consolidation.js';
 
 process.env.IMACHECK_TEST_STORE = 'memory';
 
@@ -2012,6 +2017,292 @@ test('Full-resolution EXIF-stripped submission image storage, admin inspection e
   });
   assert.equal(afterGdprImgRes.status, 404);
 });
+
+test('Stage 2/3 Consolidation Planner (lora_merge, expand_head_and_lora, upgrade_backbone), admin endpoints, 409 concurrency lock, Cloud Run Jobs trigger, and latest.json reload', async (t) => {
+  // 1. Pure computeNextArchitecturePlan across all 3 scaling paths
+  {
+    const baseArch = {
+      teacherBackbone: 'swinv2-base',
+      teacherParamsM: 87.2,
+      headHiddenDim: 512,
+      extraResidualBlocks: 0,
+      loraRank: 8,
+    };
+    const baseHist = [
+      {
+        version: '2.0.0',
+        numSamples: 50000,
+        meanAccuracy: 0.9765,
+        coreAccuracy: 0.991,
+        redditAccuracy: 0.962,
+        timestamp: '2026-12-31T15:08:00.525Z',
+      },
+    ];
+
+    // Path A: lora_merge (rank 8 for <250, rank 16 for 250..499, rank 32 for >=750 when blocks maxed)
+    const pSmall = computeNextArchitecturePlan({
+      history: baseHist,
+      newApprovedSinceLastRun: 120,
+      currentArchitecture: baseArch,
+    });
+    assert.equal(pSmall.action, 'lora_merge');
+    assert.equal(pSmall.loraRank, 8);
+    assert.equal(pSmall.teacherBackbone, 'swinv2-base');
+    assert.equal(pSmall.headHiddenDim, 512);
+
+    const pMed = computeNextArchitecturePlan({
+      history: baseHist,
+      newApprovedSinceLastRun: 320,
+      currentArchitecture: baseArch,
+    });
+    assert.equal(pMed.action, 'lora_merge');
+    assert.equal(pMed.loraRank, 16);
+
+    const pMaxedBlocks = computeNextArchitecturePlan({
+      history: baseHist,
+      newApprovedSinceLastRun: 800,
+      currentArchitecture: { ...baseArch, extraResidualBlocks: 2, headHiddenDim: 768 },
+    });
+    assert.equal(pMaxedBlocks.action, 'lora_merge');
+    assert.equal(pMaxedBlocks.loraRank, 32);
+
+    // Path B: expand_head_and_lora via hard-slice gap (> 0.04) or >= 500 new samples
+    const pGap = computeNextArchitecturePlan({
+      history: [
+        {
+          version: '2.0.0',
+          numSamples: 50000,
+          meanAccuracy: 0.96,
+          coreAccuracy: 0.985,
+          redditAccuracy: 0.935, // gap = 0.05 > 0.04
+          timestamp: '2026-12-31T15:08:00.525Z',
+        },
+      ],
+      newApprovedSinceLastRun: 100,
+      currentArchitecture: baseArch,
+    });
+    assert.equal(pGap.action, 'expand_head_and_lora');
+    assert.equal(pGap.headHiddenDim, 768);
+    assert.equal(pGap.extraResidualBlocks, 1);
+    assert.equal(pGap.loraRank, 16);
+
+    const pLargeBatch = computeNextArchitecturePlan({
+      history: baseHist,
+      newApprovedSinceLastRun: 800,
+      currentArchitecture: baseArch,
+    });
+    assert.equal(pLargeBatch.action, 'expand_head_and_lora');
+    assert.equal(pLargeBatch.headHiddenDim, 768);
+    assert.equal(pLargeBatch.extraResidualBlocks, 1);
+    assert.equal(pLargeBatch.loraRank, 32);
+
+    // Path C: upgrade_backbone on accuracy plateau (>=3 runs, >=1.5x data growth, accGain < 0.004, lastAcc < 0.985)
+    const pPlateau = computeNextArchitecturePlan({
+      history: [
+        { version: '2.0.0', numSamples: 50000, meanAccuracy: 0.96, coreAccuracy: 0.97, redditAccuracy: 0.95, timestamp: '2026-10-01T00:00:00Z' },
+        { version: '2.1.0', numSamples: 64000, meanAccuracy: 0.961, coreAccuracy: 0.971, redditAccuracy: 0.951, timestamp: '2026-11-01T00:00:00Z' },
+        { version: '2.2.0', numSamples: 80000, meanAccuracy: 0.962, coreAccuracy: 0.972, redditAccuracy: 0.952, timestamp: '2026-12-01T00:00:00Z' },
+      ],
+      newApprovedSinceLastRun: 300,
+      currentArchitecture: baseArch,
+    });
+    assert.equal(pPlateau.action, 'upgrade_backbone');
+    assert.equal(pPlateau.teacherBackbone, 'swinv2-large');
+    assert.equal(pPlateau.teacherParamsM, 197.0);
+    assert.equal(pPlateau.headHiddenDim, 768);
+    assert.equal(pPlateau.extraResidualBlocks, 1);
+    assert.equal(pPlateau.loraRank, 16);
+  }
+
+  // 2. Admin Consolidation endpoints + validation + 409 concurrency lock + latest.json reload
+  const store = new MemoryStore();
+  let latestJsonPayload = null;
+  const mockGcsFetch = async (url) => {
+    if (url.includes('latest.json')) {
+      if (!latestJsonPayload) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify(latestJsonPayload), { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const config = {
+    ...getRuntimeConfig(),
+    testMemoryMode: true,
+    modelsGcsBucket: 'imacheck-models-demo',
+    consolidationJobName: '',
+    consolidationJobRegion: '',
+  };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    gcsFetchFn: mockGcsFetch,
+    gcsGetAccessToken: async () => 'mock-adc',
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  await api(baseUrl, '/api/me', { token: 'tok-admin' });
+  await api(baseUrl, '/api/me', { token: 'tok-user1' });
+
+  // Non-admin blocked
+  assert.equal((await api(baseUrl, '/api/admin/consolidation/status', { token: 'tok-user1' })).status, 403);
+
+  // Initial status returns exact locked contract
+  const status1 = await api(baseUrl, '/api/admin/consolidation/status', { token: 'tok-admin' });
+  assert.equal(status1.status, 200);
+  assert.equal(status1.json.ok, true);
+  assert.equal(status1.json.newApprovedSinceLastRun, 0);
+  assert.equal(status1.json.threshold, 250);
+  assert.equal(status1.json.autoTriggerEnabled, false);
+  assert.equal(status1.json.cooldownHours, 24);
+  assert.equal(status1.json.lastRunAt, null);
+  assert.equal(status1.json.lastPromotedVersion, '2.0.0');
+  assert.equal(status1.json.activeJob, null);
+  assert.equal(status1.json.currentArchitecture.teacherBackbone, 'swinv2-base');
+  assert.equal(status1.json.nextPlan.action, 'lora_merge');
+
+  // Config validation rejects out-of-range values
+  const badThresh = await api(baseUrl, '/api/admin/consolidation/config', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { threshold: 10 },
+  });
+  assert.equal(badThresh.status, 400);
+
+  const badCooldown = await api(baseUrl, '/api/admin/consolidation/config', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { cooldownHours: 500 },
+  });
+  assert.equal(badCooldown.status, 400);
+
+  const badAuto = await api(baseUrl, '/api/admin/consolidation/config', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { autoTriggerEnabled: 'yes' },
+  });
+  assert.equal(badAuto.status, 400);
+
+  // Valid config update persists cleanly
+  const updatedCfg = await api(baseUrl, '/api/admin/consolidation/config', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { threshold: 100, autoTriggerEnabled: true, cooldownHours: 12 },
+  });
+  assert.equal(updatedCfg.status, 200);
+  assert.equal(updatedCfg.json.threshold, 100);
+  assert.equal(updatedCfg.json.autoTriggerEnabled, true);
+  assert.equal(updatedCfg.json.cooldownHours, 12);
+
+  // Trigger in local/test dry_run mode succeeds and sets activeJob.state = 'running'
+  const trig1 = await api(baseUrl, '/api/admin/consolidation/trigger', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { force: false },
+  });
+  assert.equal(trig1.status, 200);
+  assert.equal(trig1.json.ok, true);
+  assert.equal(trig1.json.triggered, true);
+  assert.equal(trig1.json.mode, 'dry_run');
+  assert.match(trig1.json.executionName, /^dry-run-/);
+  assert.equal(trig1.json.status.activeJob.state, 'running');
+
+  // Second trigger while running MUST return 409 Concurrency Lock (even with force: true)
+  const trigConflict = await api(baseUrl, '/api/admin/consolidation/trigger', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { force: true },
+  });
+  assert.equal(trigConflict.status, 409);
+  assert.equal(trigConflict.json.code, 'CONSOLIDATION_JOB_RUNNING');
+
+  // 3. Cloud Run Jobs v2 REST API trigger + execution completion polling clears lock
+  const cloudStore = new MemoryStore();
+  const runCalls = [];
+  let jobCompleted = false;
+  const mockCloudRunFetch = async (url, init) => {
+    runCalls.push({ url, method: init?.method, body: init?.body });
+    if (init?.method === 'POST' && url.includes(':run')) {
+      return new Response(
+        JSON.stringify({
+          metadata: {
+            name: 'projects/imacheck-proj/locations/europe-west4/jobs/imacheck-consolidate-gpu/executions/exec-123',
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (init?.method === 'GET' && url.includes('/executions/exec-123')) {
+      return new Response(
+        JSON.stringify(
+          jobCompleted
+            ? {
+                succeededCount: 1,
+                completionTime: '2026-12-31T20:15:00Z',
+                conditions: [{ type: 'Completed', state: 'CONDITION_SUCCEEDED' }],
+              }
+            : { conditions: [{ type: 'Completed', state: 'CONDITION_PENDING' }] }
+        ),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const cloudTrig = await triggerConsolidationJob({
+    triggeredBy: 'admin',
+    force: false,
+    store: cloudStore,
+    onlineModel: started.onlineModel,
+    env: {
+      IMACHECK_CONSOLIDATION_JOB_NAME: 'imacheck-consolidate-gpu',
+      IMACHECK_CONSOLIDATION_JOB_REGION: 'europe-west4',
+      GOOGLE_CLOUD_PROJECT: 'imacheck-proj',
+    },
+    fetchFn: mockCloudRunFetch,
+    getAccessToken: async () => 'mock-run-token',
+  });
+  assert.equal(cloudTrig.mode, 'cloud_run_job');
+  assert.match(runCalls[0].url, /run\.googleapis\.com\/v2\/projects\/imacheck-proj\/locations\/europe-west4\/jobs\/imacheck-consolidate-gpu:run$/);
+  const sentBody = JSON.parse(runCalls[0].body);
+  const envEntries = sentBody.overrides.containerOverrides[0].env;
+  assert.ok(envEntries.some((e) => e.name === 'IMACHECK_TRIGGERED_BY' && e.value === 'admin'));
+  assert.ok(envEntries.some((e) => e.name === 'IMACHECK_PLANNED_ACTION' && e.value === 'lora_merge'));
+
+  // Poll after job finishes -> activeJob automatically transitions to 'succeeded' (clears lock!)
+  jobCompleted = true;
+  const polledStatus = await buildConsolidationStatus({
+    store: cloudStore,
+    onlineModel: started.onlineModel,
+    fetchFn: mockCloudRunFetch,
+    getAccessToken: async () => 'mock-run-token',
+  });
+  assert.equal(polledStatus.activeJob.state, 'succeeded');
+
+  // 4. Reload-models endpoint stays 100% backwards-compatible when latest.json is absent, and picks up v2.1.0 prefix when present
+  const reloadMissing = await api(baseUrl, '/api/admin/consolidation/reload-models', {
+    token: 'tok-admin',
+  });
+  assert.equal(reloadMissing.status, 200);
+  assert.equal(reloadMissing.json.reloaded, false);
+  assert.equal(reloadMissing.json.reason, 'latest_not_found');
+
+  latestJsonPayload = {
+    version: '2.1.0',
+    prefix: 'v2.1.0',
+  };
+  const reloadPresent = await api(baseUrl, '/api/admin/consolidation/reload-models', {
+    token: 'tok-admin',
+  });
+  assert.equal(reloadPresent.status, 200);
+  assert.equal(reloadPresent.json.latestVersion, '2.1.0');
+  assert.equal(reloadPresent.json.modelsGcsPrefix, 'gs://imacheck-models-demo/v2.1.0');
+  assert.equal(started.onnxEngine.getEffectiveModelsGcsPrefix(), 'gs://imacheck-models-demo/v2.1.0');
+});
+
 
 
 

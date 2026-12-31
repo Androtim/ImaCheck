@@ -1,0 +1,66 @@
+# Deploy with:
+#   gcloud run jobs replace ml/scripts/cloudrun_consolidate_v2.yaml --region=europe-west4
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: imacheck-consolidate-gpu
+  labels:
+    cloud.googleapis.com/location: europe-west4
+  annotations:
+    run.googleapis.com/launch-stage: BETA
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/gpu-zonal-redundancy-disabled: "true"
+    spec:
+      taskCount: 1
+      template:
+        spec:
+          maxRetries: 0
+          timeoutSeconds: 7200
+          nodeSelector:
+            run.googleapis.com/accelerator: nvidia-l4
+          containers:
+            - image: europe-docker.pkg.dev/vertex-ai/training/pytorch-gpu.2-3.py310:latest
+              env:
+                - name: USE_TORCH_XLA
+                  value: "0"
+                - name: TOKENIZERS_PARALLELISM
+                  value: "false"
+                - name: CLOUD_RUN_REGION
+                  value: "europe-west4"
+                - name: IMACHECK_MODELS_GCS_BUCKET
+                  value: "imacheck-models-gen-lang-client-0686305779"
+                - name: IMACHECK_FIRESTORE_DB
+                  value: "imacheck-db"
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  echo "=== ImaCheck Stage 2/3 Cloud Run NVIDIA L4 Consolidation ==="
+                  nvidia-smi
+                  python3 --version
+                  # Remove preinstalled torch_xla from Vertex base image so spawned DataLoader workers never abort on PJRT_DEVICE
+                  pip uninstall -y torch-xla torch_xla >/dev/null 2>&1 || true
+                  rm -rf /opt/python/3.10/lib/python3.10/site-packages/torch_xla* /usr/local/lib/python3.10/dist-packages/torch_xla* || true
+                  pip install --no-cache-dir -q "numpy<2" timm "transformers>=4.44,<4.50" "peft>=0.12,<0.15" "accelerate<1.4" huggingface_hub onnx onnxruntime pillow scikit-learn google-cloud-storage google-cloud-firestore
+                  python3 -c "import torch, transformers, peft, google.cloud.firestore; print('Verified L4 consolidation stack (no XLA):', torch.__version__, 'cuda:', torch.cuda.is_available())"
+                  python3 -c "from google.cloud import storage; b = storage.Client().bucket('${IMACHECK_MODELS_GCS_BUCKET}'); b.blob('scripts/consolidate_v2.py').download_to_filename('/tmp/consolidate_v2.py'); b.blob('scripts/imacheck_ml.tar.gz').download_to_filename('/tmp/imacheck_ml.tar.gz')"
+                  mkdir -p /tmp/imacheck_pkg
+                  tar -xzf /tmp/imacheck_ml.tar.gz -C /tmp/imacheck_pkg
+                  PYTHONPATH=/tmp/imacheck_pkg python3 -u /tmp/consolidate_v2.py \
+                    --bucket="${IMACHECK_MODELS_GCS_BUCKET}" \
+                    --firestore-database="${IMACHECK_FIRESTORE_DB}" \
+                    --gcs-dataset-cache="gs://${IMACHECK_MODELS_GCS_BUCKET}/datasets/openfake_50k_v2.tar" \
+                    --teacher-epochs=2 \
+                    --student-epochs=3 \
+                    --batch-size=64 \
+                    --num-workers=4
+              resources:
+                limits:
+                  cpu: "8"
+                  memory: 32Gi
+                  nvidia.com/gpu: "1"

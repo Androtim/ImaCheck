@@ -5,6 +5,11 @@ from imacheck_ml.continual.analytic_head import (
     ContinualPrediction,
     StoredSample,
 )
+from imacheck_ml.continual.capacity_planner import (
+    ArchitectureSpec,
+    CapacityPlanner,
+    adaptive_lora_rank,
+)
 from imacheck_ml.continual.lora_replay import (
     CapacityPlateauMonitor,
     CapacityRunPoint,
@@ -20,6 +25,9 @@ __all__ = [
     "AnalyticContinualClassifier",
     "ContinualPrediction",
     "StoredSample",
+    "ArchitectureSpec",
+    "CapacityPlanner",
+    "adaptive_lora_rank",
     "NumPyLoRALinear",
     "LoRALinear",
     "CheckpointManifest",

@@ -88,7 +88,16 @@ export function getRuntimeConfig() {
     teacherInputSizeExplicit: Boolean((process.env.IMACHECK_TEACHER_INPUT_SIZE || '').trim()),
     teacherVersion: (process.env.IMACHECK_TEACHER_VERSION || '2.0.0').trim(),
     modelsGcsPrefix: (process.env.IMACHECK_MODELS_GCS_PREFIX || '').trim().replace(/\/+$/, ''),
+    modelsGcsBucket: (process.env.IMACHECK_MODELS_GCS_BUCKET || '').trim(),
     submissionsGcsPrefix: (process.env.IMACHECK_SUBMISSIONS_GCS_PREFIX || '').trim().replace(/\/+$/, ''),
+    consolidationJobName: (process.env.IMACHECK_CONSOLIDATION_JOB_NAME || '').trim(),
+    consolidationJobRegion: (process.env.IMACHECK_CONSOLIDATION_JOB_REGION || '').trim(),
+    gcpProjectId: (
+      process.env.GOOGLE_CLOUD_PROJECT ||
+      process.env.GCP_PROJECT ||
+      FIREBASE_CONFIG.projectId ||
+      ''
+    ).trim(),
     webDistDir: path.join(ROOT_DIR, 'web', 'dist'),
     testMemoryMode: isTestMemoryMode(),
   };

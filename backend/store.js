@@ -36,6 +36,7 @@ export class MemoryStore {
     this.auditLogs = new Map();
     this.deviceTokens = new Map();
     this.submissionImages = new Map();
+    this.systemDocs = new Map();
   }
 
   async checkConnection() {
@@ -289,6 +290,17 @@ export class MemoryStore {
 
   async deleteSubmissionImage(subId) {
     return this.submissionImages.delete(subId);
+  }
+
+  async getSystemDoc(docId) {
+    const doc = this.systemDocs.get(docId);
+    return doc ? clone(doc) : null;
+  }
+
+  async setSystemDoc(docId, data) {
+    const record = { id: docId, ...clone(data) };
+    this.systemDocs.set(docId, record);
+    return clone(record);
   }
 }
 
@@ -615,6 +627,19 @@ export class FirestoreStore {
 
   async deleteSubmissionImage(_subId) {
     return false;
+  }
+
+  async getSystemDoc(docId) {
+    const snap = await this.db.collection('system').doc(docId).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...snap.data() };
+  }
+
+  async setSystemDoc(docId, data) {
+    const payload = { ...data };
+    delete payload.id;
+    await this.db.collection('system').doc(docId).set(payload, { merge: true });
+    return { id: docId, ...payload };
   }
 }
 

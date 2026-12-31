@@ -4,6 +4,14 @@ import { utcDateString, utcMonthString } from '../config.js';
 import { normalizeModelManifest, recordRevocationOnActiveModel } from '../models.js';
 import { fetchGcsObject } from '../gcs.js';
 import {
+  buildConsolidationStatus,
+  updateConsolidationConfig,
+  triggerConsolidationJob,
+  maybeAutoTriggerConsolidation,
+  loadConsolidationState,
+  saveConsolidationState,
+} from '../consolidation.js';
+import {
   ValidationError,
   VALID_ROLES,
   VALID_TIERS,
@@ -112,6 +120,7 @@ export function createAdminRouter({
   store,
   config,
   onlineModel,
+  onnxEngine,
   auth,
   gcsFetchFn,
   gcsGetAccessToken,
@@ -375,6 +384,15 @@ export function createAdminRouter({
           createdAt: nowIso,
         });
 
+        // Non-blocking Stage 2/3 auto-consolidation check
+        void maybeAutoTriggerConsolidation({
+          store,
+          onlineModel,
+          config,
+          fetchFn: gcsFetchFn,
+          getAccessToken: gcsGetAccessToken,
+        }).catch(() => {});
+
         return res.json({
           ok: true,
           submission: updated,
@@ -590,6 +608,130 @@ export function createAdminRouter({
       return next(err);
     }
   });
+
+  // Stage 2/3 Automated Consolidation Orchestration & Pre-Train Capacity Planner
+  router.get('/consolidation/status', async (_req, res, next) => {
+    try {
+      const status = await buildConsolidationStatus({
+        store,
+        onlineModel,
+        fetchFn: gcsFetchFn,
+        getAccessToken: gcsGetAccessToken,
+      });
+      return res.json(status);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/consolidation/config', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const status = await updateConsolidationConfig({
+        store,
+        onlineModel,
+        patch: {
+          threshold: body.threshold,
+          autoTriggerEnabled: body.autoTriggerEnabled,
+          cooldownHours: body.cooldownHours,
+        },
+      });
+
+      await store.createAuditLog({
+        actorId: req.user.uid,
+        action: 'update_consolidation_config',
+        targetType: 'consolidation',
+        targetId: 'consolidation',
+        details: {
+          threshold: status.threshold,
+          autoTriggerEnabled: status.autoTriggerEnabled,
+          cooldownHours: status.cooldownHours,
+        },
+        createdAt: new Date().toISOString(),
+      });
+
+      return res.json(status);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/consolidation/trigger', async (req, res, next) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const result = await triggerConsolidationJob({
+        triggeredBy: 'admin',
+        force,
+        store,
+        onlineModel,
+        config,
+        fetchFn: gcsFetchFn,
+        getAccessToken: gcsGetAccessToken,
+      });
+
+      await store.createAuditLog({
+        actorId: req.user.uid,
+        action: 'trigger_consolidation_job',
+        targetType: 'consolidation',
+        targetId: result.executionName,
+        details: {
+          force,
+          mode: result.mode,
+          plannedAction: result.status?.nextPlan?.action || null,
+        },
+        createdAt: new Date().toISOString(),
+      });
+
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  const handleReloadModels = async (_req, res, next) => {
+    try {
+      if (!onnxEngine || typeof onnxEngine.checkAndReloadFromLatestPointer !== 'function') {
+        return res.json({
+          ok: true,
+          checked: false,
+          reloaded: false,
+          reason: 'onnx_engine_unavailable',
+        });
+      }
+
+      const reloadResult = await onnxEngine.checkAndReloadFromLatestPointer({
+        force: true,
+        bucket: config.modelsGcsBucket,
+      });
+
+      if (reloadResult.reloaded && reloadResult.latestVersion) {
+        const current = await loadConsolidationState(store);
+        await saveConsolidationState(store, {
+          ...current,
+          lastPromotedVersion: reloadResult.latestVersion,
+        });
+      }
+
+      await store.createAuditLog({
+        actorId: _req.user.uid,
+        action: 'reload_models_from_latest',
+        targetType: 'consolidation',
+        targetId: reloadResult.latestVersion || 'latest',
+        details: {
+          reloaded: Boolean(reloadResult.reloaded),
+          latestVersion: reloadResult.latestVersion || null,
+        },
+        createdAt: new Date().toISOString(),
+      });
+
+      return res.json(reloadResult);
+    } catch (err) {
+      return next(err);
+    }
+  };
+
+  router.get('/consolidation/reload-models', handleReloadModels);
+  router.post('/consolidation/reload-models', handleReloadModels);
 
   return router;
 }

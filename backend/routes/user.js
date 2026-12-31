@@ -6,6 +6,7 @@ import { ensureUserProfile, generateDeviceToken, hashDeviceToken } from '../auth
 import { utcDateString } from '../config.js';
 import { recordRevocationOnActiveModel } from '../models.js';
 import { uploadGcsObject, deleteGcsObject } from '../gcs.js';
+import { maybeAutoTriggerConsolidation } from '../consolidation.js';
 import {
   ValidationError,
   VALID_LABELS,
@@ -432,6 +433,14 @@ export function createUserRouter({
             includedSubmissionCount: Number(activeTeacher.includedSubmissionCount || 0) + 1,
           });
         }
+        // Non-blocking Stage 2/3 auto-consolidation check
+        void maybeAutoTriggerConsolidation({
+          store,
+          onlineModel,
+          config,
+          fetchFn: gcsFetchFn,
+          getAccessToken: gcsGetAccessToken,
+        }).catch(() => {});
       }
 
       await store.updateUserProfile(req.user.uid, {
