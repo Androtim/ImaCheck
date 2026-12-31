@@ -27,10 +27,11 @@ import {
   type ThemePreference,
 } from '../lib/settings';
 
-export type AppRoute = 'inspector' | 'contribute' | 'admin' | 'settings' | 'legal';
+export type AppRoute = 'inspector' | 'apps' | 'contribute' | 'admin' | 'settings' | 'legal';
 
 export function routeFromPathname(pathname: string): AppRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/apps' || clean === '/downloads') return 'apps';
   if (clean === '/contribute') return 'contribute';
   if (clean === '/admin') return 'admin';
   if (clean === '/settings') return 'settings';
@@ -40,15 +41,17 @@ export function routeFromPathname(pathname: string): AppRoute {
 
 export function pathFromRoute(route: AppRoute, hash = ''): string {
   const base =
-    route === 'contribute'
-      ? '/contribute'
-      : route === 'admin'
-        ? '/admin'
-        : route === 'settings'
-          ? '/settings'
-          : route === 'legal'
-            ? '/legal'
-            : '/';
+    route === 'apps'
+      ? '/apps'
+      : route === 'contribute'
+        ? '/contribute'
+        : route === 'admin'
+          ? '/admin'
+          : route === 'settings'
+            ? '/settings'
+            : route === 'legal'
+              ? '/legal'
+              : '/';
   return hash ? `${base}${hash.startsWith('#') ? hash : `#${hash}`}` : base;
 }
 

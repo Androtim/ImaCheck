@@ -91,6 +91,7 @@ function shortSummaryLine(verdict: CombinedVerdict, bundle: LocalAnalysisBundle)
 
 export const ScanView: React.FC = () => {
   const {
+    navigate,
     user,
     settings,
     updateSettings,
@@ -803,6 +804,20 @@ export const ScanView: React.FC = () => {
           ))}
         </div>
       </div>
+
+      <p className="get-app-line">
+        Get the app:{' '}
+        <a
+          href="/apps"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            navigate('apps');
+          }}
+        >
+          Android APK · Chrome · Firefox
+        </a>
+      </p>
     </div>
   );
 };

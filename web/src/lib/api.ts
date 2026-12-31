@@ -774,3 +774,165 @@ export async function requestGdprAccountDeletion(
     return { ok: false, error: 'Server unreachable.' };
   }
 }
+
+export const GITHUB_RELEASES_URL = 'https://github.com/Androtim/ImaCheck/releases';
+
+export interface ReleaseAssetInfo {
+  name: string;
+  url: string;
+  sizeBytes?: number;
+}
+
+export interface ReleaseChannelInfo {
+  tag: string;
+  name?: string;
+  publishedAt?: string;
+  htmlUrl: string;
+  prerelease: boolean;
+  androidApk: ReleaseAssetInfo | null;
+  chromeZip: ReleaseAssetInfo | null;
+  firefoxZip: ReleaseAssetInfo | null;
+}
+
+export interface LatestReleasesResult {
+  ok: boolean;
+  stable: ReleaseChannelInfo | null;
+  beta: ReleaseChannelInfo | null;
+  releasesUrl: string;
+}
+
+function normalizeAsset(raw: unknown): ReleaseAssetInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const url =
+    typeof obj.url === 'string'
+      ? obj.url
+      : typeof obj.downloadUrl === 'string'
+        ? obj.downloadUrl
+        : typeof obj.browser_download_url === 'string'
+          ? obj.browser_download_url
+          : '';
+  if (!url) return null;
+  const name = typeof obj.name === 'string' ? obj.name : url.split('/').pop() || 'download';
+  const size =
+    typeof obj.sizeBytes === 'number'
+      ? obj.sizeBytes
+      : typeof obj.size === 'number'
+        ? obj.size
+        : undefined;
+  return { name, url, sizeBytes: size };
+}
+
+function normalizeReleaseChannel(raw: unknown, defaultPrerelease: boolean): ReleaseChannelInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const tag =
+    typeof obj.tag === 'string'
+      ? obj.tag
+      : typeof obj.tag_name === 'string'
+        ? obj.tag_name
+        : typeof obj.version === 'string'
+          ? obj.version
+          : '';
+  if (!tag) return null;
+
+  const htmlUrl =
+    typeof obj.htmlUrl === 'string'
+      ? obj.htmlUrl
+      : typeof obj.html_url === 'string'
+        ? obj.html_url
+        : typeof obj.url === 'string'
+          ? obj.url
+          : GITHUB_RELEASES_URL;
+
+  const assetsRaw = obj.assets;
+  let androidApk: ReleaseAssetInfo | null = null;
+  let chromeZip: ReleaseAssetInfo | null = null;
+  let firefoxZip: ReleaseAssetInfo | null = null;
+
+  if (Array.isArray(assetsRaw)) {
+    for (const item of assetsRaw) {
+      const asset = normalizeAsset(item);
+      if (!asset) continue;
+      if (!androidApk && /\.apk$/i.test(asset.name)) {
+        androidApk = asset;
+      } else if (!chromeZip && /\.zip$/i.test(asset.name) && /chrom|edge|brave|mv3/i.test(asset.name)) {
+        chromeZip = asset;
+      } else if (!firefoxZip && /\.zip$/i.test(asset.name) && /firefox|gecko/i.test(asset.name)) {
+        firefoxZip = asset;
+      }
+    }
+  } else if (assetsRaw && typeof assetsRaw === 'object') {
+    const a = assetsRaw as Record<string, unknown>;
+    androidApk = normalizeAsset(a.androidApk ?? a.android ?? a.apk);
+    chromeZip = normalizeAsset(a.chromeZip ?? a.chrome ?? a.chromium);
+    firefoxZip = normalizeAsset(a.firefoxZip ?? a.firefox);
+  }
+
+  // Also check top-level asset fields if backend flattens them
+  androidApk = androidApk ?? normalizeAsset(obj.androidApk ?? obj.android ?? obj.apk);
+  chromeZip = chromeZip ?? normalizeAsset(obj.chromeZip ?? obj.chrome);
+  firefoxZip = firefoxZip ?? normalizeAsset(obj.firefoxZip ?? obj.firefox);
+
+  return {
+    tag,
+    name: typeof obj.name === 'string' ? obj.name : undefined,
+    publishedAt:
+      typeof obj.publishedAt === 'string'
+        ? obj.publishedAt
+        : typeof obj.published_at === 'string'
+          ? obj.published_at
+          : undefined,
+    htmlUrl,
+    prerelease:
+      typeof obj.prerelease === 'boolean'
+        ? obj.prerelease
+        : typeof obj.isPrerelease === 'boolean'
+          ? obj.isPrerelease
+          : defaultPrerelease,
+    androidApk,
+    chromeZip,
+    firefoxZip,
+  };
+}
+
+export async function fetchLatestReleases(
+  settings?: Pick<AppSettings, 'customServerUrl' | 'customApiKey'>,
+): Promise<LatestReleasesResult> {
+  const baseUrl = settings ? getApiBaseUrl(settings) : '';
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 7000);
+  try {
+    const headers = settings ? await buildAuthHeaders(settings, '') : {};
+    const resp = await fetch(`${baseUrl}/api/releases/latest`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, stable: null, beta: null, releasesUrl: GITHUB_RELEASES_URL };
+    }
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      return { ok: false, stable: null, beta: null, releasesUrl: GITHUB_RELEASES_URL };
+    }
+    const json = (await resp.json()) as Record<string, unknown>;
+    const channels = (json.channels ?? json) as Record<string, unknown>;
+    const stable = normalizeReleaseChannel(channels.stable, false);
+    const beta = normalizeReleaseChannel(channels.beta ?? channels.prerelease, true);
+    const releasesUrl =
+      typeof json.releasesUrl === 'string' && /^https?:\/\//i.test(json.releasesUrl)
+        ? json.releasesUrl
+        : GITHUB_RELEASES_URL;
+    return {
+      ok: Boolean(stable || beta),
+      stable,
+      beta,
+      releasesUrl,
+    };
+  } catch {
+    return { ok: false, stable: null, beta: null, releasesUrl: GITHUB_RELEASES_URL };
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}

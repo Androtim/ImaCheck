@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Download,
   LogOut,
   Moon,
   PlusCircle,
@@ -13,6 +14,7 @@ import { AppProvider, pathFromRoute, useApp, type AppRoute } from './context/App
 import { AuthFallbackNotice } from './components/AuthFallbackNotice';
 import { ModelUpdateBanner } from './components/ModelUpdateBanner';
 import { ScanView } from './views/ScanView';
+import { AppsView } from './views/AppsView';
 import { ContributorView } from './views/ContributorView';
 import { AdminView } from './views/AdminView';
 import { SettingsView } from './views/SettingsView';
@@ -68,6 +70,7 @@ const AppShell: React.FC = () => {
 
   const mobileTabs: Array<{ id: AppRoute; label: string; icon: React.ReactNode }> = [
     { id: 'inspector', label: 'Check', icon: <Scan size={18} strokeWidth={1.75} /> },
+    { id: 'apps', label: 'Apps', icon: <Download size={18} strokeWidth={1.75} /> },
     { id: 'contribute', label: 'Contribute', icon: <PlusCircle size={18} strokeWidth={1.75} /> },
     ...(isAdmin
       ? [{ id: 'admin' as const, label: 'Admin', icon: <Shield size={18} strokeWidth={1.75} /> }]
@@ -90,6 +93,14 @@ const AppShell: React.FC = () => {
 
           <div className="header-right">
             <nav className="header-nav" aria-label="Main">
+              <a
+                href="/apps"
+                className="header-nav-link"
+                aria-current={route === 'apps' ? 'page' : undefined}
+                onClick={(e) => handleLinkClick(e, 'apps')}
+              >
+                Apps
+              </a>
               <a
                 href="/contribute"
                 className="header-nav-link"
@@ -166,6 +177,7 @@ const AppShell: React.FC = () => {
         <AuthFallbackNotice />
 
         {route === 'inspector' && <ScanView />}
+        {route === 'apps' && <AppsView />}
         {route === 'contribute' && <ContributorView />}
         {route === 'admin' && <AdminView />}
         {route === 'settings' && <SettingsView />}

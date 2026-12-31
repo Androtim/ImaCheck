@@ -90,8 +90,76 @@ async function enforceDeepCheckQuota({ req, res, store, config, rateLimiter }) {
   return { allowed: true, quotaRemaining: anonQuota.quotaRemaining };
 }
 
-export function createPublicRouter({ store, config, onlineModel, onnxEngine, rateLimiter, auth }) {
+const GITHUB_REPO_URL = 'https://github.com/Androtim/ImaCheck';
+const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
+const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/Androtim/ImaCheck/releases?per_page=15';
+const RELEASES_CACHE_TTL_MS = 300_000;
+const RELEASES_FETCH_TIMEOUT_MS = 5_000;
+
+function emptyReleasesPayload() {
+  return {
+    repoUrl: GITHUB_REPO_URL,
+    releasesUrl: GITHUB_RELEASES_URL,
+    stable: null,
+    beta: null,
+    recommended: null,
+  };
+}
+
+function normalizeGitHubRelease(rel) {
+  if (!rel || typeof rel !== 'object') return null;
+  const tag = typeof rel.tag_name === 'string' ? rel.tag_name : '';
+  const assetsList = Array.isArray(rel.assets) ? rel.assets : [];
+
+  let androidApk = null;
+  let chromeZip = null;
+  let firefoxZip = null;
+
+  for (const asset of assetsList) {
+    if (!asset || typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') {
+      continue;
+    }
+    const lower = asset.name.toLowerCase();
+    const normalized = {
+      name: asset.name,
+      url: asset.browser_download_url,
+      size: Number.isFinite(Number(asset.size)) ? Number(asset.size) : 0,
+    };
+    if (!androidApk && lower.endsWith('.apk')) {
+      androidApk = normalized;
+    } else if (!chromeZip && lower.endsWith('-chrome.zip')) {
+      chromeZip = normalized;
+    } else if (!firefoxZip && lower.endsWith('-firefox.zip')) {
+      firefoxZip = normalized;
+    }
+  }
+
+  return {
+    tag,
+    version: tag.replace(/^v/i, ''),
+    publishedAt: rel.published_at || rel.created_at || null,
+    releaseUrl: typeof rel.html_url === 'string' && rel.html_url ? rel.html_url : GITHUB_RELEASES_URL,
+    prerelease: Boolean(rel.prerelease),
+    assets: {
+      androidApk,
+      chromeZip,
+      firefoxZip,
+    },
+  };
+}
+
+export function createPublicRouter({
+  store,
+  config,
+  onlineModel,
+  onnxEngine,
+  rateLimiter,
+  auth,
+  releasesFetchFn = fetch,
+}) {
   const router = Router();
+  let releasesCache = null; // { payload, expiresAt }
+  let releasesInFlight = null;
 
   router.get('/health', async (_req, res) => {
     let firestoreConnected = false;
@@ -138,6 +206,70 @@ export function createPublicRouter({ store, config, onlineModel, onnxEngine, rat
     } catch (err) {
       return next(err);
     }
+  });
+
+  router.get('/releases/latest', async (_req, res) => {
+    const now = Date.now();
+    if (releasesCache && releasesCache.expiresAt > now) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.json(releasesCache.payload);
+    }
+
+    if (!releasesInFlight) {
+      releasesInFlight = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), RELEASES_FETCH_TIMEOUT_MS);
+        try {
+          const resp = await releasesFetchFn(GITHUB_RELEASES_API_URL, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'ImaCheck-Server',
+            },
+            signal: controller.signal,
+          });
+          if (!resp.ok) {
+            return { ok: false, payload: emptyReleasesPayload() };
+          }
+          const rawList = await resp.json();
+          if (!Array.isArray(rawList)) {
+            return { ok: false, payload: emptyReleasesPayload() };
+          }
+
+          const published = rawList.filter((r) => r && !r.draft);
+          const stableRaw = published.find((r) => !r.prerelease) || null;
+          const betaRaw = published.find((r) => Boolean(r.prerelease)) || null;
+
+          const stable = stableRaw ? normalizeGitHubRelease(stableRaw) : null;
+          const beta = betaRaw ? normalizeGitHubRelease(betaRaw) : null;
+
+          const payload = {
+            repoUrl: GITHUB_REPO_URL,
+            releasesUrl: GITHUB_RELEASES_URL,
+            stable,
+            beta,
+            recommended: stable || beta || null,
+          };
+
+          releasesCache = {
+            payload,
+            expiresAt: Date.now() + RELEASES_CACHE_TTL_MS,
+          };
+          return { ok: true, payload };
+        } catch {
+          return { ok: false, payload: emptyReleasesPayload() };
+        } finally {
+          clearTimeout(timer);
+          releasesInFlight = null;
+        }
+      })();
+    }
+
+    const result = await releasesInFlight;
+    if (result.ok) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+    }
+    return res.status(200).json(result.payload);
   });
 
   router.post('/deep-check', auth.optionalAuth, async (req, res, next) => {

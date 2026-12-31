@@ -106,7 +106,15 @@ export async function createApp(options = {}) {
   // Mount locked API contract routes
   app.use(
     '/api',
-    createPublicRouter({ store, config, onlineModel, onnxEngine, rateLimiter, auth })
+    createPublicRouter({
+      store,
+      config,
+      onlineModel,
+      onnxEngine,
+      rateLimiter,
+      auth,
+      releasesFetchFn: options.releasesFetchFn,
+    })
   );
   app.use('/api', createUserRouter({ store, config, onlineModel, auth }));
   app.use('/api/admin', createAdminRouter({ store, config, onlineModel, auth }));

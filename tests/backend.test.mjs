@@ -1419,5 +1419,139 @@ test('Native-Resolution Multi-Crop Tiling preserves 9:16 (720x1280) and 16:9 (12
   assert.equal(tinyPred.multiCropApplied, false);
 });
 
+test('GET /api/releases/latest normalizes stable/beta GitHub assets, caches for 5 minutes, and falls back gracefully on upstream errors', async (t) => {
+  const mockGitHubReleases = [
+    {
+      tag_name: 'v9.9.9-draft',
+      draft: true,
+      prerelease: false,
+      html_url: 'https://github.com/Androtim/ImaCheck/releases/tag/v9.9.9-draft',
+      published_at: '2026-12-31T08:00:00Z',
+      assets: [],
+    },
+    {
+      tag_name: 'v2.1.0-beta.1',
+      draft: false,
+      prerelease: true,
+      html_url: 'https://github.com/Androtim/ImaCheck/releases/tag/v2.1.0-beta.1',
+      published_at: '2026-12-31T07:30:00Z',
+      assets: [
+        {
+          name: 'imacheck-android-v2.1.0-beta.1.apk',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.1.0-beta.1/imacheck-android-v2.1.0-beta.1.apk',
+          size: 18500000,
+        },
+        {
+          name: 'imacheck-extension-v2.1.0-beta.1-chrome.zip',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.1.0-beta.1/imacheck-extension-v2.1.0-beta.1-chrome.zip',
+          size: 420000,
+        },
+        {
+          name: 'imacheck-extension-v2.1.0-beta.1-firefox.zip',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.1.0-beta.1/imacheck-extension-v2.1.0-beta.1-firefox.zip',
+          size: 415000,
+        },
+      ],
+    },
+    {
+      tag_name: 'v2.0.0',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/Androtim/ImaCheck/releases/tag/v2.0.0',
+      published_at: '2026-12-30T12:00:00Z',
+      assets: [
+        {
+          name: 'imacheck-android-v2.0.0.apk',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.0.0/imacheck-android-v2.0.0.apk',
+          size: 18000000,
+        },
+        {
+          name: 'imacheck-extension-v2.0.0-chrome.zip',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.0.0/imacheck-extension-v2.0.0-chrome.zip',
+          size: 400000,
+        },
+        {
+          name: 'imacheck-extension-v2.0.0-firefox.zip',
+          browser_download_url: 'https://github.com/Androtim/ImaCheck/releases/download/v2.0.0/imacheck-extension-v2.0.0-firefox.zip',
+          size: 398000,
+        },
+      ],
+    },
+  ];
+
+  let fetchCalls = 0;
+  let capturedHeaders = null;
+  const mockFetch = async (url, init) => {
+    fetchCalls++;
+    capturedHeaders = init?.headers || null;
+    assert.equal(url, 'https://api.github.com/repos/Androtim/ImaCheck/releases?per_page=15');
+    return new Response(JSON.stringify(mockGitHubReleases), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    releasesFetchFn: mockFetch,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // 1. First request fetches from GitHub and normalizes both stable and beta channels
+  const res1 = await api(baseUrl, '/api/releases/latest');
+  assert.equal(res1.status, 200);
+  assert.equal(fetchCalls, 1);
+  assert.equal(capturedHeaders?.Accept, 'application/vnd.github+json');
+  assert.equal(capturedHeaders?.['User-Agent'], 'ImaCheck-Server');
+  assert.equal(res1.json.repoUrl, 'https://github.com/Androtim/ImaCheck');
+  assert.equal(res1.json.releasesUrl, 'https://github.com/Androtim/ImaCheck/releases');
+  assert.equal(res1.json.stable.tag, 'v2.0.0');
+  assert.equal(res1.json.stable.version, '2.0.0');
+  assert.equal(res1.json.stable.prerelease, false);
+  assert.equal(res1.json.stable.assets.androidApk.name, 'imacheck-android-v2.0.0.apk');
+  assert.equal(res1.json.stable.assets.chromeZip.name, 'imacheck-extension-v2.0.0-chrome.zip');
+  assert.equal(res1.json.stable.assets.firefoxZip.name, 'imacheck-extension-v2.0.0-firefox.zip');
+  assert.equal(res1.json.beta.tag, 'v2.1.0-beta.1');
+  assert.equal(res1.json.beta.prerelease, true);
+  assert.equal(res1.json.beta.assets.androidApk.size, 18500000);
+  assert.deepEqual(res1.json.recommended, res1.json.stable);
+
+  // 2. Second request serves from 5-minute in-memory cache without re-querying GitHub
+  const res2 = await api(baseUrl, '/api/releases/latest');
+  assert.equal(res2.status, 200);
+  assert.equal(fetchCalls, 1);
+  assert.deepEqual(res2.json, res1.json);
+
+  // 3. Upstream failure / timeout returns HTTP 200 graceful fallback payload
+  const failingStarted = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store: new MemoryStore(),
+    config,
+    releasesFetchFn: async () => {
+      throw new Error('Simulated GitHub timeout');
+    },
+    tokenVerifier: testTokenVerifier,
+  });
+  const failingBaseUrl = `http://127.0.0.1:${failingStarted.port}`;
+  t.after(() => new Promise((resolve) => failingStarted.server.close(resolve)));
+
+  const fallbackRes = await api(failingBaseUrl, '/api/releases/latest');
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.json.repoUrl, 'https://github.com/Androtim/ImaCheck');
+  assert.equal(fallbackRes.json.releasesUrl, 'https://github.com/Androtim/ImaCheck/releases');
+  assert.equal(fallbackRes.json.stable, null);
+  assert.equal(fallbackRes.json.beta, null);
+  assert.equal(fallbackRes.json.recommended, null);
+});
+
+
 
 
