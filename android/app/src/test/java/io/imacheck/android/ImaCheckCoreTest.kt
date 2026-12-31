@@ -1,5 +1,7 @@
 package io.imacheck.android
 
+import androidx.compose.ui.geometry.Offset
+import io.imacheck.android.camera.PerspectiveWarpProcessor
 import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.ml.OnnxDetectorEngine
 import io.imacheck.android.ml.VideoTemporalAggregator
@@ -9,6 +11,7 @@ import io.imacheck.android.model.MediaType
 import io.imacheck.android.model.MlScoreResult
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ProvenanceReport
+import io.imacheck.android.model.ScanMode
 import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VideoFrameScore
 import io.imacheck.android.network.AccountAdminClient
@@ -754,6 +757,160 @@ class ImaCheckCoreTest {
         assertTrue(json.contains("\"imageBase64\":\"ZmFrZUJhc2U2NA==\""))
         assertTrue(json.contains("\"thumbnailDataUrl\":\"data:image/jpeg;base64,AAAA\""))
         assertTrue(json.contains("\"embedding\":["))
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Cloud Teacher Deep Check JSON Request, Live Response Parsing & Policy
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun deepCheckClient_buildsExactJsonConsentRequestPayload() {
+        val reqJson = DeepCheckClient.buildDeepCheckRequestJson(
+            imageBase64 = "aGVsbG8=",
+            mimeType = "image/jpeg",
+            filename = "check.jpg",
+            localScore = 0.52f,
+        )
+        assertTrue(reqJson.contains("\"consentConfirmed\":true"))
+        assertTrue(reqJson.contains("\"imageBase64\":\"aGVsbG8=\""))
+        assertTrue(reqJson.contains("\"mimeType\":\"image/jpeg\""))
+        assertTrue(reqJson.contains("\"filename\":\"check.jpg\""))
+        assertTrue(reqJson.contains("\"localScore\":0.5200"))
+    }
+
+    @Test
+    fun deepCheckClient_parsesLiveCloudTeacherResponsePayload() {
+        val liveResponseJson = """
+            {
+              "ok": true,
+              "ml": {
+                "aiProbability": 0.9124,
+                "confidence": 0.94,
+                "modelTier": "cloud-teacher",
+                "teacherModelVersion": "2.0.0",
+                "modelVersion": "2.0.0",
+                "cropCount": 5,
+                "nativeResolutionCrops": 4,
+                "originalDimensions": { "width": 1200, "height": 675 },
+                "mediaType": "photo"
+              },
+              "verdict": {
+                "aiProbability": 0.9124,
+                "confidence": 0.94
+              },
+              "latencyMs": 4722
+            }
+        """.trimIndent()
+
+        val prov = ProvenanceReport(format = "jpeg")
+        val localVerdict = OnnxDetectorEngine.calibrateVerdict(prov, sampleMl(0.51f))
+
+        val cloud = DeepCheckClient.parseDeepCheckResponse(
+            body = liveResponseJson,
+            provenance = prov,
+            localVerdict = localVerdict,
+            elapsedMs = 5000L,
+        )
+
+        assertEquals(CalibratedState.LIKELY_AI, cloud.state)
+        assertEquals(91, cloud.aiPercent)
+        assertEquals("Cloud", cloud.mlScore.delegateUsed)
+        assertEquals("Cloud Teacher (v2.0.0)", DeepCheckClient.formatEngineLabel(cloud.mlScore))
+        assertEquals(5, cloud.mlScore.cropCount)
+        assertEquals(4, cloud.mlScore.nativeResolutionCrops)
+        assertEquals(1200, cloud.mlScore.sourceWidth)
+        assertEquals(675, cloud.mlScore.sourceHeight)
+        assertEquals(4722L, cloud.mlScore.elapsedMs)
+        assertEquals(MediaType.PHOTO, cloud.mlScore.mediaType)
+    }
+
+    @Test
+    fun deepCheckClient_shouldAutoDeepCheckRespectsScanModesAndVerifiedProvenance() {
+        val cleanProv = ProvenanceReport(format = "jpeg")
+        val verifiedProv = ProvenanceReport(format = "png", aiVerified = true)
+        val uncertainVerdict = OnnxDetectorEngine.calibrateVerdict(cleanProv, sampleMl(0.50f))
+        val likelyRealVerdict = OnnxDetectorEngine.calibrateVerdict(cleanProv, sampleMl(0.18f))
+
+        val localPrefs = AppPreferences(scanMode = ScanMode.LOCAL_FIRST)
+        val uncertainPrefs = AppPreferences(scanMode = ScanMode.AUTO_UNCERTAIN)
+        val alwaysPrefs = AppPreferences(scanMode = ScanMode.AUTO_ALWAYS)
+
+        assertFalse(DeepCheckClient.shouldAutoDeepCheck(localPrefs, cleanProv, uncertainVerdict))
+        assertFalse(DeepCheckClient.shouldAutoDeepCheck(localPrefs, cleanProv, likelyRealVerdict))
+
+        assertTrue(DeepCheckClient.shouldAutoDeepCheck(uncertainPrefs, cleanProv, uncertainVerdict))
+        assertFalse(DeepCheckClient.shouldAutoDeepCheck(uncertainPrefs, cleanProv, likelyRealVerdict))
+
+        assertTrue(DeepCheckClient.shouldAutoDeepCheck(alwaysPrefs, cleanProv, uncertainVerdict))
+        assertTrue(DeepCheckClient.shouldAutoDeepCheck(alwaysPrefs, cleanProv, likelyRealVerdict))
+        assertFalse(DeepCheckClient.shouldAutoDeepCheck(alwaysPrefs, verifiedProv, uncertainVerdict))
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Camera PreviewView (FILL_CENTER) Viewport-to-Bitmap Mapping
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cameraViewportMapping_mapsS25PortraitViewportIntoCenterCroppedSensorBand() {
+        // Galaxy S25 20:9 viewport (1080x2340) viewing upright 3:4 portrait sensor (3000x4000)
+        // scale = max(1080/3000=0.36, 2340/4000=0.585) = 0.585
+        // visible width fraction = 1080 / (3000 * 0.585) = 1080 / 1755 = 0.61538 -> margins = 0.19231 on each side
+        val center = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.5f, 0.5f),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        assertEquals(0.5f, center.x, 0.0005f)
+        assertEquals(0.5f, center.y, 0.0005f)
+
+        val leftEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.0f, 0.5f),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        val rightEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(1.0f, 0.5f),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        assertEquals(0.1923f, leftEdge.x, 0.001f)
+        assertEquals(0.8077f, rightEdge.x, 0.001f)
+        assertEquals(0.5f, leftEdge.y, 0.0005f)
+        assertEquals(0.5f, rightEdge.y, 0.0005f)
+
+        // Top/bottom of viewport cover full vertical height [0..1]
+        val topLeft = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.0f, 0.0f),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        val bottomRight = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(1.0f, 1.0f),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        assertEquals(0.0f, topLeft.y, 0.0005f)
+        assertEquals(1.0f, bottomRight.y, 0.0005f)
+
+        // Circle radius mapped accurately: 0.28 * 1080 / (0.585 * 3000) = 0.17231
+        val mappedRadius = PerspectiveWarpProcessor.mapViewportRadiusToBitmapNorm(
+            radiusNorm = 0.28f,
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        assertEquals(0.1723f, mappedRadius, 0.001f)
     }
 
     // -------------------------------------------------------------------------

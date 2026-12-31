@@ -92,7 +92,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import io.imacheck.android.camera.BitmapOrientationHelper
 import io.imacheck.android.camera.CameraScanScreen
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.ModelManifestInfo
@@ -276,6 +278,8 @@ private fun CheckScreen(
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lastImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     var lastSourceMode by remember { mutableStateOf("upload") }
+    var isCloudChecking by remember { mutableStateOf(false) }
+    var cloudStatusNote by remember { mutableStateOf<String?>(null) }
     var quickContributeBusy by remember { mutableStateOf(false) }
     var quickContributeFeedback by remember { mutableStateOf<String?>(null) }
     var contributeStatus by remember { mutableStateOf<String?>(null) }
@@ -288,10 +292,42 @@ private fun CheckScreen(
         videoResult = null
         lastImageBytes = null
         lastSourceMode = "upload"
+        isCloudChecking = false
+        cloudStatusNote = null
         quickContributeBusy = false
         quickContributeFeedback = null
         contributeStatus = null
         errorMsg = null
+    }
+
+    fun triggerCloudUpgrade(
+        localVerdict: VerdictResult,
+        bytes: ByteArray?,
+        bmp: Bitmap?,
+    ) {
+        scope.launch {
+            isCloudChecking = true
+            cloudStatusNote = null
+            val stripped = withContext(Dispatchers.IO) {
+                bytes?.let { app.provenanceReader.stripMetadataForContribution(it) } ?: bytes
+            }
+            app.deepCheckClient.runDeepCheckForBitmap(
+                bitmap = bmp,
+                originalBytesOrNull = stripped,
+                provenance = localVerdict.provenance,
+                localVerdict = localVerdict,
+                prefs = prefs,
+            ).fold(
+                onSuccess = { cloudVerdict ->
+                    verdict = cloudVerdict
+                    cloudStatusNote = null
+                },
+                onFailure = {
+                    cloudStatusNote = "Cloud unavailable — showing local"
+                },
+            )
+            isCloudChecking = false
+        }
     }
 
     DisposableEffect(Unit) {
@@ -326,38 +362,28 @@ private fun CheckScreen(
                     },
                 )
             } else {
-                withContext(Dispatchers.IO) {
+                val localTuple = withContext(Dispatchers.IO) {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    if (bytes == null) {
-                        errorMsg = "Unable to read selected image."
-                        return@withContext
-                    }
+                        ?: return@withContext null
                     val provenance = app.provenanceReader.inspectBytes(bytes)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp == null) {
-                        errorMsg = "Unsupported image format."
-                        return@withContext
-                    }
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: return@withContext null
+                    val bmp = BitmapOrientationHelper.applyExifOrientation(bytes, decoded)
                     val localRes = app.detectorEngine.analyzeBitmap(bmp, provenance, prefs)
+                    Triple(bytes, bmp, localRes)
+                }
+                if (localTuple == null) {
+                    errorMsg = "Unable to read selected image."
+                } else {
+                    val (bytes, bmp, localRes) = localTuple
                     lastImageBytes = bytes
                     previewBitmap = bmp
                     verdict = localRes
-
-                    val shouldDeepCheck = !provenance.aiVerified && (
-                        prefs.scanMode == ScanMode.AUTO_ALWAYS ||
-                            (prefs.scanMode == ScanMode.AUTO_UNCERTAIN && localRes.state == CalibratedState.UNCERTAIN)
-                        )
-                    if (shouldDeepCheck) {
-                        val strippedForCloud = app.provenanceReader.stripMetadataForContribution(bytes) ?: bytes
-                        app.deepCheckClient.runDeepCheck(
-                            imageBytes = strippedForCloud,
-                            provenance = provenance,
-                            localVerdict = localRes,
-                            serverUrl = prefs.deepCheckServerUrl,
-                        ).onSuccess { cloudVerdict ->
-                            verdict = cloudVerdict
-                        }
+                    isAnalyzing = false
+                    if (DeepCheckClient.shouldAutoDeepCheck(prefs, localRes.provenance, localRes)) {
+                        triggerCloudUpgrade(localRes, bytes, bmp)
                     }
+                    return@launch
                 }
             }
             isAnalyzing = false
@@ -373,6 +399,9 @@ private fun CheckScreen(
                 verdict = capturedVerdict
                 lastSourceMode = "camera"
                 showCamera = false
+                if (DeepCheckClient.shouldAutoDeepCheck(prefs, capturedVerdict.provenance, capturedVerdict)) {
+                    triggerCloudUpgrade(capturedVerdict, null, capturedBitmap)
+                }
             },
             onClose = { showCamera = false },
         )
@@ -397,6 +426,13 @@ private fun CheckScreen(
                 videoResult = videoResult,
                 primaryActionLabel = "Check another",
                 onPrimaryAction = { resetResult() },
+                isCloudChecking = isCloudChecking,
+                cloudStatusNote = cloudStatusNote,
+                onManualDeepCheck = if (videoResult == null && (lastImageBytes != null || previewBitmap != null)) {
+                    { triggerCloudUpgrade(currentVerdict, lastImageBytes, previewBitmap) }
+                } else {
+                    null
+                },
                 onQuickContribute = if (canQuickContribute) {
                     { chosenLabel ->
                         val token = prefs.deviceToken ?: return@MinimalVerdictView

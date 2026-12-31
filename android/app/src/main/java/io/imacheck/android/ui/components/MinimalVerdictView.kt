@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +77,9 @@ fun MinimalVerdictView(
     videoResult: VideoScanResult? = null,
     primaryActionLabel: String = "Check another",
     onPrimaryAction: () -> Unit,
+    isCloudChecking: Boolean = false,
+    cloudStatusNote: String? = null,
+    onManualDeepCheck: (() -> Unit)? = null,
     onQuickContribute: ((String) -> Unit)? = null,
     quickContributeBusy: Boolean = false,
     quickContributeFeedback: String? = null,
@@ -148,6 +154,29 @@ fun MinimalVerdictView(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (isCloudChecking) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Checking Cloud Teacher…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (!cloudStatusNote.isNullOrBlank()) {
+                    Text(
+                        text = cloudStatusNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -207,14 +236,77 @@ fun MinimalVerdictView(
             }
         }
 
-        Button(
-            onClick = onPrimaryAction,
-            shape = CircleShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-        ) {
-            Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+        val isCloudUpgraded = verdict.mlScore.delegateUsed == "Cloud"
+        val showManualDeepCheck = onManualDeepCheck != null &&
+            !isCloudUpgraded &&
+            !verdict.provenance.aiVerified
+
+        if (showManualDeepCheck) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onPrimaryAction,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+                }
+                FilledTonalButton(
+                    onClick = { onManualDeepCheck?.invoke() },
+                    enabled = !isCloudChecking,
+                    shape = CircleShape,
+                    modifier = Modifier.height(50.dp),
+                ) {
+                    Text(
+                        text = if (isCloudChecking) "Checking…" else "Deep Check",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        } else if (isCloudUpgraded) {
+            val greenAccent = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onPrimaryAction,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = ImaCheckPalette.SwitchActiveGreen.copy(alpha = if (darkTheme) 0.16f else 0.12f),
+                    border = BorderStroke(1.dp, ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.55f)),
+                ) {
+                    Text(
+                        text = "Cloud Teacher ✓",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = greenAccent,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    )
+                }
+            }
+        } else {
+            Button(
+                onClick = onPrimaryAction,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+            }
         }
 
         // Collapsed-by-default Details disclosure

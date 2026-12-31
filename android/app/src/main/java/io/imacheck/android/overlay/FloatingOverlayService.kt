@@ -38,6 +38,7 @@ import androidx.core.content.ContextCompat
 import io.imacheck.android.ImaCheckApp
 import io.imacheck.android.MainActivity
 import io.imacheck.android.R
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.VerdictResult
@@ -241,20 +242,40 @@ class FloatingOverlayService : Service() {
 
             val app = applicationContext as ImaCheckApp
             val prefs = app.prefsRepo.state.value
-            val verdict = try {
-                app.detectorEngine.analyzeBitmap(
+            val localVerdict: VerdictResult
+            val cloudBytes: ByteArray?
+            try {
+                localVerdict = app.detectorEngine.analyzeBitmap(
                     bitmap = bitmap,
                     provenance = ProvenanceReport(format = "screen_capture"),
                     prefs = prefs.copy(skipHomescreenGatekeeper = false),
-                    multiCrop = false,
+                    multiCrop = true,
                 )
+                cloudBytes = if (DeepCheckClient.shouldAutoDeepCheck(prefs, localVerdict.provenance, localVerdict)) {
+                    DeepCheckClient.encodeBitmapForCloud(bitmap)
+                } else {
+                    null
+                }
             } finally {
                 bitmap.recycle()
             }
 
-            lastVerdict = verdict
+            lastVerdict = localVerdict
             mountFloatingPill()
             updateOverlayUi()
+
+            if (cloudBytes != null) {
+                app.deepCheckClient.runDeepCheckForBitmap(
+                    bitmap = null,
+                    originalBytesOrNull = cloudBytes,
+                    provenance = localVerdict.provenance,
+                    localVerdict = localVerdict,
+                    prefs = prefs,
+                ).onSuccess { cloudVerdict ->
+                    lastVerdict = cloudVerdict
+                    updateOverlayUi()
+                }
+            }
 
             // Show floating corner verdict badge for ~6 seconds, then exit cleanly (0% idle drain)
             delay(SINGLE_SHOT_DISPLAY_MS)

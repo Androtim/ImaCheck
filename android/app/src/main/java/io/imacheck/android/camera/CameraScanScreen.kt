@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RectF
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayInputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -78,21 +80,146 @@ enum class CropShapeMode {
 }
 
 /**
- * Perspective warp and circular crop utility for CameraX captures of screens or printed photos.
+ * Ensures decoded camera, gallery, and shared Bitmaps are rotated upright according to
+ * CameraX `rotationDegrees` or JPEG EXIF orientation tags.
+ */
+object BitmapOrientationHelper {
+    fun rotateBitmap(
+        source: Bitmap,
+        degrees: Int,
+        flipHorizontal: Boolean = false,
+        flipVertical: Boolean = false,
+    ): Bitmap {
+        val normDeg = ((degrees % 360) + 360) % 360
+        if (normDeg == 0 && !flipHorizontal && !flipVertical) return source
+        val matrix = Matrix().apply {
+            if (flipHorizontal || flipVertical) {
+                postScale(if (flipHorizontal) -1f else 1f, if (flipVertical) -1f else 1f)
+            }
+            if (normDeg != 0) {
+                postRotate(normDeg.toFloat())
+            }
+        }
+        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (rotated !== source) {
+            source.recycle()
+        }
+        return rotated
+    }
+
+    fun applyExifOrientation(bytes: ByteArray, source: Bitmap): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        return when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> rotateBitmap(source, 90)
+            ExifInterface.ORIENTATION_ROTATE_180 -> rotateBitmap(source, 180)
+            ExifInterface.ORIENTATION_ROTATE_270 -> rotateBitmap(source, 270)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> rotateBitmap(source, 0, flipHorizontal = true)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> rotateBitmap(source, 0, flipVertical = true)
+            ExifInterface.ORIENTATION_TRANSPOSE -> rotateBitmap(source, 90, flipHorizontal = true)
+            ExifInterface.ORIENTATION_TRANSVERSE -> rotateBitmap(source, 270, flipHorizontal = true)
+            else -> source
+        }
+    }
+}
+
+/**
+ * Perspective warp, circular crop, and `PreviewView` (`FILL_CENTER`) viewport-to-sensor
+ * coordinate mapping for CameraX captures of screens or printed photos.
  */
 object PerspectiveWarpProcessor {
+
+    /**
+     * Maps a normalized `[0..1]` overlay point on a `FILL_CENTER` [PreviewView] of dimensions
+     * `viewW × viewH` into normalized `[0..1]` coordinates on the upright captured bitmap
+     * (`bmpW × bmpH`), eliminating outer sensor margins that were cropped off-screen.
+     */
+    fun mapViewportNormToBitmapNorm(
+        pt: Offset,
+        viewW: Int,
+        viewH: Int,
+        bmpW: Int,
+        bmpH: Int,
+    ): Offset {
+        if (viewW <= 0 || viewH <= 0 || bmpW <= 0 || bmpH <= 0) {
+            return Offset(pt.x.coerceIn(0f, 1f), pt.y.coerceIn(0f, 1f))
+        }
+        val vw = viewW.toFloat()
+        val vh = viewH.toFloat()
+        val bw = bmpW.toFloat()
+        val bh = bmpH.toFloat()
+
+        val scale = maxOf(vw / bw, vh / bh)
+        val scaledW = bw * scale
+        val scaledH = bh * scale
+        val offsetX = (scaledW - vw) / 2f
+        val offsetY = (scaledH - vh) / 2f
+
+        val bx = ((pt.x * vw) + offsetX) / scaledW
+        val by = ((pt.y * vh) + offsetY) / scaledH
+        return Offset(bx.coerceIn(0f, 1f), by.coerceIn(0f, 1f))
+    }
+
+    /**
+     * Maps a circle radius normalized to `min(viewW, viewH)` on a `FILL_CENTER` [PreviewView]
+     * into a radius normalized to `min(bmpW, bmpH)` on the upright captured bitmap.
+     */
+    fun mapViewportRadiusToBitmapNorm(
+        radiusNorm: Float,
+        viewW: Int,
+        viewH: Int,
+        bmpW: Int,
+        bmpH: Int,
+    ): Float {
+        if (viewW <= 0 || viewH <= 0 || bmpW <= 0 || bmpH <= 0) {
+            return radiusNorm.coerceIn(0.05f, 0.5f)
+        }
+        val vw = viewW.toFloat()
+        val vh = viewH.toFloat()
+        val bw = bmpW.toFloat()
+        val bh = bmpH.toFloat()
+        val scale = maxOf(vw / bw, vh / bh)
+        val rViewPx = radiusNorm * minOf(vw, vh)
+        val rBmpPx = rViewPx / scale
+        return (rBmpPx / minOf(bw, bh)).coerceIn(0.02f, 0.5f)
+    }
+
     fun warpQuad(source: Bitmap, normalizedCorners: List<Offset>): Bitmap {
         if (normalizedCorners.size != 4) return source
         val w = source.width.toFloat()
         val h = source.height.toFloat()
-        val outW = 512
-        val outH = 512
+
+        val x0 = normalizedCorners[0].x.coerceIn(0f, 1f) * w
+        val y0 = normalizedCorners[0].y.coerceIn(0f, 1f) * h
+        val x1 = normalizedCorners[1].x.coerceIn(0f, 1f) * w
+        val y1 = normalizedCorners[1].y.coerceIn(0f, 1f) * h
+        val x2 = normalizedCorners[2].x.coerceIn(0f, 1f) * w
+        val y2 = normalizedCorners[2].y.coerceIn(0f, 1f) * h
+        val x3 = normalizedCorners[3].x.coerceIn(0f, 1f) * w
+        val y3 = normalizedCorners[3].y.coerceIn(0f, 1f) * h
+
+        val topW = hypot(x1 - x0, y1 - y0)
+        val bottomW = hypot(x2 - x3, y2 - y3)
+        val leftH = hypot(x3 - x0, y3 - y0)
+        val rightH = hypot(x2 - x1, y2 - y1)
+        val rawW = ((topW + bottomW) / 2f).coerceAtLeast(64f)
+        val rawH = ((leftH + rightH) / 2f).coerceAtLeast(64f)
+
+        val maxOutSide = 1024f
+        val downScale = minOf(1f, maxOutSide / maxOf(rawW, rawH))
+        val outW = (rawW * downScale).toInt().coerceAtLeast(64)
+        val outH = (rawH * downScale).toInt().coerceAtLeast(64)
 
         val srcPts = floatArrayOf(
-            normalizedCorners[0].x * w, normalizedCorners[0].y * h,
-            normalizedCorners[1].x * w, normalizedCorners[1].y * h,
-            normalizedCorners[2].x * w, normalizedCorners[2].y * h,
-            normalizedCorners[3].x * w, normalizedCorners[3].y * h,
+            x0, y0,
+            x1, y1,
+            x2, y2,
+            x3, y3,
         )
         val dstPts = floatArrayOf(
             0f, 0f,
@@ -113,15 +240,14 @@ object PerspectiveWarpProcessor {
     fun cropCircleBounds(source: Bitmap, centerNorm: Offset, radiusNorm: Float): Bitmap {
         val w = source.width
         val h = source.height
-        val cx = (centerNorm.x * w).toInt()
-        val cy = (centerNorm.y * h).toInt()
+        val cx = (centerNorm.x.coerceIn(0f, 1f) * w).toInt()
+        val cy = (centerNorm.y.coerceIn(0f, 1f) * h).toInt()
         val r = (radiusNorm * minOf(w, h)).toInt().coerceAtLeast(32)
-        val rect = RectF(
-            (cx - r).coerceIn(0, w - 1).toFloat(),
-            (cy - r).coerceIn(0, h - 1).toFloat(),
-            (cx + r).coerceIn(1, w).toFloat(),
-            (cy + r).coerceIn(1, h).toFloat(),
-        )
+        val left = (cx - r).coerceIn(0, w - 1)
+        val top = (cy - r).coerceIn(0, h - 1)
+        val right = (cx + r).coerceIn(left + 1, w)
+        val bottom = (cy + r).coerceIn(top + 1, h)
+        val rect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
         return Bitmap.createBitmap(
             source,
             rect.left.toInt(),
@@ -222,7 +348,9 @@ fun CameraScanScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        val previewView = PreviewView(ctx)
+                        val previewView = PreviewView(ctx).apply {
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                        }
                         val future = ProcessCameraProvider.getInstance(ctx)
                         future.addListener({
                             val provider = future.get()
@@ -373,9 +501,32 @@ fun CameraScanScreen(
                                     if (bmp != null) {
                                         scope.launch {
                                             val cropped = if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                                                PerspectiveWarpProcessor.warpQuad(bmp, corners.toList())
+                                                val mappedCorners = corners.map { pt ->
+                                                    PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+                                                        pt = pt,
+                                                        viewW = viewSize.width,
+                                                        viewH = viewSize.height,
+                                                        bmpW = bmp.width,
+                                                        bmpH = bmp.height,
+                                                    )
+                                                }
+                                                PerspectiveWarpProcessor.warpQuad(bmp, mappedCorners)
                                             } else {
-                                                PerspectiveWarpProcessor.cropCircleBounds(bmp, circleCenter, circleRadiusNorm)
+                                                val mappedCenter = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+                                                    pt = circleCenter,
+                                                    viewW = viewSize.width,
+                                                    viewH = viewSize.height,
+                                                    bmpW = bmp.width,
+                                                    bmpH = bmp.height,
+                                                )
+                                                val mappedRadius = PerspectiveWarpProcessor.mapViewportRadiusToBitmapNorm(
+                                                    radiusNorm = circleRadiusNorm,
+                                                    viewW = viewSize.width,
+                                                    viewH = viewSize.height,
+                                                    bmpW = bmp.width,
+                                                    bmpH = bmp.height,
+                                                )
+                                                PerspectiveWarpProcessor.cropCircleBounds(bmp, mappedCenter, mappedRadius)
                                             }
                                             val verdict = app.detectorEngine.analyzeBitmap(
                                                 bitmap = cropped,
@@ -426,5 +577,11 @@ private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? {
     val buffer = proxy.planes.firstOrNull()?.buffer ?: return null
     val bytes = ByteArray(buffer.remaining())
     buffer.get(bytes)
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val rotation = proxy.imageInfo.rotationDegrees
+    return if (rotation != 0) {
+        BitmapOrientationHelper.rotateBitmap(decoded, rotation)
+    } else {
+        BitmapOrientationHelper.applyExifOrientation(bytes, decoded)
+    }
 }

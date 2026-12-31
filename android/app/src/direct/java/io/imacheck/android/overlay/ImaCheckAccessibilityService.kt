@@ -23,6 +23,7 @@ import android.widget.TextView
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import io.imacheck.android.ImaCheckApp
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.VerdictResult
@@ -310,14 +311,39 @@ class ImaCheckAccessibilityService : AccessibilityService() {
         mountOverlayPill()
         updateOverlayUi()
 
-        if (showTemporarySeconds != null && !_isOverlayActive.value) {
-            tempDismissJob?.cancel()
-            tempDismissJob = serviceScope.launch {
-                delay(showTemporarySeconds * 1_000L)
-                if (!_isOverlayActive.value) {
-                    unmountOverlayPill()
+        fun scheduleTemporaryDismiss() {
+            if (showTemporarySeconds != null && !_isOverlayActive.value) {
+                tempDismissJob?.cancel()
+                tempDismissJob = serviceScope.launch {
+                    delay(showTemporarySeconds * 1_000L)
+                    if (!_isOverlayActive.value) {
+                        unmountOverlayPill()
+                    }
                 }
             }
+        }
+
+        // Single-shot / 1-tap manual scans ONLY (never continuous scrolling!):
+        // upgrade corner badge with Cloud Teacher if Scan Mode is Uncertain/Always.
+        if (manualTrigger && DeepCheckClient.shouldAutoDeepCheck(prefs, verdict.provenance, verdict)) {
+            val cloudBytes = DeepCheckClient.encodeBitmapForCloud(bitmap)
+            scheduleTemporaryDismiss()
+            serviceScope.launch {
+                app.deepCheckClient.runDeepCheckForBitmap(
+                    bitmap = null,
+                    originalBytesOrNull = cloudBytes,
+                    provenance = verdict.provenance,
+                    localVerdict = verdict,
+                    prefs = prefs,
+                ).onSuccess { cloudVerdict ->
+                    lastVerdict = cloudVerdict
+                    mountOverlayPill()
+                    updateOverlayUi()
+                    scheduleTemporaryDismiss()
+                }
+            }
+        } else {
+            scheduleTemporaryDismiss()
         }
     }
 

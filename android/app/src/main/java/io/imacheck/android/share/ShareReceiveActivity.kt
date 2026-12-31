@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.imacheck.android.ImaCheckApp
+import io.imacheck.android.camera.BitmapOrientationHelper
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.model.VideoScanResult
 import io.imacheck.android.ui.components.MinimalVerdictView
@@ -47,7 +49,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Android Share Sheet receiver (`ACTION_SEND` for images and videos) allowing users to verify
- * any shared image or video completely locally with minimal friction.
+ * any shared image or video locally with automatic Cloud Teacher upgrade when configured.
  */
 class ShareReceiveActivity : ComponentActivity() {
 
@@ -71,9 +73,38 @@ class ShareReceiveActivity : ComponentActivity() {
                 var verdict by remember { mutableStateOf<VerdictResult?>(null) }
                 var videoResult by remember { mutableStateOf<VideoScanResult?>(null) }
                 var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+                var sharedImageBytes by remember { mutableStateOf<ByteArray?>(null) }
                 var isVideo by remember { mutableStateOf(false) }
+                var isCloudChecking by remember { mutableStateOf(false) }
+                var cloudStatusNote by remember { mutableStateOf<String?>(null) }
                 var strippedStatus by remember { mutableStateOf<String?>(null) }
                 var errorMessage by remember { mutableStateOf<String?>(null) }
+
+                fun runCloudUpgrade(localVerdict: VerdictResult, bytes: ByteArray?, bmp: Bitmap?) {
+                    scope.launch {
+                        isCloudChecking = true
+                        cloudStatusNote = null
+                        val stripped = withContext(Dispatchers.IO) {
+                            bytes?.let { app.provenanceReader.stripMetadataForContribution(it) } ?: bytes
+                        }
+                        app.deepCheckClient.runDeepCheckForBitmap(
+                            bitmap = bmp,
+                            originalBytesOrNull = stripped,
+                            provenance = localVerdict.provenance,
+                            localVerdict = localVerdict,
+                            prefs = prefs,
+                        ).fold(
+                            onSuccess = { cloudVerdict ->
+                                verdict = cloudVerdict
+                                cloudStatusNote = null
+                            },
+                            onFailure = {
+                                cloudStatusNote = "Cloud unavailable — showing local"
+                            },
+                        )
+                        isCloudChecking = false
+                    }
+                }
 
                 DisposableEffect(Unit) {
                     onDispose {
@@ -103,21 +134,27 @@ class ShareReceiveActivity : ComponentActivity() {
                             },
                         )
                     } else {
-                        withContext(Dispatchers.IO) {
+                        val localTuple = withContext(Dispatchers.IO) {
                             val bytes = contentResolver.openInputStream(sharedUri)?.use { it.readBytes() }
-                            if (bytes == null) {
-                                errorMessage = "Unable to read shared image."
-                                return@withContext
-                            }
+                                ?: return@withContext null
                             val provenance = app.provenanceReader.inspectBytes(bytes)
-                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (bitmap == null) {
-                                errorMessage = "Unsupported image format."
-                                return@withContext
-                            }
+                            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                ?: return@withContext null
+                            val bitmap = BitmapOrientationHelper.applyExifOrientation(bytes, decoded)
                             val res = app.detectorEngine.analyzeBitmap(bitmap, provenance, prefs)
-                            previewBitmap = bitmap
-                            verdict = res
+                            Triple(bytes, bitmap, res)
+                        }
+                        if (localTuple == null) {
+                            errorMessage = "Unable to read shared image."
+                            return@LaunchedEffect
+                        }
+                        val (bytes, bitmap, localRes) = localTuple
+                        sharedImageBytes = bytes
+                        previewBitmap = bitmap
+                        verdict = localRes
+
+                        if (DeepCheckClient.shouldAutoDeepCheck(prefs, localRes.provenance, localRes)) {
+                            runCloudUpgrade(localRes, bytes, bitmap)
                         }
                     }
                 }
@@ -168,6 +205,13 @@ class ShareReceiveActivity : ComponentActivity() {
                                 videoResult = videoResult,
                                 primaryActionLabel = "Done",
                                 onPrimaryAction = { finish() },
+                                isCloudChecking = isCloudChecking,
+                                cloudStatusNote = cloudStatusNote,
+                                onManualDeepCheck = if (!isVideo) {
+                                    { runCloudUpgrade(currentVerdict, sharedImageBytes, previewBitmap) }
+                                } else {
+                                    null
+                                },
                                 onContribute = if (!isVideo && sharedUri != null) {
                                     {
                                         scope.launch {
