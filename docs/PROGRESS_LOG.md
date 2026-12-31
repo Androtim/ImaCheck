@@ -72,9 +72,13 @@ Completed the initial **ImaCheck** modular monorepo (`main` branch, remote `http
   - **`v1.0.0-beta.6`**: Deterministic `android/app/imacheck-debug.keystore` for seamless in-place GitHub APK updates (resolving `INSTALL_FAILED_UPDATE_INCOMPATIBLE`) + fixed Lite model size label.
 - **Cloud Run Revisions**: Deployed sequentially through **`imacheck-00009-dkh`** (`europe-west1`, `https://imacheck-855271205467.europe-west1.run.app`) with GCS streaming proxy (`/models/*`) and async Cloud Teacher loader (`/tmp/imacheck-teacher.onnx`).
 
-### Active NVIDIA L4 `v2.0.0` Training Job
-- **Cloud Run GPU Job**: `imacheck-v2-gpu-trainer-jwmvd` (`europe-west1`, NVIDIA L4 GPU, `run.googleapis.com/launch-stage: BETA`) training `Cloud Teacher` (`87.2M` `SwinV2-Base` + merged `textgraphics-lora` `256×256`), `Standard` (`ConvNeXt-Tiny` `224×224` INT8), and `Lite` (`MobileNetV3-Large` + Multi-Scale High-Pass Residual `224×224` INT8) on `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar` (`torch_xla` blocked, `spawn` DataLoader, 6-thread PIL decode).
-- **Preflight & Status**: CUDA + GCS write preflight passed in **`7.88s`**.
-- **Training Result**: **In Progress -> v2.0.0 metrics pending** (update this section once `imacheck-v2-gpu-trainer-jwmvd` completes and publishes v2.0.0 ONNX artifacts to GCS).
+### Completed NVIDIA L4 `v2.0.0` Training Job (`imacheck-v2-gpu-trainer-jwmvd`)
+- **Cloud Run GPU Job**: `imacheck-v2-gpu-trainer-jwmvd` (`europe-west1`, NVIDIA L4 GPU, `run.googleapis.com/launch-stage: BETA`) completed in **`12976.7s` (`3h 36m`)** on `50,000` train + `2,000` val + `2,000` held-out Core & Reddit test images using cached dataset tarball `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar` (`1.18 GiB`).
+- **Verified `v2.0.0` Model Metrics**:
+  - **Cloud Teacher (`imacheck-teacher-v2.0.0-int8.onnx`)**: `87.2M` `SwinV2-Base` + merged `textgraphics-lora`, `91.30 MB`, `256×256`, `143 ms/img` CPU, **live on Cloud Run `imacheck`** — Pooled Acc **`97.65%`**, Pooled AUROC **`0.9964`** (Core `99.10%` / `0.9994` AUROC; Reddit `96.20%` / `0.9917` AUROC), Real Specificity **`97.9%`**, 5-class Media-Type **`94.95%`**, SHA-256 `3c20921c94201509d2c5ca0cc848c16c98d7bfc1ba11b1d05f8dbda0589b958f` (FP32 `351.4 MB` archived in GCS: `99.2%` Real Spec, `0.9978` Pooled AUROC).
+  - **Distilled Standard (`imacheck-standard-v2.0.0.onnx`)**: `28.2M` `ConvNeXt-Tiny` + High-Pass Residual INT8, `34.48 MB`, `22.15 ms/img` CPU, **served via GCS `/models/*` proxy** — Pooled Acc **`80.65%`**, Pooled AUROC **`0.9085`** (Core `0.9351`, Reddit `0.8785`), Media-Type **`98.70%`**, SHA-256 `de95075839ec4aa8ad05e306e2d04a7b1df6b01a35b8343f2b6f8392d4ccb2a5`.
+  - **Distilled Lite (`imacheck-lite-v2.0.0.onnx`)**: `3.39M` `MobileNetV3-Large` + High-Pass Residual FP32, `13.55 MB`, `5.33 ms/img` CPU, **bundled offline in Android APK & Web/Extension** — Val Acc **`89.85%`** / **`0.9580`** AUROC; Held-out Pooled Acc **`77.60%`** / **`0.8956`** AUROC (Core `0.9159`, Reddit `0.8729`, Real Specificity **`93.3%`**, Media-Type **`98.90%`**), SHA-256 `1eb56ad46efac163884f0e7d3a18e41c7e6a005aff50cccb8c5ba209690b6bf2`.
+- **Upcoming Release**: **`v2.0.0-beta.1`** packaging `imacheck-lite-v2.0.0.onnx` into Android `directDebug` APK + Chrome/Firefox MV3 extensions.
+
 
 

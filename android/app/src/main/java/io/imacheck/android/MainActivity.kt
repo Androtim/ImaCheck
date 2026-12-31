@@ -1002,7 +1002,7 @@ private fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "OpenFake Attribution: Bundled Lite v1.0.0 checkpoint trained with ComplexDataLab/OpenFake " +
+                        text = "OpenFake Attribution: Bundled Lite v${AppPreferences.BUNDLED_MODEL_VERSION} checkpoint trained with ComplexDataLab/OpenFake " +
                             "(CC-BY-NC-4.0) plus ImaCheck domain augmentations.",
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1326,7 +1326,7 @@ private fun SettingsScreen(
                                     }
                                 },
                                 onFailure = {
-                                    modelStatus = "Offline — bundled Lite v1.0.0 active."
+                                    modelStatus = "Offline — bundled Lite v${AppPreferences.BUNDLED_MODEL_VERSION} active."
                                 },
                             )
                             checkingModel = false

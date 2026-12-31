@@ -446,11 +446,18 @@ export class OnnxInferenceEngine {
       }
     }
 
-    const defaultPath = path.join(this.modelsDir, 'imacheck-lite-v1.0.0.onnx');
+    const v2Path = path.join(this.modelsDir, 'imacheck-lite-v2.0.0.onnx');
+    const defaultPath = fs.existsSync(v2Path)
+      ? v2Path
+      : path.join(this.modelsDir, 'imacheck-lite-v1.0.0.onnx');
     return {
       filePath: defaultPath,
-      version: liteEntry?.version || '1.0.0',
-      architecture: liteEntry?.architecture || 'mobilenet_v3_small-multihead-fp32-onnx',
+      version: liteEntry?.version || (defaultPath === v2Path ? '2.0.0' : '1.0.0'),
+      architecture:
+        liteEntry?.architecture ||
+        (defaultPath === v2Path
+          ? 'mobilenet_v3_large-multiscale-highpass-multihead-fp32-onnx'
+          : 'mobilenet_v3_small-multihead-fp32-onnx'),
     };
   }
 

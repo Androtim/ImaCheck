@@ -7,9 +7,9 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 ## 1. Current Repository & Live Production State
 
 - **Local Cloud Workspace**: `/home/antigravity/ImaCheck`
-- **Git Branch**: `main` (latest release tag: **`v1.0.0-beta.6`**; prior betas: `beta.3`, `beta.4`, `beta.5`)
+- **Git Branch**: `main` (latest shipped tag: **`v1.0.0-beta.6`**; upcoming **`v2.0.0-beta.1`**)
 - **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git` (attached & pushing cleanly on `main`)
-- **Current Phase**: **Live on Cloud Run (`imacheck-00009-dkh`) & NVIDIA L4 `v2.0.0` Training Active (`imacheck-v2-gpu-trainer-jwmvd`)** — Shipped `v1.0.0-beta.6` (deterministic `imacheck-debug.keystore`), `direct` / `playStore` Android flavors, revocable `imk_` device tokens + 1-tap `?app_connect=android` Google Sign-In handoff, `/apps` download page + cached `GET /api/releases/latest`, native-resolution multi-crop tiling (`5/3/1`-crop), and GCS `/models/*` streaming proxy + async Cloud Teacher loader.
+- **Current Phase**: **v2.0.0 Models Trained & Live on Cloud Run (`imacheck`, `europe-west1`)** — Completed NVIDIA L4 training job `imacheck-v2-gpu-trainer-jwmvd` (`12976.7s` / `3h 36m`), shipping `Cloud Teacher` (`0.9964` Pooled AUROC), `Standard` (`0.9085` Pooled AUROC), and `Lite` (`0.8956` Pooled AUROC, `13.55 MB` bundled offline in `v2.0.0-beta.1`), alongside `direct` / `playStore` Android flavors, revocable `imk_` device tokens, `/apps` download page + cached `GET /api/releases/latest`, and GCS `/models/*` streaming proxy.
 - **Architecture & Decisions**: Read [ARCHITECTURE.md](ARCHITECTURE.md), [DECISIONS.md](DECISIONS.md), and [UI_DESIGN_SPEC.md](UI_DESIGN_SPEC.md) before making structural or UI changes.
 - **Guardrails**: Read [../AGENTS.md](../AGENTS.md) before touching any code or training scripts.
 
@@ -19,8 +19,9 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 
 | Module / Artifact | Status | Verified Command & Result |
 |---|---|---|
-| `public/models/imacheck-lite-v1.0.0.onnx` (v1 baseline) | Committed (`!`-exception in `.gitignore`) | `4,425,941` bytes (`4.22 MB`), SHA-256 `2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5`; held-out AUROC `0.8033`, 5-class Media-Type `99.5%`, `2.59 ms/img` CPU |
-| `v2.0.0` L4 GPU Training (`imacheck-v2-gpu-trainer-jwmvd`) | **In Progress -> v2.0.0 metrics pending** | Cloud Run L4 Job (`europe-west1`) preflight passed in `7.88s`; training `SwinV2-Base` Teacher (`87.2M` + `textgraphics-lora`), `ConvNeXt-Tiny` (`Standard`), and `MobileNetV3-Large` (`Lite`) on `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar` |
+| `imacheck-teacher-v2.0.0-int8.onnx` (Cloud Teacher) | **Live on Cloud Run `imacheck`** | `87.2M` `SwinV2-Base` + merged `textgraphics-lora`, `91.30 MB`, `256×256`, `143 ms/img` CPU; Pooled Acc **`97.65%`**, Pooled AUROC **`0.9964`** (Core `99.10%` / `0.9994`; Reddit `96.20%` / `0.9917`), Real Spec `97.9%`, Media-Type `94.95%`, SHA-256 `3c20921c94201509d2c5ca0cc848c16c98d7bfc1ba11b1d05f8dbda0589b958f` (FP32 `351.4 MB` in GCS: `99.2%` Real Spec, `0.9978` Pooled AUROC) |
+| `imacheck-standard-v2.0.0.onnx` (Standard) | **Served via GCS `/models/*` proxy** | `28.2M` `ConvNeXt-Tiny` + High-Pass Residual INT8, `34.48 MB`, `22.15 ms/img` CPU; Pooled Acc **`80.65%`**, Pooled AUROC **`0.9085`** (Core `0.9351`, Reddit `0.8785`), Media-Type `98.70%`, SHA-256 `de95075839ec4aa8ad05e306e2d04a7b1df6b01a35b8343f2b6f8392d4ccb2a5` |
+| `public/models/imacheck-lite-v2.0.0.onnx` (Lite) | **Committed (`!`-exception) & Offline APK/Web/Ext** | `3.39M` `MobileNetV3-Large` + High-Pass Residual FP32, `13.55 MB`, `5.33 ms/img` CPU; Val Acc `89.85%` / `0.9580` AUROC; Held-out Pooled Acc **`77.60%`** / **`0.8956`** AUROC (Core `0.9159`, Reddit `0.8729`, Real Spec `93.3%`, Media-Type `98.90%`), SHA-256 `1eb56ad46efac163884f0e7d3a18e41c7e6a005aff50cccb8c5ba209690b6bf2` |
 | `shared/` (`@imacheck/core`) | Verified | `bun run typecheck && bun run build && bun test` (includes native-res multi-crop & video helpers) |
 | `ml/` (`imacheck_ml` + `vertex_train_v2.py` + Colab notebooks) | Verified | `.venv/bin/python -m pytest` (`torch_xla` blocked, `spawn` DataLoader, 5s CUDA/GCS preflight, 6-thread PIL decode) |
 | Root / `backend/` (`server.js` + `backend/`) | Live (`imacheck-00009-dkh`) | `node --check server.js && npm test` (GCS `/models/*` proxy, `/tmp/imacheck-teacher.onnx`, `device_tokens/{hash}`, `/api/releases/latest`) |
@@ -36,15 +37,15 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 |---|---|---|
 | **GCP Project** | `gen-lang-client-0686305779` | Active (`BYOP`, billing enabled) |
 | **Canonical Region** | `europe-west1` (Belgium, EU) | Required for EU/France GDPR & CNIL alignment |
-| **Cloud Run Service** | `imacheck` in `europe-west1` (revisions **`imacheck-00001-h9f` -> `imacheck-00009-dkh`**) | **LIVE (`Ready: True`, zero console errors)** at `https://imacheck-855271205467.europe-west1.run.app` (`imacheck-pwa-v4`, GCS `/models/*` proxy, `/api/releases/latest`, `firestoreConnected: true`) and `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
-| **Cloud Run GPU Job (v2.0.0)** | `imacheck-v2-gpu-trainer-jwmvd` in `europe-west1` (NVIDIA L4, `BETA`) | **In Progress -> v2.0.0 metrics pending** (CUDA/GCS preflight passed in `7.88s`; artifacts target `gs://imacheck-models-gen-lang-client-0686305779`) |
+| **Cloud Run Service** | `imacheck` in `europe-west1` (through **`imacheck-00009-dkh`**+) | **LIVE (`Ready: True`, zero console errors)** at `https://imacheck-855271205467.europe-west1.run.app` (`imacheck-pwa-v4`, Cloud Teacher `imacheck-teacher-v2.0.0-int8.onnx` live, GCS `/models/*` proxy, `/api/releases/latest`, `firestoreConnected: true`) and `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
+| **Cloud Run GPU Job (v2.0.0)** | `imacheck-v2-gpu-trainer-jwmvd` in `europe-west1` (NVIDIA L4, `BETA`) | **COMPLETED (`12976.7s` / `3h 36m`)** on `50,000` train + `2,000` val + `2,000` held-out Core & Reddit test; dataset tarball cached at `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar` (`1.18 GiB`) |
 | **Firebase Web App** | `ImaCheck` (`appId: 1:855271205467:web:ea4757e7231cc5cfe76d7e`) | Active (`firebase-applet-config.json` & `web/src/firebase-applet-config.json`) |
 | **Firestore Database** | `imacheck-db` (Firestore Enterprise) in `europe-west1` | Provisioned & Connected (`device_tokens/{hash}`, contributor queue, analytics) |
 | **Firebase Auth** | Google Sign-In + revocable `imk_` device tokens | Authorized domains / redirect URIs: `http://localhost`, `gen-lang-client-0686305779.firebaseapp.com`, `gen-lang-client-0686305779.web.app`, `https://imacheck-855271205467.europe-west1.run.app`, `https://imacheck-rgdtcq5x3q-ew.a.run.app`; Android Custom-Tab `?app_connect=android` -> `imacheck://connect?token=...` |
 | **Firestore Security Rules** | `firestore.rules` | Independently audited **5/5 (0 findings)** and released live to `cloud.firestore/imacheck-db` (`projects/gen-lang-client-0686305779/rulesets/59959c11-4f58-4fdf-8f40-ba18986494b6`) |
 | **Google Cloud Verify AI (SynthID)** | Server-side adapter (`VERIFY_AI_ENABLED=false`) | Allowlist-gated; degrades cleanly until project `gen-lang-client-0686305779` is allowlisted |
 
-> **Security Rule**: Never commit `.env`, Firebase Admin JSON files, GCP service account keys, Play Store release keystores, or Hugging Face tokens. Public client metadata (`firebase-applet-config.json`, `firebase-blueprint.json`, `.firebaserc`, `firestore.rules`), `android/app/imacheck-debug.keystore` (non-Play `directDebug` CI updates only), and `public/models/imacheck-lite-v1.0.0.onnx` (`4.22 MB` `CC-BY-NC-4.0`) are safe and tracked intentionally.
+> **Security Rule**: Never commit `.env`, Firebase Admin JSON files, GCP service account keys, Play Store release keystores, or Hugging Face tokens. Public client metadata (`firebase-applet-config.json`, `firebase-blueprint.json`, `.firebaserc`, `firestore.rules`), `android/app/imacheck-debug.keystore` (non-Play `directDebug` CI updates only), and `public/models/imacheck-lite-v2.0.0.onnx` (`13.55 MB` `CC-BY-NC-4.0`) are safe and tracked intentionally.
 
 ---
 
@@ -110,9 +111,9 @@ Copy `.env.example` to `.env` for local backend runs (never commit `.env`):
 
 ## 7. Prioritized Next Steps (Phases 2, 3 & 4)
 
-### Phase 2 — Finalize v2.0.0 L4 Artifacts & Device Testing
-1. Once Cloud Run L4 job `imacheck-v2-gpu-trainer-jwmvd` completes, record final `v2.0.0` metrics (`Lite`, `Standard`, and `Cloud Teacher` AUROC/F1) in `docs/PROGRESS_LOG.md`, point `.github/workflows/release.yml` to the v2.0.0 Lite artifact if bundling offline, and verify `IMACHECK_TEACHER_GCS_URI` loads cleanly on Cloud Run.
-2. Test `v1.0.0-beta.6` (or `v2.0.0`) `directDebug` APK on a physical Android device (Quick Settings tile, 1-tap Google Sign-In `imacheck://connect?token=...`, in-app Contribute, Mobile Admin tab, and in-place Stable/Beta updater).
+### Phase 2 — Tag `v2.0.0-beta.1` & Device Testing
+1. Tag and release **`v2.0.0-beta.1`** via `.github/workflows/release.yml` (now bundling `public/models/imacheck-lite-v2.0.0.onnx` into `ImaCheck-v2.0.0-beta.1-android-debug.apk` alongside Chrome/Firefox MV3 zips).
+2. Test `v2.0.0-beta.1` `directDebug` APK on a physical Android device (offline `v2.0.0` Lite inference, `Standard` download via GCS `/models/*` proxy, Quick Settings tile, 1-tap Google Sign-In `imacheck://connect?token=...`, in-app Contribute, Mobile Admin tab, and in-place Stable/Beta updater).
 3. Sideload `extension/dist/chrome/` and `extension/dist/firefox/` to verify 1-click Contribute and multi-crop scanning across social feeds.
 
 ### Phase 3 — Live Continuous Learning & Verify AI Activation

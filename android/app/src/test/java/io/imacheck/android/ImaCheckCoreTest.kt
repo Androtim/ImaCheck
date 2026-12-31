@@ -352,14 +352,14 @@ class ImaCheckCoreTest {
     fun manifestUrlResolver_resolvesRelativePathsAgainstOriginAndPreservesAbsoluteUrls() {
         val manifestUrl = AppPreferences.DEFAULT_MODEL_MANIFEST_URL
         assertEquals(
-            "https://imacheck-app.cloud.run/models/imacheck-lite-v1.1.0.onnx",
-            OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "/models/imacheck-lite-v1.1.0.onnx"),
+            "https://imacheck-app.cloud.run/models/imacheck-lite-v2.0.0.onnx",
+            OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "/models/imacheck-lite-v2.0.0.onnx"),
         )
         assertEquals(
             "https://cdn.example.org/models/imacheck-standard.onnx",
             OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "https://cdn.example.org/models/imacheck-standard.onnx"),
         )
-        assertEquals("1.1.0", AppPreferences().installedModelVersion)
+        assertEquals("2.0.0", AppPreferences().installedModelVersion)
     }
 
     // -------------------------------------------------------------------------

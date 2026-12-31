@@ -37,7 +37,7 @@ ml/datasets/
 ml/cache/
 wandb/
 
-# Model binaries (allow tiny synthetic fixtures + shipped v1.0.0 Lite ONNX model < 5 MB)
+# Model binaries (allow tiny synthetic fixtures + shipped v2.0.0 Lite ONNX model)
 *.onnx
 *.onnx.data
 *.pt
@@ -48,8 +48,7 @@ wandb/
 *.ckpt
 !**/tests/fixtures/**
 !**/fixtures/*.onnx
-!public/models/imacheck-lite-v1.0.0.onnx
-!public/models/imacheck-lite-v1.1.0.onnx
+!public/models/imacheck-lite-v2.0.0.onnx
 
 # Android / Gradle / Kotlin
 android/.gradle/
