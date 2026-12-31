@@ -109,6 +109,10 @@ export const ScanView: React.FC = () => {
 
   const [deepCheckResult, setDeepCheckResult] = useState<DeepCheckResult | null>(null);
   const [deepCheckEngineLabel, setDeepCheckEngineLabel] = useState<string | null>(null);
+  const [deepCheckCropInfo, setDeepCheckCropInfo] = useState<{
+    cropCount: number;
+    nativeResolutionCrops: number;
+  } | null>(null);
   const [deepCheckBusy, setDeepCheckBusy] = useState(false);
   const [consentDialogOpen, setConsentDialogOpen] = useState(false);
   const [rememberSessionConsent, setRememberSessionConsent] = useState(true);
@@ -171,6 +175,12 @@ export const ScanView: React.FC = () => {
         if (resp.ok && resp.result) {
           setDeepCheckResult(resp.result);
           setDeepCheckEngineLabel(resp.engineLabel ?? null);
+          if (typeof resp.cropCount === 'number') {
+            setDeepCheckCropInfo({
+              cropCount: resp.cropCount,
+              nativeResolutionCrops: resp.nativeResolutionCrops ?? 0,
+            });
+          }
           updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
         } else if (!isAutomatic) {
           pushToast({
@@ -217,6 +227,7 @@ export const ScanView: React.FC = () => {
       setVideoAnalysis(null);
       setDeepCheckResult(null);
       setDeepCheckEngineLabel(null);
+      setDeepCheckCropInfo(null);
       setSavedCurrentScan(false);
       try {
         const bundle = await analyzeImageLocally({
@@ -391,6 +402,7 @@ export const ScanView: React.FC = () => {
     setVideoAnalysis(null);
     setDeepCheckResult(null);
     setDeepCheckEngineLabel(null);
+    setDeepCheckCropInfo(null);
     setSavedCurrentScan(false);
     setCameraOpen(false);
   };
@@ -610,9 +622,23 @@ export const ScanView: React.FC = () => {
                   <dt>Type</dt>
                   <dd>{MEDIA_TYPE_LABELS[effectiveVerdict.mediaType]}</dd>
 
-                  <dt>Size</dt>
+                  <dt>Resolution</dt>
                   <dd className="mono" style={{ fontSize: '12px' }}>
-                    {imageAnalysis.width}×{imageAnalysis.height}
+                    {(() => {
+                      const dims = `${imageAnalysis.originalDimensions.width}×${imageAnalysis.originalDimensions.height}`;
+                      const crops = deepCheckCropInfo?.cropCount ?? imageAnalysis.cropCount;
+                      const nativeCrops =
+                        deepCheckCropInfo?.nativeResolutionCrops ??
+                        imageAnalysis.nativeResolutionCrops ??
+                        0;
+                      if (typeof crops === 'number' && crops > 0) {
+                        const cropWord = crops === 1 ? 'crop' : 'crops';
+                        return nativeCrops > 0
+                          ? `${dims} · ${crops} ${cropWord} (${nativeCrops} native 1:1)`
+                          : `${dims} · ${crops} ${cropWord}`;
+                      }
+                      return dims;
+                    })()}
                   </dd>
 
                   <dt>SHA-256</dt>

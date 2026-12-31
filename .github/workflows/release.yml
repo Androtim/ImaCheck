@@ -48,9 +48,16 @@ jobs:
 
       - name: Run Android unit tests and build offline debug APK
         working-directory: android
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE=$((1000 + ${GITHUB_RUN_NUMBER:-0}))
+          echo "Building Android APK versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon \
+            -PimacheckVersionName="${VERSION_NAME}" \
+            -PimacheckVersionCode="${VERSION_CODE}"
 
       - name: Build universal Chrome and Firefox MV3 extensions
         working-directory: extension

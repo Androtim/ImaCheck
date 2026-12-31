@@ -317,16 +317,17 @@ export async function runDeepCheckPipeline({
   mediaType,
   localMl,
   skipVerifyAi = false,
+  maxNativeCrops = 4,
 }) {
   const startedAt = Date.now();
 
   // Layer 0: Provenance (in RAM only)
   const provenance = imageBytes ? parseProvenance(imageBytes) : emptyProvenanceResult();
 
-  // Layer 2a: Real neural network ONNX inference when raw image bytes are provided
+  // Layer 2a: Real neural network ONNX inference (with native-resolution multi-crop tiling)
   let onnxPred = null;
   if (imageBytes && onnxEngine) {
-    onnxPred = await onnxEngine.inferFromImageBuffer(imageBytes);
+    onnxPred = await onnxEngine.inferFromImageBuffer(imageBytes, { maxNativeCrops });
   }
 
   // Neural embedding takes priority when real ONNX ran; otherwise use client features or byte features
@@ -364,6 +365,10 @@ export async function runDeepCheckPipeline({
           modelTier: onnxPred.modelTier,
           architecture: onnxPred.architecture ?? null,
           inputSize: onnxPred.inputSize ?? null,
+          cropCount: onnxPred.cropCount ?? 1,
+          nativeResolutionCrops: onnxPred.nativeResolutionCrops ?? 0,
+          originalDimensions: onnxPred.originalDimensions ?? null,
+          multiCropApplied: Boolean(onnxPred.multiCropApplied),
           provider: onnxPred.provider,
         }
       : runBuiltinTeacherScorer(featureVec, provenance, mediaType || localMl?.mediaType));
@@ -443,6 +448,10 @@ export async function runDeepCheckPipeline({
       modelTier: primaryPred.modelTier,
       architecture: primaryPred.architecture ?? null,
       inputSize: primaryPred.inputSize ?? null,
+      cropCount: primaryPred.cropCount ?? 1,
+      nativeResolutionCrops: primaryPred.nativeResolutionCrops ?? 0,
+      originalDimensions: primaryPred.originalDimensions ?? null,
+      multiCropApplied: Boolean(primaryPred.multiCropApplied),
       provider: primaryPred.provider,
     },
     embedding: featureVec,
@@ -493,6 +502,7 @@ export async function runVideoDeepCheckPipeline({
       mediaType: frame.mediaType,
       localMl: frame.localMl,
       skipVerifyAi: !shouldCheckVerifyAi,
+      maxNativeCrops: 1, // 1 global aspect-preserved view + 1 center native patch for fast video scanning
     });
 
     if (shouldCheckVerifyAi) {

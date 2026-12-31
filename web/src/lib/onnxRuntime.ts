@@ -45,7 +45,19 @@ export interface OnnxInferenceResult extends DecodedOnnxOutput {
   modelVersion: string;
   modelTier: ModelTier;
   inputSize: number;
+  cropCount: number;
+  nativeResolutionCrops: number;
+  originalDimensions: { width: number; height: number };
   latencyMs: number;
+}
+
+export interface OnnxInferenceOptions {
+  multiCrop?: boolean;
+  nativeSource?: {
+    source: CanvasImageSource;
+    width: number;
+    height: number;
+  };
 }
 
 let activeSession: OrtModule.InferenceSession | null = null;
@@ -321,11 +333,146 @@ export async function hydrateCachedOnnxSession(preferredTier: ModelTier): Promis
   };
 }
 
+function extractRgbaPatchFromBuffer(
+  rgba: Uint8ClampedArray | Uint8Array,
+  srcW: number,
+  sx: number,
+  sy: number,
+  size: number,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(size * size * 4);
+  for (let row = 0; row < size; row++) {
+    const srcStart = ((sy + row) * srcW + sx) * 4;
+    out.set(rgba.subarray(srcStart, srcStart + size * 4), row * size * 4);
+  }
+  return out;
+}
+
+function drawCropToRgba(
+  source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  targetSize: number,
+): Uint8ClampedArray {
+  const canvas = document.createElement('canvas');
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas 2D context unavailable for ONNX crop.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
+  return ctx.getImageData(0, 0, targetSize, targetSize).data;
+}
+
+/**
+ * Computes luminance variance + local horizontal/vertical gradient energy
+ * to pick detail-rich native-resolution patches and avoid blank sky/flat borders.
+ */
+function computePatchDetailScore(rgba: Uint8ClampedArray, size: number): number {
+  const stride = Math.max(1, Math.floor(size / 56));
+  let sum = 0;
+  let sumSq = 0;
+  let gradSum = 0;
+  let count = 0;
+
+  for (let y = 0; y < size - stride; y += stride) {
+    for (let x = 0; x < size - stride; x += stride) {
+      const i = (y * size + x) * 4;
+      const lum = 0.299 * rgba[i]! + 0.587 * rgba[i + 1]! + 0.114 * rgba[i + 2]!;
+      const iR = (y * size + (x + stride)) * 4;
+      const lumR = 0.299 * rgba[iR]! + 0.587 * rgba[iR + 1]! + 0.114 * rgba[iR + 2]!;
+      const iD = ((y + stride) * size + x) * 4;
+      const lumD = 0.299 * rgba[iD]! + 0.587 * rgba[iD + 1]! + 0.114 * rgba[iD + 2]!;
+
+      sum += lum;
+      sumSq += lum * lum;
+      gradSum += Math.abs(lum - lumR) + Math.abs(lum - lumD);
+      count++;
+    }
+  }
+
+  if (count === 0) return 0;
+  const mean = sum / count;
+  const variance = Math.max(0, sumSq / count - mean * mean);
+  const gradMean = gradSum / count;
+  return variance + gradMean * gradMean * 1.5;
+}
+
+function selectNativeCandidateCoords(
+  w: number,
+  h: number,
+  cropSize: number,
+): Array<{ x: number; y: number }> {
+  const maxX = Math.max(0, w - cropSize);
+  const maxY = Math.max(0, h - cropSize);
+  const clampCoord = (v: number, hi: number) => Math.max(0, Math.min(hi, Math.round(v)));
+
+  // 5-candidate layout: center + 4 inner quadrants (avoiding blank borders)
+  const rawCoords = [
+    { x: clampCoord((w - cropSize) / 2, maxX), y: clampCoord((h - cropSize) / 2, maxY) },
+    { x: clampCoord(w * 0.28 - cropSize / 2, maxX), y: clampCoord(h * 0.28 - cropSize / 2, maxY) },
+    { x: clampCoord(w * 0.72 - cropSize / 2, maxX), y: clampCoord(h * 0.28 - cropSize / 2, maxY) },
+    { x: clampCoord(w * 0.28 - cropSize / 2, maxX), y: clampCoord(h * 0.72 - cropSize / 2, maxY) },
+    { x: clampCoord(w * 0.72 - cropSize / 2, maxX), y: clampCoord(h * 0.72 - cropSize / 2, maxY) },
+  ];
+
+  const unique: Array<{ x: number; y: number }> = [];
+  for (const c of rawCoords) {
+    if (!unique.some((u) => Math.abs(u.x - c.x) < 8 && Math.abs(u.y - c.y) < 8)) {
+      unique.push(c);
+    }
+  }
+  return unique;
+}
+
+function l2NormalizeVec(vec: number[]): number[] {
+  let normSq = 0;
+  for (let i = 0; i < vec.length; i++) normSq += vec[i]! * vec[i]!;
+  const norm = Math.sqrt(normSq);
+  if (norm < 1e-12) return vec;
+  const inv = 1 / norm;
+  return vec.map((v) => v * inv);
+}
+
+interface RawCropOutputs {
+  aiLogit: number;
+  mediaLogits: number[];
+  embedding: number[];
+}
+
+async function runSingleCrop(
+  ort: typeof OrtModule,
+  session: OrtModule.InferenceSession,
+  nchw: Float32Array,
+  inputSize: number,
+): Promise<RawCropOutputs | null> {
+  const inputName = session.inputNames[0] || 'input';
+  const inputTensor = new ort.Tensor('float32', nchw, [1, 3, inputSize, inputSize]);
+  const outputs = await session.run({ [inputName]: inputTensor });
+
+  const outNames = session.outputNames;
+  const aiTensor = outputs['ai_logit'] ?? outputs[outNames[0] ?? ''];
+  const mediaTensor = outputs['media_type_logits'] ?? outputs[outNames[1] ?? ''];
+  const embTensor = outputs['embedding'] ?? outputs[outNames[2] ?? ''];
+
+  if (!aiTensor || !mediaTensor || !embTensor) return null;
+
+  return {
+    aiLogit: Number((aiTensor.data as Float32Array)[0] ?? 0),
+    mediaLogits: Array.from(mediaTensor.data as Float32Array),
+    embedding: Array.from(embTensor.data as Float32Array),
+  };
+}
+
 export async function runLocalOnnxInference(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
   preferredTier: ModelTier,
+  options: OnnxInferenceOptions = {},
 ): Promise<OnnxInferenceResult | null> {
   if (!activeSession || activeSessionTier !== preferredTier) {
     const hydrated = await hydrateCachedOnnxSession(preferredTier);
@@ -333,27 +480,105 @@ export async function runLocalOnnxInference(
   }
 
   const started = performance.now();
+  const multiCrop = options.multiCrop ?? true;
+  const origW = options.nativeSource?.width ?? width;
+  const origH = options.nativeSource?.height ?? height;
+
   try {
     const ort = await getOrt();
     const inputSize = activeSessionInputSize || ONNX_INPUT_SIZE;
-    const nchw = rgbaToNchwFloat32(rgba, width, height, inputSize);
-    const inputName = activeSession.inputNames[0] || 'input';
-    const inputTensor = new ort.Tensor('float32', nchw, [1, 3, inputSize, inputSize]);
-    const outputs = await activeSession.run({ [inputName]: inputTensor });
 
-    const outNames = activeSession.outputNames;
-    const aiTensor = outputs['ai_logit'] ?? outputs[outNames[0] ?? ''];
-    const mediaTensor = outputs['media_type_logits'] ?? outputs[outNames[1] ?? ''];
-    const embTensor = outputs['embedding'] ?? outputs[outNames[2] ?? ''];
+    // View 0 (Global): Aspect-preserving center square crop (zero squashing)
+    let globalNchw: Float32Array;
+    if (options.nativeSource) {
+      const minDim = Math.min(origW, origH);
+      const sx = Math.floor((origW - minDim) / 2);
+      const sy = Math.floor((origH - minDim) / 2);
+      const view0Rgba = drawCropToRgba(
+        options.nativeSource.source,
+        sx,
+        sy,
+        minDim,
+        minDim,
+        inputSize,
+      );
+      globalNchw = rgbaToNchwFloat32(view0Rgba, inputSize, inputSize, inputSize);
+    } else {
+      // rgbaToNchwFloat32 performs aspect-preserving center square crop internally
+      globalNchw = rgbaToNchwFloat32(rgba, width, height, inputSize);
+    }
 
-    if (!aiTensor || !mediaTensor || !embTensor) return null;
+    const globalOut = await runSingleCrop(ort, activeSession, globalNchw, inputSize);
+    if (!globalOut) return null;
 
-    const aiData = aiTensor.data as Float32Array;
-    const mediaData = mediaTensor.data as Float32Array;
-    const embData = embTensor.data as Float32Array;
+    // Native 1:1 resolution crops when image is larger than inputSize and multiCrop is enabled
+    const nativeOuts: RawCropOutputs[] = [];
+    if (
+      multiCrop &&
+      Math.min(origW, origH) >= inputSize &&
+      Math.max(origW, origH) > inputSize * 1.15
+    ) {
+      const candidates = selectNativeCandidateCoords(origW, origH, inputSize);
+      const scored = candidates.map((coord) => {
+        const patchRgba = options.nativeSource
+          ? drawCropToRgba(
+              options.nativeSource.source,
+              coord.x,
+              coord.y,
+              inputSize,
+              inputSize,
+              inputSize,
+            )
+          : extractRgbaPatchFromBuffer(rgba, width, coord.x, coord.y, inputSize);
+        return {
+          rgba: patchRgba,
+          score: computePatchDetailScore(patchRgba, inputSize),
+        };
+      });
 
-    const aiLogit = Number(aiData[0] ?? 0);
-    const decoded = decodeOnnxOutputs(aiLogit, mediaData, embData, activeSessionVersion);
+      scored.sort((a, b) => b.score - a.score);
+      const topTwo = scored.slice(0, 2);
+
+      for (const patch of topTwo) {
+        const patchNchw = rgbaToNchwFloat32(patch.rgba, inputSize, inputSize, inputSize);
+        const out = await runSingleCrop(ort, activeSession, patchNchw, inputSize);
+        if (out) nativeOuts.push(out);
+      }
+    }
+
+    let fusedAiLogit = globalOut.aiLogit;
+    let fusedMediaLogits = globalOut.mediaLogits.slice();
+    let fusedEmbedding = l2NormalizeVec(globalOut.embedding.slice());
+
+    if (nativeOuts.length > 0) {
+      const invN = 1 / nativeOuts.length;
+      const meanNativeAi =
+        nativeOuts.reduce((acc, o) => acc + o.aiLogit, 0) * invN;
+      fusedAiLogit = 0.45 * globalOut.aiLogit + 0.55 * meanNativeAi;
+
+      fusedMediaLogits = globalOut.mediaLogits.map((gVal, idx) => {
+        const meanNativeM =
+          nativeOuts.reduce((acc, o) => acc + (o.mediaLogits[idx] ?? 0), 0) * invN;
+        return 0.6 * gVal + 0.4 * meanNativeM;
+      });
+
+      const allEmbs = [globalOut.embedding, ...nativeOuts.map((o) => o.embedding)];
+      const embDim = globalOut.embedding.length;
+      const meanEmb = new Array<number>(embDim).fill(0);
+      for (const emb of allEmbs) {
+        for (let i = 0; i < embDim; i++) {
+          meanEmb[i] = meanEmb[i]! + (emb[i] ?? 0) / allEmbs.length;
+        }
+      }
+      fusedEmbedding = l2NormalizeVec(meanEmb);
+    }
+
+    const decoded = decodeOnnxOutputs(
+      fusedAiLogit,
+      fusedMediaLogits,
+      fusedEmbedding,
+      activeSessionVersion,
+    );
 
     return {
       ...decoded,
@@ -361,6 +586,9 @@ export async function runLocalOnnxInference(
       modelVersion: activeSessionVersion,
       modelTier: activeSessionTier,
       inputSize,
+      cropCount: 1 + nativeOuts.length,
+      nativeResolutionCrops: nativeOuts.length,
+      originalDimensions: { width: origW, height: origH },
       latencyMs: Math.max(1, Math.round(performance.now() - started)),
     };
   } catch (err) {

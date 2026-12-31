@@ -434,9 +434,18 @@ function isEligibleImage(img: HTMLImageElement): boolean {
   );
 }
 
+function resolveManifestInputSize(settings: ImaCheckSettings): number {
+  const m = settings.latestManifest;
+  if (!m) return 224;
+  return settings.modelTier === 'standard'
+    ? (m.standardInputSize ?? 224)
+    : (m.liteInputSize ?? 224);
+}
+
 async function extractPixelsAndBytes(
   img: HTMLImageElement,
   src: string,
+  targetInputSize = 224,
 ): Promise<{
   imageData: ImageData;
   rawBytes: Uint8Array | null;
@@ -444,11 +453,16 @@ async function extractPixelsAndBytes(
   width: number;
   height: number;
 }> {
-  const targetW = Math.min(256, Math.max(64, img.naturalWidth || 256));
-  const targetH = Math.min(256, Math.max(64, img.naturalHeight || 256));
+  const initialW = img.naturalWidth || 256;
+  const initialH = img.naturalHeight || 256;
+  const initialMinDim = Math.min(initialW, initialH);
+  const canvasSize = Math.min(
+    Math.max(256, targetInputSize),
+    Math.max(64, initialMinDim),
+  );
   const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
+  canvas.width = canvasSize;
+  canvas.height = canvasSize;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
     throw new Error('Canvas 2D unavailable.');
@@ -458,8 +472,20 @@ async function extractPixelsAndBytes(
   let drewDirectly = false;
 
   try {
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-    const imageData = ctx.getImageData(0, 0, targetW, targetH);
+    const sx = Math.floor((initialW - initialMinDim) / 2);
+    const sy = Math.floor((initialH - initialMinDim) / 2);
+    ctx.drawImage(
+      img,
+      sx,
+      sy,
+      initialMinDim,
+      initialMinDim,
+      0,
+      0,
+      canvasSize,
+      canvasSize,
+    );
+    const imageData = ctx.getImageData(0, 0, canvasSize, canvasSize);
     drewDirectly = true;
 
     if (/^https?:\/\//i.test(src)) {
@@ -478,8 +504,8 @@ async function extractPixelsAndBytes(
       imageData,
       rawBytes,
       jpegCropBase64: dataUrl.split(',')[1],
-      width: img.naturalWidth || targetW,
-      height: img.naturalHeight || targetH,
+      width: img.naturalWidth || canvasSize,
+      height: img.naturalHeight || canvasSize,
     };
   } catch {
     if (drewDirectly) throw new Error('Unexpected canvas failure');
@@ -501,15 +527,34 @@ async function extractPixelsAndBytes(
   const blob = new Blob([blobCopy.buffer], { type: resp.data.mimeType });
   const bitmap = await createImageBitmap(blob);
   try {
-    ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-    const imageData = ctx.getImageData(0, 0, targetW, targetH);
+    const bmpMinDim = Math.min(bitmap.width, bitmap.height);
+    const bmpCanvasSize = Math.min(
+      Math.max(256, targetInputSize),
+      Math.max(64, bmpMinDim),
+    );
+    canvas.width = bmpCanvasSize;
+    canvas.height = bmpCanvasSize;
+    const sx = Math.floor((bitmap.width - bmpMinDim) / 2);
+    const sy = Math.floor((bitmap.height - bmpMinDim) / 2);
+    ctx.drawImage(
+      bitmap,
+      sx,
+      sy,
+      bmpMinDim,
+      bmpMinDim,
+      0,
+      0,
+      bmpCanvasSize,
+      bmpCanvasSize,
+    );
+    const imageData = ctx.getImageData(0, 0, bmpCanvasSize, bmpCanvasSize);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     return {
       imageData,
       rawBytes,
       jpegCropBase64: dataUrl.split(',')[1],
-      width: bitmap.width || targetW,
-      height: bitmap.height || targetH,
+      width: bitmap.width || bmpCanvasSize,
+      height: bitmap.height || bmpCanvasSize,
     };
   } finally {
     bitmap.close();
@@ -840,8 +885,9 @@ async function analyzeImage(img: HTMLImageElement): Promise<void> {
   scannedSrcByImage.set(img, src);
 
   try {
+    const inputSize = resolveManifestInputSize(currentSettings);
     const { imageData, rawBytes, jpegCropBase64, width, height } =
-      await extractPixelsAndBytes(img, src);
+      await extractPixelsAndBytes(img, src, inputSize);
 
     const provenance = rawBytes
       ? await inspectLocalProvenance(rawBytes)
@@ -853,6 +899,7 @@ async function analyzeImage(img: HTMLImageElement): Promise<void> {
       currentSettings.modelTier,
       baselineForensic.mediaType,
       baselineForensic.signals,
+      inputSize,
     );
     const forensic = onnxForensic ?? baselineForensic;
 
@@ -931,10 +978,12 @@ async function sampleTrackedVideo(tracker: VideoTracker): Promise<void> {
 
   tracker.sampling = true;
   try {
+    const inputSize = resolveManifestInputSize(currentSettings);
     const result = await sampleVideoKeyframe(
       tracker.video,
       tracker.samples.length + 1,
       currentSettings.modelTier,
+      inputSize,
     );
     if (!result) return;
 

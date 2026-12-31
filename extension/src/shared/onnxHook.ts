@@ -58,6 +58,7 @@ export interface CachedOnnxModel {
   version: string;
   filename: string;
   sha256: string;
+  inputSize?: number;
   downloadedAt: number;
   bytes: ArrayBuffer;
 }
@@ -117,22 +118,34 @@ export async function clearOnnxModelCache(): Promise<void> {
   }
 }
 
+export const DEFAULT_MODEL_INPUT_SIZE = 224;
+
 /**
- * Converts RGBA ImageData into ImageNet-normalized NCHW Float32Array [1, 3, 224, 224]
- * matching the exported ONNX checkpoint signature (`imacheck-lite-v1.0.0.onnx` / standard).
+ * Converts RGBA ImageData into an aspect-preserving center-square-cropped,
+ * ImageNet-normalized NCHW Float32Array [1, 3, inputSize, inputSize]
+ * matching the exported ONNX checkpoint signature (default 224).
  */
-export function imageDataToNchwTensor(imageData: ImageData): Float32Array {
+export function imageDataToNchwTensor(
+  imageData: ImageData,
+  inputSize = DEFAULT_MODEL_INPUT_SIZE,
+): Float32Array {
   const { width, height, data } = imageData;
-  const targetSize = 224;
+  const targetSize = Math.max(32, Math.round(inputSize || DEFAULT_MODEL_INPUT_SIZE));
+  const minDim = Math.min(width, height);
+  const cropX = Math.floor((width - minDim) / 2);
+  const cropY = Math.floor((height - minDim) / 2);
+
   const out = new Float32Array(3 * targetSize * targetSize);
   const mean = [0.485, 0.456, 0.406];
   const std = [0.229, 0.224, 0.225];
   const planeSize = targetSize * targetSize;
 
   for (let y = 0; y < targetSize; y++) {
-    const sy = Math.min(height - 1, Math.floor((y * height) / targetSize));
+    const sy =
+      cropY + Math.min(minDim - 1, Math.floor((y * minDim) / targetSize));
     for (let x = 0; x < targetSize; x++) {
-      const sx = Math.min(width - 1, Math.floor((x * width) / targetSize));
+      const sx =
+        cropX + Math.min(minDim - 1, Math.floor((x * minDim) / targetSize));
       const p = (sy * width + sx) * 4;
       const dst = y * targetSize + x;
       out[dst] = (data[p] / 255 - mean[0]) / std[0];
@@ -183,6 +196,7 @@ function decodeMediaTypeLogits(
 let cachedSession: {
   tier: ModelTier;
   version: string;
+  inputSize: number;
   session: OrtSessionLike;
 } | null = null;
 
@@ -196,6 +210,7 @@ export async function tryRunOnnxHook(
   tier: ModelTier,
   fallbackMediaType: MediaType,
   fallbackSignals: ForensicResult['signals'],
+  manifestInputSize?: number,
 ): Promise<ForensicResult | null> {
   const ort = (globalThis as unknown as { ort?: OrtGlobalLike }).ort;
   if (!ort || !ort.InferenceSession || !ort.Tensor) {
@@ -219,12 +234,30 @@ export async function tryRunOnnxHook(
       const session = await ort.InferenceSession.create(model.bytes, {
         executionProviders: ['webgpu', 'wasm'],
       });
-      cachedSession = { tier, version: model.version, session };
+      const resolvedInputSize = Math.max(
+        32,
+        Math.round(model.inputSize ?? manifestInputSize ?? DEFAULT_MODEL_INPUT_SIZE),
+      );
+      cachedSession = {
+        tier,
+        version: model.version,
+        inputSize: resolvedInputSize,
+        session,
+      };
     }
 
-    const inputData = imageDataToNchwTensor(imageData);
+    const inputSize = Math.max(
+      32,
+      Math.round(manifestInputSize ?? cachedSession.inputSize ?? DEFAULT_MODEL_INPUT_SIZE),
+    );
+    const inputData = imageDataToNchwTensor(imageData, inputSize);
     const inputName = cachedSession.session.inputNames[0] ?? 'input';
-    const tensor = new ort.Tensor('float32', inputData, [1, 3, 224, 224]);
+    const tensor = new ort.Tensor('float32', inputData, [
+      1,
+      3,
+      inputSize,
+      inputSize,
+    ]);
     const outputs = await cachedSession.session.run({ [inputName]: tensor });
 
     const outNames = cachedSession.session.outputNames;

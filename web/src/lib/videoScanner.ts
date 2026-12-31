@@ -148,6 +148,7 @@ export async function analyzeVideoLocally(options: {
       modelTier,
       modelVersion,
       sourceMode: 'upload',
+      multiCrop: false,
     });
 
     inferenceEngine = frameEval.inferenceEngine;

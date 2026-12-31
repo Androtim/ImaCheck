@@ -13,10 +13,214 @@ import { downloadGcsFileAtomic, fetchGcsObject, parseGsUri } from './gcs.js';
 const DEFAULT_TEACHER_INPUT_SIZE = 256;
 const DEFAULT_TEACHER_VERSION = '2.0.0';
 const DEFAULT_TEACHER_ARCH = 'convnext_small-multihead-int8-onnx';
+const DEFAULT_MAX_NATIVE_CROPS = 4;
+const BLANK_PATCH_ENERGY_THRESHOLD = 0.004;
+
+function l2NormalizeArray(vec) {
+  const len = vec.length;
+  const out = new Array(len);
+  let normSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = Number.isFinite(vec[i]) ? Number(vec[i]) : 0;
+    out[i] = v;
+    normSq += v * v;
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm > 1e-12) {
+    const inv = 1 / norm;
+    for (let i = 0; i < len; i++) {
+      out[i] *= inv;
+    }
+  }
+  return out;
+}
+
+function boxIoU(a, b, size) {
+  const x1 = Math.max(a.left, b.left);
+  const y1 = Math.max(a.top, b.top);
+  const x2 = Math.min(a.left + size, b.left + size);
+  const y2 = Math.min(a.top + size, b.top + size);
+  if (x2 <= x1 || y2 <= y1) return 0;
+  const inter = (x2 - x1) * (y2 - y1);
+  const union = 2 * size * size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function buildNativeCropCandidates(width, height, targetSize) {
+  const maxLeft = Math.max(0, width - targetSize);
+  const maxTop = Math.max(0, height - targetSize);
+  const clampLeft = (v) => Math.max(0, Math.min(maxLeft, Math.round(v)));
+  const clampTop = (v) => Math.max(0, Math.min(maxTop, Math.round(v)));
+
+  const raw = [];
+  const add = (left, top) => {
+    raw.push({ left: clampLeft(left), top: clampTop(top) });
+  };
+
+  // 1. Exact center
+  add((width - targetSize) * 0.5, (height - targetSize) * 0.5);
+
+  // 2. 4 inner quadrants (25% / 75% centers)
+  for (const fx of [0.25, 0.75]) {
+    for (const fy of [0.25, 0.75]) {
+      add(width * fx - targetSize * 0.5, height * fy - targetSize * 0.5);
+    }
+  }
+
+  // 3. Aspect-aware grid sampling along both axes (covers tall 9:16 & wide 16:9 thoroughly)
+  const cols = width >= height * 1.4 ? 4 : 3;
+  const rows = height >= width * 1.4 ? 4 : 3;
+  for (let r = 0; r < rows; r++) {
+    const fy = rows === 1 ? 0.5 : 0.08 + (0.84 * r) / (rows - 1);
+    for (let c = 0; c < cols; c++) {
+      const fx = cols === 1 ? 0.5 : 0.08 + (0.84 * c) / (cols - 1);
+      add(maxLeft * fx, maxTop * fy);
+    }
+  }
+
+  // Deduplicate near-identical boxes (within 8px)
+  const deduped = [];
+  for (const cand of raw) {
+    const exists = deduped.some(
+      (d) => Math.abs(d.left - cand.left) <= 8 && Math.abs(d.top - cand.top) <= 8
+    );
+    if (!exists) deduped.push(cand);
+  }
+  return deduped;
+}
+
+function scorePatchEnergyOnProxy(proxyGray, proxyW, proxyH, origW, origH, box, targetSize) {
+  const sx0 = Math.max(0, Math.min(proxyW - 1, Math.floor((box.left / origW) * proxyW)));
+  const sy0 = Math.max(0, Math.min(proxyH - 1, Math.floor((box.top / origH) * proxyH)));
+  const sx1 = Math.max(
+    sx0 + 1,
+    Math.min(proxyW, Math.ceil(((box.left + targetSize) / origW) * proxyW))
+  );
+  const sy1 = Math.max(
+    sy0 + 1,
+    Math.min(proxyH, Math.ceil(((box.top + targetSize) / origH) * proxyH))
+  );
+
+  let sum = 0;
+  let sumSq = 0;
+  let gradSum = 0;
+  let gradCount = 0;
+  let count = 0;
+
+  for (let y = sy0; y < sy1; y++) {
+    const rowOff = y * proxyW;
+    for (let x = sx0; x < sx1; x++) {
+      const v = proxyGray[rowOff + x] / 255;
+      sum += v;
+      sumSq += v * v;
+      count++;
+      if (x + 1 < sx1) {
+        gradSum += Math.abs(v - proxyGray[rowOff + x + 1] / 255);
+        gradCount++;
+      }
+      if (y + 1 < sy1) {
+        gradSum += Math.abs(v - proxyGray[(y + 1) * proxyW + x] / 255);
+        gradCount++;
+      }
+    }
+  }
+
+  if (count === 0) return 0;
+  const mean = sum / count;
+  const variance = Math.max(0, sumSq / count - mean * mean);
+  const std = Math.sqrt(variance);
+  const meanGrad = gradCount > 0 ? gradSum / gradCount : 0;
+  return meanGrad + 0.5 * std;
+}
+
+/**
+ * Selects up to `maxNativeCrops` native 1:1 targetSize x targetSize crop boxes ranked by
+ * pixel gradient/variance detail energy while skipping blank/solid borders and avoiding heavy overlap.
+ */
+async function selectNativeCropBoxes(nodeBuf, origW, origH, targetSize, maxNativeCrops) {
+  if (
+    maxNativeCrops <= 0 ||
+    Math.min(origW, origH) < targetSize ||
+    Math.max(origW, origH) <= targetSize * 1.15
+  ) {
+    return [];
+  }
+
+  const centerBox = {
+    left: Math.max(0, Math.floor((origW - targetSize) / 2)),
+    top: Math.max(0, Math.floor((origH - targetSize) / 2)),
+  };
+
+  if (maxNativeCrops === 1) {
+    return [centerBox];
+  }
+
+  // Lightweight grayscale proxy (~<=64KB) for fast gradient + variance detail scoring
+  const { data: proxyGray, info: proxyInfo } = await sharp(nodeBuf)
+    .rotate()
+    .resize(256, 256, { fit: 'inside', withoutEnlargement: true })
+    .grayscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const candidates = buildNativeCropCandidates(origW, origH, targetSize);
+  const cx = (origW - targetSize) * 0.5;
+  const cy = (origH - targetSize) * 0.5;
+  const maxDist = Math.hypot(cx, cy) || 1;
+
+  const scored = candidates.map((box) => {
+    const energy = scorePatchEnergyOnProxy(
+      proxyGray,
+      proxyInfo.width,
+      proxyInfo.height,
+      origW,
+      origH,
+      box,
+      targetSize
+    );
+    const centerBias = 1 - Math.hypot(box.left - cx, box.top - cy) / maxDist;
+    return { ...box, energy, centerBias };
+  });
+
+  // Prefer non-blank patches when any detailed region exists; otherwise fall back to all candidates
+  const detailed = scored.filter((c) => c.energy >= BLANK_PATCH_ENERGY_THRESHOLD);
+  const pool = detailed.length > 0 ? detailed : scored;
+
+  pool.sort((a, b) => {
+    if (Math.abs(b.energy - a.energy) > 1e-6) return b.energy - a.energy;
+    return b.centerBias - a.centerBias;
+  });
+
+  const selected = [];
+  // Pass 1: strictly non-overlapping / well-spaced patches (IoU <= 0.25)
+  for (const cand of pool) {
+    if (selected.length >= maxNativeCrops) break;
+    const overlaps = selected.some((s) => boxIoU(s, cand, targetSize) > 0.25);
+    if (!overlaps) {
+      selected.push({ left: cand.left, top: cand.top, energy: cand.energy });
+    }
+  }
+
+  // Pass 2: if fewer than 2 patches were picked and detailed candidates remain, allow modest overlap (IoU <= 0.45)
+  if (selected.length < Math.min(2, maxNativeCrops)) {
+    for (const cand of pool) {
+      if (selected.length >= maxNativeCrops) break;
+      const already = selected.some((s) => s.left === cand.left && s.top === cand.top);
+      if (already) continue;
+      const overlaps = selected.some((s) => boxIoU(s, cand, targetSize) > 0.45);
+      if (!overlaps) {
+        selected.push({ left: cand.left, top: cand.top, energy: cand.energy });
+      }
+    }
+  }
+
+  return selected.length > 0 ? selected : [centerBox];
+}
 
 /**
  * Decodes an encoded JPEG/PNG/WebP/AVIF image buffer strictly in RAM via sharp,
- * resizes to targetSize x targetSize, and converts to an ImageNet-normalized NCHW Float32 ort.Tensor.
+ * resizes with aspect-preserving center cover to targetSize x targetSize, and converts
+ * to an ImageNet-normalized NCHW Float32 ort.Tensor.
  * Works dynamically for 224 (local-lite), 256 (cloud-teacher), or any valid square input size.
  */
 export async function preprocessImageBufferToTensor(imageBytes, targetSize = ONNX_INPUT_SIZE) {
@@ -28,12 +232,58 @@ export async function preprocessImageBufferToTensor(imageBytes, targetSize = ONN
   const rgbaBuf = await sharp(nodeBuf)
     .rotate()
     .ensureAlpha()
-    .resize(size, size, { fit: 'cover' })
+    .resize(size, size, { fit: 'cover', position: 'centre' })
     .raw()
     .toBuffer();
 
   const nchw = rgbaToNchwFloat32(rgbaBuf, size, size, size);
   return new ort.Tensor('float32', nchw, [1, 3, size, size]);
+}
+
+/**
+ * Builds View 0 (aspect-preserving global center-cover tensor) plus up to `maxNativeCrops`
+ * 1:1 native-resolution pixel patch tensors (ZERO downscaling!) for high-res, portrait (9:16),
+ * and landscape (16:9) images.
+ */
+export async function extractMultiCropTensors(
+  imageBytes,
+  targetSize = ONNX_INPUT_SIZE,
+  { maxNativeCrops = DEFAULT_MAX_NATIVE_CROPS } = {}
+) {
+  const size = Number.isInteger(targetSize) && targetSize >= 32 ? targetSize : ONNX_INPUT_SIZE;
+  const nodeBuf = Buffer.isBuffer(imageBytes)
+    ? imageBytes
+    : Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
+
+  const meta = await sharp(nodeBuf).metadata();
+  const rotated = typeof meta.orientation === 'number' && meta.orientation >= 5 && meta.orientation <= 8;
+  const origW = Number(rotated ? meta.height : meta.width) || size;
+  const origH = Number(rotated ? meta.width : meta.height) || size;
+
+  // View 0: Aspect-preserving square center-cover global view (NEVER stretches aspect ratio)
+  const globalTensor = await preprocessImageBufferToTensor(nodeBuf, size);
+
+  // Views 1..N: Native 1:1 pixel resolution patches (ZERO downscaling)
+  const nativeBoxes = await selectNativeCropBoxes(nodeBuf, origW, origH, size, maxNativeCrops);
+  const nativeTensors = [];
+
+  for (const box of nativeBoxes) {
+    const patchRgba = await sharp(nodeBuf)
+      .rotate()
+      .extract({ left: box.left, top: box.top, width: size, height: size })
+      .ensureAlpha()
+      .raw()
+      .toBuffer();
+    const nchw = rgbaToNchwFloat32(patchRgba, size, size, size);
+    nativeTensors.push(new ort.Tensor('float32', nchw, [1, 3, size, size]));
+  }
+
+  return {
+    originalDimensions: { width: origW, height: origH },
+    globalTensor,
+    nativeTensors,
+    nativeBoxes,
+  };
 }
 
 /**
@@ -117,8 +367,8 @@ function extractTeacherMetadataFromManifest(manifest, fallbackVersion, fallbackS
  *    or downloaded asynchronously on startup from IMACHECK_TEACHER_GCS_URI to /tmp/imacheck-teacher.onnx
  *    without blocking Express app.listen / Cloud Run startup probes.
  *
- * When teacherSession is ready, inferFromImageBuffer() prefers Cloud Teacher automatically and
- * falls back smoothly to local-lite while downloading or if unconfigured.
+ * Uses Native-Resolution Multi-Crop Tiling (aspect-preserving global view + 1:1 native pixel patches)
+ * to preserve microscopic artifacts across arbitrary portrait (9:16), landscape (16:9), and high-res images.
  */
 export class OnnxInferenceEngine {
   constructor({
@@ -355,13 +605,8 @@ export class OnnxInferenceEngine {
   }
 
   async init() {
-    // Load local-lite eagerly (fast local disk, zero GCS dependency)
     await this.initLocal();
 
-    // Load Cloud Teacher:
-    // - If IMACHECK_TEACHER_LOCAL_PATH is configured, await local disk load directly.
-    // - If IMACHECK_TEACHER_GCS_URI is configured, kick off asynchronously so Cloud Run
-    //   startup probes pass immediately without waiting on GCS download.
     if (this.teacherLocalPath) {
       await this.startTeacherBackgroundLoad();
     } else if (this.teacherGcsUri) {
@@ -396,10 +641,7 @@ export class OnnxInferenceEngine {
     };
   }
 
-  async _runSession(session, imageBytes, { inputSize, version, modelTier, architecture, isTeacher }) {
-    const startedAt = Date.now();
-    const inputTensor = await preprocessImageBufferToTensor(imageBytes, inputSize);
-
+  async _runSingleTensor(session, inputTensor) {
     const inputName =
       Array.isArray(session.inputNames) && session.inputNames.length > 0
         ? session.inputNames[0]
@@ -416,11 +658,76 @@ export class OnnxInferenceEngine {
       return null;
     }
 
-    const aiLogit = Number(aiTensor.data[0]);
-    const mediaTypeLogits = mtTensor.data;
-    const rawEmbedding = embTensor.data;
+    return {
+      aiLogit: Number(aiTensor.data[0]),
+      mediaTypeLogits: Array.from(mtTensor.data, Number),
+      unitEmbedding: l2NormalizeArray(embTensor.data),
+    };
+  }
 
-    const decoded = decodeOnnxOutputs(aiLogit, mediaTypeLogits, rawEmbedding, version);
+  async _runSession(
+    session,
+    imageBytes,
+    { inputSize, version, modelTier, architecture, isTeacher, maxNativeCrops = DEFAULT_MAX_NATIVE_CROPS }
+  ) {
+    const startedAt = Date.now();
+    const { originalDimensions, globalTensor, nativeTensors } = await extractMultiCropTensors(
+      imageBytes,
+      inputSize,
+      { maxNativeCrops }
+    );
+
+    const globalRaw = await this._runSingleTensor(session, globalTensor);
+    if (!globalRaw) return null;
+
+    const nativeRaws = [];
+    for (const patchTensor of nativeTensors) {
+      const patchRaw = await this._runSingleTensor(session, patchTensor);
+      if (patchRaw) nativeRaws.push(patchRaw);
+    }
+
+    const nativeResolutionCrops = nativeRaws.length;
+    const cropCount = 1 + nativeResolutionCrops;
+    const multiCropApplied = nativeResolutionCrops > 0;
+
+    let fusedAiLogit = globalRaw.aiLogit;
+    let fusedMtLogits = globalRaw.mediaTypeLogits;
+    let fusedEmbedding = globalRaw.unitEmbedding;
+
+    if (multiCropApplied) {
+      // Fuse ai_logit: 0.45 * global + 0.55 * mean(nativePatches)
+      let nativeAiSum = 0;
+      for (const p of nativeRaws) nativeAiSum += p.aiLogit;
+      const nativeAiMean = nativeAiSum / nativeResolutionCrops;
+      fusedAiLogit = 0.45 * globalRaw.aiLogit + 0.55 * nativeAiMean;
+
+      // Fuse media_type_logits: 0.60 * global + 0.40 * mean(nativePatches)
+      const mtLen = globalRaw.mediaTypeLogits.length;
+      fusedMtLogits = new Array(mtLen);
+      for (let c = 0; c < mtLen; c++) {
+        let patchMtSum = 0;
+        for (const p of nativeRaws) {
+          patchMtSum += Number(p.mediaTypeLogits[c] ?? 0);
+        }
+        fusedMtLogits[c] =
+          0.6 * Number(globalRaw.mediaTypeLogits[c] ?? 0) +
+          0.4 * (patchMtSum / nativeResolutionCrops);
+      }
+
+      // Fuse embedding: mean of L2-normalized crop embeddings, then re-L2-normalize to unit length
+      const embLen = globalRaw.unitEmbedding.length;
+      const meanEmb = new Array(embLen).fill(0);
+      for (let i = 0; i < embLen; i++) {
+        let s = globalRaw.unitEmbedding[i];
+        for (const p of nativeRaws) {
+          s += Number(p.unitEmbedding[i] ?? 0);
+        }
+        meanEmb[i] = s / cropCount;
+      }
+      fusedEmbedding = l2NormalizeArray(meanEmb);
+    }
+
+    const decoded = decodeOnnxOutputs(fusedAiLogit, fusedMtLogits, fusedEmbedding, version);
 
     return {
       aiProbability: decoded.prediction.aiProbability,
@@ -433,17 +740,22 @@ export class OnnxInferenceEngine {
       modelTier,
       architecture: architecture || null,
       inputSize,
+      cropCount,
+      nativeResolutionCrops,
+      originalDimensions,
+      multiCropApplied,
       provider: 'onnxruntime-node',
       latencyMs: Math.max(1, Date.now() - startedAt),
     };
   }
 
   /**
-   * Runs real neural network inference strictly in RAM from encoded JPEG/PNG/WebP/AVIF bytes.
+   * Runs real neural network inference strictly in RAM from encoded JPEG/PNG/WebP/AVIF bytes
+   * with Native-Resolution Multi-Crop Tiling.
    * Prefers Cloud Teacher (e.g. 256x256) when loaded; falls back smoothly to Local Lite (224x224)
    * while downloading or if unconfigured. Returns null if no ONNX model is available or image bytes are invalid.
    */
-  async inferFromImageBuffer(imageBytes) {
+  async inferFromImageBuffer(imageBytes, { maxNativeCrops = DEFAULT_MAX_NATIVE_CROPS } = {}) {
     if (this.teacherLoaded && this.teacherSession) {
       try {
         const teacherRes = await this._runSession(this.teacherSession, imageBytes, {
@@ -452,6 +764,7 @@ export class OnnxInferenceEngine {
           modelTier: 'cloud-teacher',
           architecture: this.teacherArchitecture || DEFAULT_TEACHER_ARCH,
           isTeacher: true,
+          maxNativeCrops,
         });
         if (teacherRes) return teacherRes;
       } catch {
@@ -471,6 +784,7 @@ export class OnnxInferenceEngine {
         modelTier: 'local-lite',
         architecture: this.architecture || 'mobilenet_v3_small-multihead-fp32-onnx',
         isTeacher: false,
+        maxNativeCrops,
       });
     } catch {
       // Gracefully fall back if bytes cannot be decoded by sharp (e.g. truncated/synthetic bytes)

@@ -34,6 +34,7 @@ export async function sampleVideoKeyframe(
   video: HTMLVideoElement,
   frameIndex: number,
   modelTier: ModelTier,
+  inputSize = 224,
 ): Promise<{
   sample: VideoFrameSample;
   forensic: ForensicResult;
@@ -43,27 +44,37 @@ export async function sampleVideoKeyframe(
     return null;
   }
 
-  const targetW = Math.min(256, Math.max(96, video.videoWidth));
-  const targetH = Math.min(
-    256,
-    Math.max(96, Math.round((video.videoHeight / video.videoWidth) * targetW)),
-  );
+  const minDim = Math.min(video.videoWidth, video.videoHeight);
+  const sx = Math.floor((video.videoWidth - minDim) / 2);
+  const sy = Math.floor((video.videoHeight - minDim) / 2);
+  const canvasSize = Math.min(Math.max(256, inputSize), Math.max(96, minDim));
 
   const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
+  canvas.width = canvasSize;
+  canvas.height = canvasSize;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
 
   try {
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-    const imageData = ctx.getImageData(0, 0, targetW, targetH);
+    ctx.drawImage(
+      video,
+      sx,
+      sy,
+      minDim,
+      minDim,
+      0,
+      0,
+      canvasSize,
+      canvasSize,
+    );
+    const imageData = ctx.getImageData(0, 0, canvasSize, canvasSize);
     const baseline = scoreImageForensics(imageData);
     const onnx = await tryRunOnnxHook(
       imageData,
       modelTier,
       baseline.mediaType,
       baseline.signals,
+      inputSize,
     );
     const forensic = onnx ?? baseline;
 

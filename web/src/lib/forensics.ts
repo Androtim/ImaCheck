@@ -47,6 +47,9 @@ export interface LocalAnalysisBundle {
   forensicMetrics: ForensicSignalMetric[];
   inferenceEngine: 'onnx' | 'fallback';
   engineLabel: string;
+  cropCount?: number;
+  nativeResolutionCrops?: number;
+  originalDimensions: { width: number; height: number };
   evidenceDiscrepancy: boolean;
   sourceMode: 'upload' | 'camera';
   analyzedAtMs: number;
@@ -392,6 +395,9 @@ export interface FrameAnalysisOutput {
   metrics: ForensicSignalMetric[];
   inferenceEngine: 'onnx' | 'fallback';
   engineLabel: string;
+  cropCount?: number;
+  nativeResolutionCrops?: number;
+  originalDimensions: { width: number; height: number };
   latencyMs: number;
 }
 
@@ -403,6 +409,12 @@ export async function analyzeRgbaFrame(options: {
   modelVersion: string;
   sourceMode: 'upload' | 'camera';
   hintPhotoOfScreen?: boolean;
+  multiCrop?: boolean;
+  nativeSource?: {
+    source: CanvasImageSource;
+    width: number;
+    height: number;
+  };
 }): Promise<FrameAnalysisOutput> {
   const started = performance.now();
   const {
@@ -413,6 +425,8 @@ export async function analyzeRgbaFrame(options: {
     modelVersion,
     sourceMode,
     hintPhotoOfScreen = false,
+    multiCrop = true,
+    nativeSource,
   } = options;
 
   const features = extractLightweightImageFeatures(rgba, width, height);
@@ -435,7 +449,10 @@ export async function analyzeRgbaFrame(options: {
   );
 
   // Attempt real onnxruntime-web inference when weights are downloaded in Cache API
-  const onnxResult = await runLocalOnnxInference(rgba, width, height, modelTier);
+  const onnxResult = await runLocalOnnxInference(rgba, width, height, modelTier, {
+    multiCrop,
+    nativeSource,
+  });
   if (onnxResult) {
     const resolvedMediaType: MediaType = hintPhotoOfScreen
       ? 'photo_of_screen'
@@ -461,6 +478,9 @@ export async function analyzeRgbaFrame(options: {
       metrics: fallback.metrics,
       inferenceEngine: 'onnx',
       engineLabel: `Local ${tierTitle} (${cleanVer})`,
+      cropCount: onnxResult.cropCount,
+      nativeResolutionCrops: onnxResult.nativeResolutionCrops,
+      originalDimensions: onnxResult.originalDimensions,
       latencyMs: onnxResult.latencyMs,
     };
   }
@@ -471,6 +491,10 @@ export async function analyzeRgbaFrame(options: {
     metrics: fallback.metrics,
     inferenceEngine: 'fallback',
     engineLabel: 'Local fallback',
+    originalDimensions: {
+      width: nativeSource?.width ?? width,
+      height: nativeSource?.height ?? height,
+    },
     latencyMs: Math.max(1, Math.round(performance.now() - started)),
   };
 }
@@ -525,6 +549,12 @@ export async function analyzeImageLocally(options: {
     modelVersion,
     sourceMode,
     hintPhotoOfScreen,
+    multiCrop: true,
+    nativeSource: {
+      source: img,
+      width: naturalWidth,
+      height: naturalHeight,
+    },
   });
 
   const verdict = combineVerdict(provenance, frameRes.localMl);
@@ -559,6 +589,9 @@ export async function analyzeImageLocally(options: {
     forensicMetrics: frameRes.metrics,
     inferenceEngine: frameRes.inferenceEngine,
     engineLabel: frameRes.engineLabel,
+    cropCount: frameRes.cropCount,
+    nativeResolutionCrops: frameRes.nativeResolutionCrops,
+    originalDimensions: frameRes.originalDimensions,
     evidenceDiscrepancy,
     sourceMode,
     analyzedAtMs: Date.now(),

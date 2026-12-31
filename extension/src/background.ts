@@ -192,10 +192,14 @@ interface RawManifestPayload {
   liteFilename?: string;
   liteSizeMb?: number;
   liteSha256?: string;
+  liteInputSize?: number;
   standardUrl?: string;
   standardFilename?: string;
   standardSizeMb?: number;
   standardSha256?: string;
+  standardInputSize?: number;
+  inputSize?: number;
+  input_size?: number;
   models?: {
     lite?: {
       filename?: string;
@@ -204,6 +208,8 @@ interface RawManifestPayload {
       size_mb?: number;
       sizeMb?: number;
       sha256?: string;
+      input_size?: number;
+      inputSize?: number;
     };
     standard?: {
       filename?: string;
@@ -212,6 +218,8 @@ interface RawManifestPayload {
       size_mb?: number;
       sizeMb?: number;
       sha256?: string;
+      input_size?: number;
+      inputSize?: number;
     };
   };
 }
@@ -249,6 +257,13 @@ function normalizeManifest(
       `imacheck-lite-v${latestVersion}.onnx`,
     liteSizeMb: json.liteSizeMb ?? liteNode?.sizeMb ?? liteNode?.size_mb ?? 12,
     liteSha256: json.liteSha256 ?? liteNode?.sha256 ?? '',
+    liteInputSize:
+      json.liteInputSize ??
+      liteNode?.inputSize ??
+      liteNode?.input_size ??
+      json.inputSize ??
+      json.input_size ??
+      224,
     standardUrl,
     standardFilename:
       json.standardFilename ??
@@ -257,6 +272,13 @@ function normalizeManifest(
     standardSizeMb:
       json.standardSizeMb ?? stdNode?.sizeMb ?? stdNode?.size_mb ?? 32,
     standardSha256: json.standardSha256 ?? stdNode?.sha256 ?? '',
+    standardInputSize:
+      json.standardInputSize ??
+      stdNode?.inputSize ??
+      stdNode?.input_size ??
+      json.inputSize ??
+      json.input_size ??
+      224,
     releaseNotes:
       json.releaseNotes ??
       json.release_notes ??
@@ -354,11 +376,15 @@ async function handleDownloadModel(
     );
   }
 
+  const inputSize =
+    tier === 'standard' ? manifest.standardInputSize : manifest.liteInputSize;
+
   await saveOnnxModelToCache({
     tier,
     version: manifest.latestVersion,
     filename,
     sha256: actualSha,
+    inputSize,
     downloadedAt: Date.now(),
     bytes,
   });

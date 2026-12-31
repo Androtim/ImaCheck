@@ -20,6 +20,7 @@ export interface ModelArtifactSpec {
   url: string;
   sizeMb: number;
   sha256: string;
+  inputSize?: number;
 }
 
 export interface ModelManifestInfo {
@@ -30,10 +31,12 @@ export interface ModelManifestInfo {
   liteFilename: string;
   liteSizeMb: number;
   liteSha256: string;
+  liteInputSize: number;
   standardUrl: string;
   standardFilename: string;
   standardSizeMb: number;
   standardSha256: string;
+  standardInputSize: number;
   releaseNotes: string;
 }
 

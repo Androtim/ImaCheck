@@ -18,6 +18,7 @@ import { MemoryStore } from '../backend/store.js';
 import {
   OnnxInferenceEngine,
   preprocessImageBufferToTensor,
+  extractMultiCropTensors,
   detectSessionInputSize,
 } from '../backend/onnxEngine.js';
 import { parseGsUri } from '../backend/gcs.js';
@@ -1265,5 +1266,158 @@ test('/models/* rejects path traversal (400/404) and streams missing large model
   assert.equal(missingJson.ok, false);
   assert.equal(missingJson.error, 'Model file not found');
 });
+
+test('Native-Resolution Multi-Crop Tiling preserves 9:16 (720x1280) and 16:9 (1280x720) native pixels, fuses logits/embeddings, and handles video & tiny-image modes', async (t) => {
+  // Helper: creates a textured RGB buffer with blank outer border and high-frequency checkerboard interior
+  async function makeTexturedPng(width, height) {
+    const raw = Buffer.alloc(width * height * 3);
+    const padX = Math.floor(width * 0.12);
+    const padY = Math.floor(height * 0.12);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 3;
+        const inInterior = x >= padX && x < width - padX && y >= padY && y < height - padY;
+        if (!inInterior) {
+          // Blank sky/border region
+          raw[idx] = 220;
+          raw[idx + 1] = 232;
+          raw[idx + 2] = 245;
+        } else {
+          // High-detail checkerboard + gradient texture
+          const checker = (((x >> 3) + (y >> 3)) & 1) === 0 ? 40 : 215;
+          raw[idx] = (checker + (x % 37)) & 0xff;
+          raw[idx + 1] = (255 - checker + (y % 29)) & 0xff;
+          raw[idx + 2] = ((x * 3 + y * 5) % 256) & 0xff;
+        }
+      }
+    }
+    return await sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  }
+
+  const verticalPng = await makeTexturedPng(720, 1280); // 9:16 portrait
+  const horizontalPng = await makeTexturedPng(1280, 720); // 16:9 landscape
+  const tinyPng = await sharp({
+    create: { width: 160, height: 160, channels: 4, background: { r: 90, g: 120, b: 150, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  // 1. Direct extractMultiCropTensors check on 9:16 vertical (720x1280) and 16:9 horizontal (1280x720)
+  const vCrops = await extractMultiCropTensors(verticalPng, 256, { maxNativeCrops: 4 });
+  assert.deepEqual(vCrops.originalDimensions, { width: 720, height: 1280 });
+  assert.deepEqual(vCrops.globalTensor.dims, [1, 3, 256, 256]);
+  assert.ok(vCrops.nativeTensors.length >= 2 && vCrops.nativeTensors.length <= 4);
+  for (const nt of vCrops.nativeTensors) {
+    assert.deepEqual(nt.dims, [1, 3, 256, 256]);
+  }
+  for (const box of vCrops.nativeBoxes) {
+    assert.ok(box.left >= 0 && box.left + 256 <= 720);
+    assert.ok(box.top >= 0 && box.top + 256 <= 1280);
+  }
+
+  const hCrops = await extractMultiCropTensors(horizontalPng, 256, { maxNativeCrops: 4 });
+  assert.deepEqual(hCrops.originalDimensions, { width: 1280, height: 720 });
+  assert.deepEqual(hCrops.globalTensor.dims, [1, 3, 256, 256]);
+  assert.ok(hCrops.nativeTensors.length >= 2 && hCrops.nativeTensors.length <= 4);
+  for (const box of hCrops.nativeBoxes) {
+    assert.ok(box.left >= 0 && box.left + 256 <= 1280);
+    assert.ok(box.top >= 0 && box.top + 256 <= 720);
+  }
+
+  // 2. Wire deterministic multi-crop ONNX session (View 0 returns logit 0.5, native patches return logit 2.5)
+  let callIndex = 0;
+  const multiCropEngine = new OnnxInferenceEngine({ modelsDir: os.tmpdir() });
+  multiCropEngine.teacherLoaded = true;
+  multiCropEngine.teacherStatus = 'ready';
+  multiCropEngine.teacherModelVersion = '2.0.0';
+  multiCropEngine.teacherInputSize = 256;
+  multiCropEngine.teacherArchitecture = 'convnext_small-multihead-int8-onnx';
+  multiCropEngine.teacherSession = {
+    inputNames: ['input'],
+    outputNames: ['ai_logit', 'media_type_logits', 'embedding'],
+    async run(feeds) {
+      assert.deepEqual(feeds.input.dims, [1, 3, 256, 256]);
+      const idx = callIndex++;
+      const isGlobal = idx === 0;
+      const emb = new Float32Array(64);
+      for (let i = 0; i < 64; i++) {
+        emb[i] = isGlobal ? Math.cos(i * 0.2) : Math.sin(i * 0.2 + idx * 0.1);
+      }
+      return {
+        ai_logit: { data: new Float32Array([isGlobal ? 0.5 : 2.5]) },
+        media_type_logits: {
+          data: new Float32Array(
+            isGlobal ? [3.0, 0.2, 0.1, 0.0, -0.5] : [1.0, 0.5, 0.1, 0.8, -0.2]
+          ),
+        },
+        embedding: { data: emb },
+      };
+    },
+  };
+
+  // Verify 9:16 vertical via engine (single-image maxNativeCrops=4)
+  callIndex = 0;
+  const vPred = await multiCropEngine.inferFromImageBuffer(new Uint8Array(verticalPng));
+  assert.ok(vPred);
+  assert.deepEqual(vPred.originalDimensions, { width: 720, height: 1280 });
+  assert.equal(vPred.multiCropApplied, true);
+  assert.ok(vPred.nativeResolutionCrops >= 2 && vPred.nativeResolutionCrops <= 4);
+  assert.equal(vPred.cropCount, 1 + vPred.nativeResolutionCrops);
+  // Exact logit fusion check: 0.45 * 0.5 + 0.55 * 2.5 = 1.60 -> sigmoid(1.60)
+  const expectedFusedProb = 1 / (1 + Math.exp(-(0.45 * 0.5 + 0.55 * 2.5)));
+  assert.ok(Math.abs(vPred.aiProbability - expectedFusedProb) < 1e-6);
+  assert.equal(vPred.embedding.length, 64);
+  const vNorm = Math.sqrt(vPred.embedding.reduce((s, x) => s + x * x, 0));
+  assert.ok(Math.abs(vNorm - 1.0) < 1e-5, `Expected unit-norm fused embedding, got ${vNorm}`);
+
+  // Verify 16:9 horizontal via POST /api/deep-check
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    onnxEngine: multiCropEngine,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  callIndex = 0;
+  const hRes = await api(baseUrl, '/api/deep-check', {
+    method: 'POST',
+    body: {
+      imageBase64: `data:image/png;base64,${horizontalPng.toString('base64')}`,
+      filename: 'landscape-16x9.png',
+      consentConfirmed: true,
+    },
+  });
+  assert.equal(hRes.status, 200);
+  assert.deepEqual(hRes.json.ml.originalDimensions, { width: 1280, height: 720 });
+  assert.equal(hRes.json.ml.multiCropApplied, true);
+  assert.ok(hRes.json.ml.cropCount > 1);
+  assert.ok(hRes.json.ml.nativeResolutionCrops >= 1);
+  assert.ok(Number.isFinite(hRes.json.ml.aiProbability));
+  assert.ok(Math.abs(hRes.json.ml.baseAiProbability - expectedFusedProb) < 1e-6);
+
+  // Verify video mode uses maxNativeCrops=1 (1 global + 1 center native patch => cropCount=2)
+  callIndex = 0;
+  const vVideoPred = await multiCropEngine.inferFromImageBuffer(new Uint8Array(horizontalPng), {
+    maxNativeCrops: 1,
+  });
+  assert.equal(vVideoPred.cropCount, 2);
+  assert.equal(vVideoPred.nativeResolutionCrops, 1);
+  assert.equal(vVideoPred.multiCropApplied, true);
+
+  // Verify tiny image (160x160 <= 256) gracefully falls back to 1 aspect-preserved view
+  callIndex = 0;
+  const tinyPred = await multiCropEngine.inferFromImageBuffer(new Uint8Array(tinyPng));
+  assert.deepEqual(tinyPred.originalDimensions, { width: 160, height: 160 });
+  assert.equal(tinyPred.cropCount, 1);
+  assert.equal(tinyPred.nativeResolutionCrops, 0);
+  assert.equal(tinyPred.multiCropApplied, false);
+});
+
 
 

@@ -83,6 +83,8 @@ export interface DeepCheckApiResponse {
   engineLabel?: string;
   engineTier?: string;
   engineVersion?: string;
+  cropCount?: number;
+  nativeResolutionCrops?: number;
   quotaRemaining?: number;
   latencyMs?: number;
   error?: string;
@@ -191,6 +193,8 @@ export async function requestDeepCheck(params: {
         teacherModelVersion?: string | null;
         modelTier?: string;
         architecture?: string | null;
+        cropCount?: number;
+        nativeResolutionCrops?: number;
       };
       synthId?: {
         detected?: boolean;
@@ -236,6 +240,11 @@ export async function requestDeepCheck(params: {
       engineTier: rawTier,
       engineVersion: rawVersion,
       engineLabel: formatDeepCheckEngineLabel(rawTier, rawVersion),
+      cropCount: typeof data.ml?.cropCount === 'number' ? data.ml.cropCount : undefined,
+      nativeResolutionCrops:
+        typeof data.ml?.nativeResolutionCrops === 'number'
+          ? data.ml.nativeResolutionCrops
+          : undefined,
       quotaRemaining: typeof data.quotaRemaining === 'number' ? data.quotaRemaining : undefined,
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : Math.round(performance.now() - started),
       result: {
