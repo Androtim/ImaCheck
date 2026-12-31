@@ -380,7 +380,7 @@ private fun ModelManagerScreen(
 ) {
     val scope = rememberCoroutineScope()
     var manifest by remember { mutableStateOf<ModelManifestInfo?>(null) }
-    var statusMsg by remember { mutableStateOf("Built-in forensic scorer + C2PA/PNG checker ready offline.") }
+    var statusMsg by remember { mutableStateOf("Bundled ONNX Lite v1.0.0 + C2PA/PNG checker ready offline.") }
     var busy by remember { mutableStateOf(false) }
 
     val showBanner = app.detectorEngine.shouldShowSmartUpdateBanner(prefs, manifest)

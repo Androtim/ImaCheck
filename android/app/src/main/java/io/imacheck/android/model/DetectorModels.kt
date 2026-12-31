@@ -21,7 +21,7 @@ enum class ModelTier(
     val fileName: String,
     val approxSizeMb: Int,
 ) {
-    LITE("lite", "Lite (~12 MB)", "imacheck_lite.onnx", 12),
+    LITE("lite", "Lite (4.2 MB)", "imacheck_lite.onnx", 4),
     STANDARD("standard", "Standard (~32 MB)", "imacheck_standard.onnx", 32),
 }
 
@@ -114,10 +114,10 @@ data class AppPreferences(
     val modelTier: ModelTier = ModelTier.LITE,
     val useHardwareAcceleration: Boolean = true,
     val skipHomescreenGatekeeper: Boolean = true,
-    val deepCheckServerUrl: String = "https://api.imacheck.org/v1/deep-check",
+    val deepCheckServerUrl: String = DEFAULT_DEEP_CHECK_URL,
     val deepCheckConsentGranted: Boolean = false,
-    val modelManifestUrl: String = "https://models.imacheck.org/manifest.json",
-    val installedModelVersion: String? = null,
+    val modelManifestUrl: String = DEFAULT_MODEL_MANIFEST_URL,
+    val installedModelVersion: String? = BUNDLED_MODEL_VERSION,
     val lastModelCheckAtMs: Long = 0L,
     val lastUpdatePromptAtMs: Long = 0L,
     val dismissedUpdateVersion: String? = null,
@@ -125,6 +125,12 @@ data class AppPreferences(
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
 ) {
     companion object {
+        const val BUNDLED_MODEL_VERSION = "1.0.0"
+        const val DEFAULT_DEEP_CHECK_URL =
+            "https://imacheck-855271205467.europe-west1.run.app/api/deep-check"
+        const val DEFAULT_MODEL_MANIFEST_URL =
+            "https://imacheck-855271205467.europe-west1.run.app/api/models/manifest"
+
         val DEFAULT_ALLOWED_PACKAGES = setOf(
             "com.instagram.android",
             "com.twitter.android",

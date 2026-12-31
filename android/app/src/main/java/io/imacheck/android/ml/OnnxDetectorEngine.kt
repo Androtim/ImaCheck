@@ -92,9 +92,17 @@ class OnnxDetectorEngine(private val context: Context) {
         if (downloaded.exists() && downloaded.length() > 0L) {
             return downloaded.readBytes()
         }
-        return runCatching {
+        val directAsset = runCatching {
             context.assets.open("models/${tier.fileName}").use { it.readBytes() }
         }.getOrNull()
+        if (directAsset != null) return directAsset
+
+        if (tier == ModelTier.STANDARD) {
+            return runCatching {
+                context.assets.open("models/${ModelTier.LITE.fileName}").use { it.readBytes() }
+            }.getOrNull()
+        }
+        return null
     }
 
     /**
@@ -212,12 +220,7 @@ class OnnxDetectorEngine(private val context: Context) {
             val inputName = activeSession.inputNames.firstOrNull() ?: "input"
             OnnxTensor.createTensor(activeEnv, floatBuf, longArrayOf(1, 3, 224, 224)).use { tensor ->
                 activeSession.run(mapOf(inputName to tensor)).use { result ->
-                    val rawOut = result[0].value
-                    val logits: FloatArray = when (rawOut) {
-                        is Array<*> -> (rawOut.firstOrNull() as? FloatArray) ?: return null
-                        is FloatArray -> rawOut
-                        else -> return null
-                    }
+                    val logits = extractFloatArray(result[0].value) ?: return null
                     val aiProb = if (logits.size >= 2) {
                         val m = max(logits[0], logits[1])
                         val e0 = exp((logits[0] - m).toDouble())
@@ -226,11 +229,16 @@ class OnnxDetectorEngine(private val context: Context) {
                     } else {
                         (1.0 / (1.0 + exp(-logits[0].toDouble()))).toFloat()
                     }
+                    val neuralMediaType = if (result.size() > 1) {
+                        extractFloatArray(result[1].value)?.let { classifyMediaTypeFromLogits(it) }
+                    } else {
+                        null
+                    }
                     MlScoreResult(
                         engineName = "ONNX ${tier.displayName}",
                         aiProbability = aiProb.coerceIn(0f, 1f),
                         confidence = (0.55f + abs(aiProb - 0.5f) * 0.9f).coerceIn(0f, 1f),
-                        mediaType = mediaType,
+                        mediaType = neuralMediaType ?: mediaType,
                         delegateUsed = activeDelegate,
                         elapsedMs = System.currentTimeMillis() - startMs,
                     )
@@ -331,16 +339,7 @@ class OnnxDetectorEngine(private val context: Context) {
                     requestMethod = "GET"
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                ModelManifestInfo(
-                    latestVersion = json.getString("latestVersion"),
-                    updatesBehind = json.optInt("updatesBehind", 1),
-                    releaseNotes = json.optString("releaseNotes", "Updated ONNX weights."),
-                    liteUrl = json.optString("liteUrl", ""),
-                    liteSha256 = json.optString("liteSha256", ""),
-                    standardUrl = json.optString("standardUrl", ""),
-                    standardSha256 = json.optString("standardSha256", ""),
-                )
+                parseModelManifestJson(body, manifestUrl)
             }
         }
 
@@ -427,6 +426,103 @@ class OnnxDetectorEngine(private val context: Context) {
             val timeMet = prefs.lastUpdatePromptAtMs == 0L ||
                 (nowMs - prefs.lastUpdatePromptAtMs) >= SMART_UPDATE_INTERVAL_MS
             return updatesBehindMet || timeMet
+        }
+
+        /**
+         * Decodes the 5-class neural Media-Type head (`[1, 5]`):
+         * `0=photo, 1=screenshot_ui, 2=meme_text, 3=art_3d_game, 4=photo_of_screen (mapped to PHOTO)`.
+         */
+        fun classifyMediaTypeFromLogits(logits: FloatArray): MediaType? {
+            if (logits.size < 5) return null
+            var bestIdx = 0
+            var bestVal = logits[0]
+            for (i in 1 until 5) {
+                if (logits[i] > bestVal) {
+                    bestVal = logits[i]
+                    bestIdx = i
+                }
+            }
+            return when (bestIdx) {
+                0 -> MediaType.PHOTO
+                1 -> MediaType.SCREENSHOT_UI
+                2 -> MediaType.MEME
+                3 -> MediaType.GAME_3D
+                4 -> MediaType.PHOTO
+                else -> MediaType.PHOTO
+            }
+        }
+
+        /**
+         * Resolves relative manifest download paths (e.g. `/models/imacheck-lite-v1.0.0.onnx`)
+         * against the manifest URL's origin while preserving full `https://` URLs verbatim.
+         */
+        fun resolveManifestAssetUrl(manifestUrl: String, rawDownloadUrl: String): String {
+            val trimmed = rawDownloadUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed
+            return runCatching {
+                URL(URL(manifestUrl), trimmed).toString()
+            }.getOrDefault(trimmed)
+        }
+
+        /**
+         * Parses BOTH nested `/api/models/manifest` JSON (`lite: { version, downloadUrl, sha256, sequenceNumber }`,
+         * `standard: { ... }`, or under `models: { lite, standard }`) AND flat manifest JSON.
+         */
+        fun parseModelManifestJson(body: String, manifestUrl: String): ModelManifestInfo {
+            val json = JSONObject(body)
+            val modelsObj = json.optJSONObject("models")
+            val liteObj = json.optJSONObject("lite") ?: modelsObj?.optJSONObject("lite")
+            val stdObj = json.optJSONObject("standard") ?: modelsObj?.optJSONObject("standard")
+
+            val latestVersion = json.optString("latestVersion").ifBlank {
+                liteObj?.optString("version").orEmpty().ifBlank {
+                    stdObj?.optString("version").orEmpty().ifBlank {
+                        json.optString("version", AppPreferences.BUNDLED_MODEL_VERSION)
+                    }
+                }
+            }
+
+            val updatesBehind = when {
+                json.has("updatesBehind") -> json.optInt("updatesBehind", 1)
+                liteObj != null && liteObj.has("sequenceNumber") -> liteObj.optInt("sequenceNumber", 1)
+                json.has("sequenceNumber") -> json.optInt("sequenceNumber", 1)
+                else -> 1
+            }
+
+            val releaseNotes = json.optString("releaseNotes").ifBlank {
+                liteObj?.optString("releaseNotes").orEmpty()
+            }.ifBlank { "Updated ONNX weights." }
+
+            val rawLiteUrl = json.optString("liteUrl").ifBlank {
+                liteObj?.optString("downloadUrl").orEmpty()
+            }
+            val rawStdUrl = json.optString("standardUrl").ifBlank {
+                stdObj?.optString("downloadUrl").orEmpty().ifBlank { rawLiteUrl }
+            }
+
+            val liteSha = json.optString("liteSha256").ifBlank {
+                liteObj?.optString("sha256").orEmpty()
+            }
+            val stdSha = json.optString("standardSha256").ifBlank {
+                stdObj?.optString("sha256").orEmpty().ifBlank { liteSha }
+            }
+
+            return ModelManifestInfo(
+                latestVersion = latestVersion,
+                updatesBehind = updatesBehind,
+                releaseNotes = releaseNotes,
+                liteUrl = resolveManifestAssetUrl(manifestUrl, rawLiteUrl),
+                liteSha256 = liteSha,
+                standardUrl = resolveManifestAssetUrl(manifestUrl, rawStdUrl),
+                standardSha256 = stdSha,
+            )
+        }
+
+        private fun extractFloatArray(rawOut: Any?): FloatArray? = when (rawOut) {
+            is Array<*> -> rawOut.firstOrNull() as? FloatArray
+            is FloatArray -> rawOut
+            else -> null
         }
     }
 }

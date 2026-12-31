@@ -311,6 +311,46 @@ class ImaCheckCoreTest {
         )
     }
 
+    @Test
+    fun neuralMediaTypeHead_mapsAllFiveLogitClassesViaArgmax() {
+        assertEquals(
+            MediaType.PHOTO,
+            OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(3.2f, -1.0f, -0.5f, 0.1f, 0.4f)),
+        )
+        assertEquals(
+            MediaType.SCREENSHOT_UI,
+            OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(-0.2f, 4.1f, 0.3f, -1.2f, 0.0f)),
+        )
+        assertEquals(
+            MediaType.MEME,
+            OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(0.1f, 0.2f, 2.9f, -0.4f, -0.8f)),
+        )
+        assertEquals(
+            MediaType.GAME_3D,
+            OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(-1.1f, 0.0f, 0.2f, 3.7f, 0.1f)),
+        )
+        // Class 4 = photo_of_screen -> mapped to MediaType.PHOTO
+        assertEquals(
+            MediaType.PHOTO,
+            OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(0.2f, -0.3f, -0.4f, 0.1f, 2.8f)),
+        )
+        assertNull(OnnxDetectorEngine.classifyMediaTypeFromLogits(floatArrayOf(1.0f, 2.0f)))
+    }
+
+    @Test
+    fun manifestUrlResolver_resolvesRelativePathsAgainstOriginAndPreservesAbsoluteUrls() {
+        val manifestUrl = AppPreferences.DEFAULT_MODEL_MANIFEST_URL
+        assertEquals(
+            "https://imacheck-855271205467.europe-west1.run.app/models/imacheck-lite-v1.0.0.onnx",
+            OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "/models/imacheck-lite-v1.0.0.onnx"),
+        )
+        assertEquals(
+            "https://cdn.example.org/models/imacheck-standard.onnx",
+            OnnxDetectorEngine.resolveManifestAssetUrl(manifestUrl, "https://cdn.example.org/models/imacheck-standard.onnx"),
+        )
+        assertEquals("1.0.0", AppPreferences().installedModelVersion)
+    }
+
     // -------------------------------------------------------------------------
     // Helpers for spec-compliant synthetic PNG and JPEG+EXIF+GPS fixtures
     // -------------------------------------------------------------------------

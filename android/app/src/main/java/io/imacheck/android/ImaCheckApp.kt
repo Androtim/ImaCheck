@@ -72,10 +72,12 @@ class PreferencesRepository(context: Context) {
             modelTier = tier,
             useHardwareAcceleration = sp.getBoolean("useHardwareAcceleration", true),
             skipHomescreenGatekeeper = sp.getBoolean("skipHomescreenGatekeeper", true),
-            deepCheckServerUrl = sp.getString("deepCheckServerUrl", "https://api.imacheck.org/v1/deep-check")!!,
+            deepCheckServerUrl = sp.getString("deepCheckServerUrl", AppPreferences.DEFAULT_DEEP_CHECK_URL)
+                ?: AppPreferences.DEFAULT_DEEP_CHECK_URL,
             deepCheckConsentGranted = sp.getBoolean("deepCheckConsentGranted", false),
-            modelManifestUrl = sp.getString("modelManifestUrl", "https://models.imacheck.org/manifest.json")!!,
-            installedModelVersion = sp.getString("installedModelVersion", null),
+            modelManifestUrl = sp.getString("modelManifestUrl", AppPreferences.DEFAULT_MODEL_MANIFEST_URL)
+                ?: AppPreferences.DEFAULT_MODEL_MANIFEST_URL,
+            installedModelVersion = sp.getString("installedModelVersion", AppPreferences.BUNDLED_MODEL_VERSION),
             lastModelCheckAtMs = sp.getLong("lastModelCheckAtMs", 0L),
             lastUpdatePromptAtMs = sp.getLong("lastUpdatePromptAtMs", 0L),
             dismissedUpdateVersion = sp.getString("dismissedUpdateVersion", null),

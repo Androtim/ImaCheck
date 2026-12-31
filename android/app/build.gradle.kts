@@ -56,6 +56,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += "onnx"
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

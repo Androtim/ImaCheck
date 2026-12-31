@@ -1,0 +1,368 @@
+{
+  "manifestVersion": 1,
+  "version": "1.0.0",
+  "sequenceNumber": 1,
+  "tier": "lite",
+  "downloadUrl": "/models/imacheck-lite-v1.0.0.onnx",
+  "sizeBytes": 4425941,
+  "sha256": "2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5",
+  "architecture": "mobilenet_v3_small-multihead-fp32-onnx",
+  "opsetVersion": 17,
+  "input": {
+    "name": "input",
+    "shape": [
+      1,
+      3,
+      224,
+      224
+    ],
+    "dtype": "float32",
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "outputs": {
+    "ai_logit": [
+      1,
+      1
+    ],
+    "media_type_logits": [
+      1,
+      5
+    ],
+    "embedding": [
+      1,
+      64
+    ]
+  },
+  "mediaTypes": [
+    "photo",
+    "screenshot_ui",
+    "meme_text",
+    "art_3d_game",
+    "photo_of_screen"
+  ],
+  "metrics": {
+    "accuracy": 0.735,
+    "auroc": 0.8033,
+    "f1": 0.7166,
+    "media_type_accuracy": 0.995,
+    "real_specificity": 0.8,
+    "fake_recall": 0.67,
+    "fpr": 0.2,
+    "ece": 0.081,
+    "avg_inference_ms_cpu": 2.59,
+    "test_samples": 200,
+    "train_samples": 850,
+    "val_samples": 150,
+    "calibrated_temperature": 2.765,
+    "dataset": "ComplexDataLab/OpenFake (core) + ImaCheck domain augmentations"
+  },
+  "createdAt": "2026-12-30T09:07:05.889094Z",
+  "releasedAtMs": 1798621625889,
+  "lite": {
+    "id": "imacheck_lite_v1_0_0",
+    "version": "1.0.0",
+    "tier": "lite",
+    "sequenceNumber": 1,
+    "architecture": "mobilenet_v3_small-multihead-fp32-onnx",
+    "sizeBytes": 4425941,
+    "sha256": "2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5",
+    "downloadUrl": "/models/imacheck-lite-v1.0.0.onnx",
+    "opsetVersion": 17,
+    "input": {
+      "name": "input",
+      "shape": [
+        1,
+        3,
+        224,
+        224
+      ],
+      "dtype": "float32",
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ]
+    },
+    "outputs": {
+      "ai_logit": [
+        1,
+        1
+      ],
+      "media_type_logits": [
+        1,
+        5
+      ],
+      "embedding": [
+        1,
+        64
+      ]
+    },
+    "mediaTypes": [
+      "photo",
+      "screenshot_ui",
+      "meme_text",
+      "art_3d_game",
+      "photo_of_screen"
+    ],
+    "metrics": {
+      "accuracy": 0.735,
+      "auroc": 0.8033,
+      "f1": 0.7166,
+      "media_type_accuracy": 0.995,
+      "real_specificity": 0.8,
+      "fake_recall": 0.67,
+      "fpr": 0.2,
+      "ece": 0.081,
+      "avg_inference_ms_cpu": 2.59,
+      "test_samples": 200,
+      "train_samples": 850,
+      "val_samples": 150,
+      "calibrated_temperature": 2.765,
+      "dataset": "ComplexDataLab/OpenFake (core) + ImaCheck domain augmentations"
+    },
+    "includedSubmissionCount": 0,
+    "revokedSubmissionIds": [],
+    "isActive": true,
+    "releaseNotes": "Real MobileNetV3-Small multi-head ONNX checkpoint fine-tuned on ComplexDataLab/OpenFake (core) with social compression, screenshot UI, meme text, stylized/3D art, and camera-of-screen domain augmentations. Verified in ONNX Runtime CPU (opset 17, FP32, WASM/Node/Android compatible).",
+    "createdAt": "2026-12-30T09:07:05.889094Z",
+    "releasedAtMs": 1798621625889
+  },
+  "standard": {
+    "id": "imacheck_standard_v1_0_0",
+    "version": "1.0.0",
+    "tier": "standard",
+    "sequenceNumber": 1,
+    "architecture": "mobilenet_v3_small-multihead-fp32-onnx",
+    "sizeBytes": 4425941,
+    "sha256": "2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5",
+    "downloadUrl": "/models/imacheck-lite-v1.0.0.onnx",
+    "opsetVersion": 17,
+    "input": {
+      "name": "input",
+      "shape": [
+        1,
+        3,
+        224,
+        224
+      ],
+      "dtype": "float32",
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ]
+    },
+    "outputs": {
+      "ai_logit": [
+        1,
+        1
+      ],
+      "media_type_logits": [
+        1,
+        5
+      ],
+      "embedding": [
+        1,
+        64
+      ]
+    },
+    "mediaTypes": [
+      "photo",
+      "screenshot_ui",
+      "meme_text",
+      "art_3d_game",
+      "photo_of_screen"
+    ],
+    "metrics": {
+      "accuracy": 0.735,
+      "auroc": 0.8033,
+      "f1": 0.7166,
+      "media_type_accuracy": 0.995,
+      "real_specificity": 0.8,
+      "fake_recall": 0.67,
+      "fpr": 0.2,
+      "ece": 0.081,
+      "avg_inference_ms_cpu": 2.59,
+      "test_samples": 200,
+      "train_samples": 850,
+      "val_samples": 150,
+      "calibrated_temperature": 2.765,
+      "dataset": "ComplexDataLab/OpenFake (core) + ImaCheck domain augmentations"
+    },
+    "includedSubmissionCount": 0,
+    "revokedSubmissionIds": [],
+    "isActive": true,
+    "releaseNotes": "Points to verified MobileNetV3-Small v1.0.0 ONNX checkpoint until larger GPU-distilled ConvNeXt-Tiny checkpoint is published.",
+    "createdAt": "2026-12-30T09:07:05.889094Z",
+    "releasedAtMs": 1798621625889
+  },
+  "models": {
+    "lite": {
+      "id": "imacheck_lite_v1_0_0",
+      "version": "1.0.0",
+      "tier": "lite",
+      "sequenceNumber": 1,
+      "architecture": "mobilenet_v3_small-multihead-fp32-onnx",
+      "sizeBytes": 4425941,
+      "sha256": "2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5",
+      "downloadUrl": "/models/imacheck-lite-v1.0.0.onnx",
+      "opsetVersion": 17,
+      "input": {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ],
+        "dtype": "float32",
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "outputs": {
+        "ai_logit": [
+          1,
+          1
+        ],
+        "media_type_logits": [
+          1,
+          5
+        ],
+        "embedding": [
+          1,
+          64
+        ]
+      },
+      "mediaTypes": [
+        "photo",
+        "screenshot_ui",
+        "meme_text",
+        "art_3d_game",
+        "photo_of_screen"
+      ],
+      "metrics": {
+        "accuracy": 0.735,
+        "auroc": 0.8033,
+        "f1": 0.7166,
+        "media_type_accuracy": 0.995,
+        "real_specificity": 0.8,
+        "fake_recall": 0.67,
+        "fpr": 0.2,
+        "ece": 0.081,
+        "avg_inference_ms_cpu": 2.59,
+        "test_samples": 200,
+        "train_samples": 850,
+        "val_samples": 150,
+        "calibrated_temperature": 2.765,
+        "dataset": "ComplexDataLab/OpenFake (core) + ImaCheck domain augmentations"
+      },
+      "includedSubmissionCount": 0,
+      "revokedSubmissionIds": [],
+      "isActive": true,
+      "releaseNotes": "Real MobileNetV3-Small multi-head ONNX checkpoint fine-tuned on ComplexDataLab/OpenFake (core) with social compression, screenshot UI, meme text, stylized/3D art, and camera-of-screen domain augmentations. Verified in ONNX Runtime CPU (opset 17, FP32, WASM/Node/Android compatible).",
+      "createdAt": "2026-12-30T09:07:05.889094Z",
+      "releasedAtMs": 1798621625889
+    },
+    "standard": {
+      "id": "imacheck_standard_v1_0_0",
+      "version": "1.0.0",
+      "tier": "standard",
+      "sequenceNumber": 1,
+      "architecture": "mobilenet_v3_small-multihead-fp32-onnx",
+      "sizeBytes": 4425941,
+      "sha256": "2275cf89971ea4e40e2b51fd23e44321db2227b32a67a109d772cf2385cf79e5",
+      "downloadUrl": "/models/imacheck-lite-v1.0.0.onnx",
+      "opsetVersion": 17,
+      "input": {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ],
+        "dtype": "float32",
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ]
+      },
+      "outputs": {
+        "ai_logit": [
+          1,
+          1
+        ],
+        "media_type_logits": [
+          1,
+          5
+        ],
+        "embedding": [
+          1,
+          64
+        ]
+      },
+      "mediaTypes": [
+        "photo",
+        "screenshot_ui",
+        "meme_text",
+        "art_3d_game",
+        "photo_of_screen"
+      ],
+      "metrics": {
+        "accuracy": 0.735,
+        "auroc": 0.8033,
+        "f1": 0.7166,
+        "media_type_accuracy": 0.995,
+        "real_specificity": 0.8,
+        "fake_recall": 0.67,
+        "fpr": 0.2,
+        "ece": 0.081,
+        "avg_inference_ms_cpu": 2.59,
+        "test_samples": 200,
+        "train_samples": 850,
+        "val_samples": 150,
+        "calibrated_temperature": 2.765,
+        "dataset": "ComplexDataLab/OpenFake (core) + ImaCheck domain augmentations"
+      },
+      "includedSubmissionCount": 0,
+      "revokedSubmissionIds": [],
+      "isActive": true,
+      "releaseNotes": "Points to verified MobileNetV3-Small v1.0.0 ONNX checkpoint until larger GPU-distilled ConvNeXt-Tiny checkpoint is published.",
+      "createdAt": "2026-12-30T09:07:05.889094Z",
+      "releasedAtMs": 1798621625889
+    }
+  }
+}
