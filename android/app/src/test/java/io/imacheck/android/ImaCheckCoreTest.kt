@@ -1,5 +1,6 @@
 package io.imacheck.android
 
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.ml.OnnxDetectorEngine
 import io.imacheck.android.ml.VideoTemporalAggregator
 import io.imacheck.android.model.AppPreferences
@@ -10,7 +11,10 @@ import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VideoFrameScore
+import io.imacheck.android.network.AccountAdminClient
 import io.imacheck.android.overlay.FloatingOverlayService
+import io.imacheck.android.overlay.SilentCaptureGate
+import io.imacheck.android.overlay.SilentScreenCaptureProvider
 import io.imacheck.android.provenance.LocalProvenanceReader
 import io.imacheck.android.updater.AppUpdater
 import io.imacheck.android.updater.GitHubReleaseCandidate
@@ -529,6 +533,227 @@ class ImaCheckCoreTest {
         assertEquals("v2.0.0", (stableOutcome as UpdateCheckOutcome.Available).release.tagName)
         assertEquals(UpdateChannel.BETA, AppPreferences.defaultUpdateChannel("2.0.0-beta.1"))
         assertEquals(UpdateChannel.STABLE, AppPreferences.defaultUpdateChannel("2.0.0"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Silent Capture Gating, Frame Hash Dedup & Product Flavor Capabilities
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun silentCaptureGate_throttlesAndSkipsLaunchersAndNonAllowlistedApps() {
+        val allowlist = setOf("com.instagram.android", "com.twitter.android")
+        val ownPkg = "io.imacheck.android"
+
+        // Allowlisted app, first capture -> allowed
+        assertTrue(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = "com.instagram.android",
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 0L,
+                nowMs = 10_000L,
+            ),
+        )
+
+        // Throttled (< 1,600 ms since last capture) -> blocked
+        assertFalse(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = "com.instagram.android",
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 10_000L,
+                nowMs = 11_200L,
+            ),
+        )
+
+        // After >= 1,600 ms -> allowed
+        assertTrue(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = "com.instagram.android",
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 10_000L,
+                nowMs = 11_650L,
+            ),
+        )
+
+        // Samsung One UI Launcher & SystemUI -> skipped
+        assertTrue(SilentCaptureGate.isLauncherOrSystemPackage("com.sec.android.app.launcher"))
+        assertTrue(SilentCaptureGate.isLauncherOrSystemPackage("com.android.systemui"))
+        assertFalse(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = "com.sec.android.app.launcher",
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 0L,
+                nowMs = 20_000L,
+            ),
+        )
+
+        // Own package or non-allowlisted banking app -> skipped
+        assertFalse(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = ownPkg,
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 0L,
+                nowMs = 20_000L,
+            ),
+        )
+        assertFalse(
+            SilentCaptureGate.shouldCaptureEvent(
+                packageName = "com.chase.sig.android",
+                allowedPackages = allowlist,
+                ownPackage = ownPkg,
+                skipHomescreen = true,
+                lastCaptureAtMs = 0L,
+                nowMs = 20_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun silentCaptureGate_perceptualFrameHashDetectsStaticVsChangedFrames() {
+        val w = 36
+        val h = 32
+        val gradientA = IntArray(w * h) { idx ->
+            val x = idx % w
+            val v = (x * 7).coerceIn(0, 255)
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        val gradientCopy = gradientA.copyOf()
+        val reversedGradient = IntArray(w * h) { idx ->
+            val x = idx % w
+            val v = ((w - 1 - x) * 7).coerceIn(0, 255)
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+
+        val hashA = SilentCaptureGate.computePerceptualFrameHash(gradientA, w, h)
+        val hashCopy = SilentCaptureGate.computePerceptualFrameHash(gradientCopy, w, h)
+        val hashReversed = SilentCaptureGate.computePerceptualFrameHash(reversedGradient, w, h)
+
+        assertEquals(hashA, hashCopy)
+        assertTrue("Expected distinct perceptual hash for changed frame", hashA != hashReversed)
+    }
+
+    @Test
+    fun flavorConfig_matchesSilentCaptureBridgeCapability() {
+        assertEquals(
+            BuildConfig.SUPPORTS_ACCESSIBILITY_CAPTURE,
+            SilentScreenCaptureProvider.bridge.isSupported,
+        )
+    }
+
+    @Test
+    fun deepCheckClient_formatsCloudTeacherAndLocalEngineLabels() {
+        assertEquals(
+            "Cloud Teacher (v2.0.0)",
+            DeepCheckClient.formatEngineLabel(
+                modelTier = "cloud-teacher",
+                modelVersion = "2.0.0",
+                fallbackEngineName = "Cloud",
+                delegateUsed = "Cloud",
+            ),
+        )
+        assertEquals(
+            "Local Lite (v1.1.0) · NNAPI/NPU",
+            DeepCheckClient.formatEngineLabel(
+                modelTier = "lite",
+                modelVersion = "1.1.0",
+                fallbackEngineName = "ONNX Lite",
+                delegateUsed = "NNAPI/NPU",
+            ),
+        )
+        assertEquals(
+            "Local Standard (v1.2.0) · CPU",
+            DeepCheckClient.formatEngineLabel(
+                modelTier = "standard",
+                modelVersion = "v1.2.0",
+                fallbackEngineName = "ONNX Standard",
+                delegateUsed = "CPU",
+            ),
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Google Sign-In Deep Link, Admin Role Gating & Contribution Payload
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun accountClient_parsesImacheckConnectDeepLinkAndServerOrigin() {
+        assertEquals(
+            "imk_live_token_987654321",
+            AccountAdminClient.parseConnectDeepLinkToken("imacheck://connect?token=imk_live_token_987654321"),
+        )
+        assertEquals(
+            "tok+abc/12345",
+            AccountAdminClient.parseConnectDeepLinkToken("imacheck://connect?foo=1&token=tok%2Babc%2F12345"),
+        )
+        assertNull(AccountAdminClient.parseConnectDeepLinkToken("https://imacheck.org/connect?token=imk_live_token_987654321"))
+        assertNull(AccountAdminClient.parseConnectDeepLinkToken("imacheck://other?token=imk_live_token_987654321"))
+        assertNull(AccountAdminClient.parseConnectDeepLinkToken("imacheck://connect?token=short"))
+
+        assertEquals(
+            "https://imacheck-app.cloud.run",
+            AccountAdminClient.resolveServerOrigin("https://imacheck-app.cloud.run/api/deep-check"),
+        )
+        assertEquals(
+            "https://imacheck-app.cloud.run/settings?app_connect=android",
+            AccountAdminClient.buildGoogleSignInUrl("https://imacheck-app.cloud.run/api/deep-check"),
+        )
+    }
+
+    @Test
+    fun accountClient_roleGatesAdminTabAndContributorAccess() {
+        assertTrue(AccountAdminClient.shouldShowAdminTab("admin"))
+        assertTrue(AccountAdminClient.shouldShowAdminTab("ADMIN"))
+        assertFalse(AccountAdminClient.shouldShowAdminTab("core_trusted"))
+        assertFalse(AccountAdminClient.shouldShowAdminTab("contributor"))
+        assertFalse(AccountAdminClient.shouldShowAdminTab("user"))
+        assertFalse(AccountAdminClient.shouldShowAdminTab(null))
+
+        assertTrue(AccountAdminClient.canContribute("imk_123456789", "admin"))
+        assertTrue(AccountAdminClient.canContribute("imk_123456789", "core_trusted"))
+        assertTrue(AccountAdminClient.canContribute("imk_123456789", "contributor"))
+        assertFalse(AccountAdminClient.canContribute("imk_123456789", "user"))
+        assertFalse(AccountAdminClient.canContribute(null, "admin"))
+    }
+
+    @Test
+    fun accountClient_formatsValidContributionPayloadWith64DimEmbedding() {
+        val embedding64 = AccountAdminClient.normalizeEmbedding64(
+            embedding = emptyList(),
+            fallbackSeed = "sample-image".toByteArray(StandardCharsets.UTF_8),
+        )
+        assertEquals(64, embedding64.size)
+        val norm = sqrt(embedding64.fold(0.0) { acc, v -> acc + (v * v) }).toFloat()
+        assertEquals(1.0f, norm, 0.001f)
+
+        val json = AccountAdminClient.buildContributionPayloadJson(
+            imageBase64 = "ZmFrZUJhc2U2NA==",
+            label = "ai",
+            mediaType = MediaType.SCREENSHOT_UI,
+            sourceMode = "upload",
+            sourceApp = "android_app",
+            localScore = 0.8725f,
+            embedding = embedding64,
+            thumbnailDataUrl = "data:image/jpeg;base64,AAAA",
+        )
+
+        assertTrue(json.contains("\"gdprConsent\":true"))
+        assertTrue(json.contains("\"label\":\"ai\""))
+        assertTrue(json.contains("\"mediaType\":\"screenshot_ui\""))
+        assertTrue(json.contains("\"sourceMode\":\"upload\""))
+        assertTrue(json.contains("\"sourceApp\":\"android_app\""))
+        assertTrue(json.contains("\"localScore\":0.8725"))
+        assertTrue(json.contains("\"imageBase64\":\"ZmFrZUJhc2U2NA==\""))
+        assertTrue(json.contains("\"thumbnailDataUrl\":\"data:image/jpeg;base64,AAAA\""))
+        assertTrue(json.contains("\"embedding\":["))
     }
 
     // -------------------------------------------------------------------------

@@ -12,10 +12,11 @@ import androidx.core.content.ContextCompat
 import io.imacheck.android.MainActivity
 
 /**
- * Lightweight transparent single-shot activity launched from [ImaCheckTileService].
- * Requests a one-shot MediaProjection token, triggers [FloatingOverlayService] in
- * single-shot mode (capture 1 frame -> immediately tear down MediaProjection & sharing pill ->
- * display floating corner verdict badge for ~6s), and finishes immediately.
+ * Lightweight 1ms translucent trampoline activity launched from [ImaCheckTileService]:
+ * 1. Collapses the Quick Settings shade reliably on Samsung One UI / Android 11–16.
+ * 2. If Direct-flavor Silent Capture ([SilentScreenCaptureProvider.bridge]) is connected,
+ *    triggers a zero-popup, zero-sharing-pill in-RAM capture after 450ms and finishes immediately!
+ * 3. Otherwise falls back cleanly to single-shot MediaProjection via [FloatingOverlayService].
  */
 class QuickScanActivity : ComponentActivity() {
 
@@ -37,7 +38,17 @@ class QuickScanActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // If continuous overlay is already active, trigger an instant scan without re-prompting
+        // Direct flavor fast-path: ZERO "Share your screen?" dialog, ZERO status-bar cast pill
+        val bridge = SilentScreenCaptureProvider.bridge
+        if (bridge.isSupported && bridge.isServiceConnected.value) {
+            val showTempSec = if (bridge.isOverlayActive.value) null else 6
+            if (bridge.triggerInstantScan(showTemporarySeconds = showTempSec)) {
+                finish()
+                return
+            }
+        }
+
+        // If continuous MediaProjection overlay is already active, trigger an instant scan
         if (FloatingOverlayService.isRunning.value) {
             startService(
                 Intent(this, FloatingOverlayService::class.java).apply {

@@ -188,8 +188,14 @@ class OnnxDetectorEngine(private val context: Context) {
 
         val onnxLoaded = ensureSessionLoaded(prefs.modelTier, prefs.useHardwareAcceleration)
         val ml = if (onnxLoaded && session != null && env != null) {
-            runOnnxInference(bitmap, prefs.modelTier, mediaType, start, multiCrop)
-                ?: runBuiltinForensicScorer(bitmap, mediaType, start)
+            runOnnxInference(
+                bitmap = bitmap,
+                tier = prefs.modelTier,
+                installedVersion = prefs.installedModelVersion ?: AppPreferences.BUNDLED_MODEL_VERSION,
+                mediaType = mediaType,
+                startMs = start,
+                multiCrop = multiCrop,
+            ) ?: runBuiltinForensicScorer(bitmap, mediaType, start)
         } else {
             runBuiltinForensicScorer(bitmap, mediaType, start)
         }
@@ -329,6 +335,7 @@ class OnnxDetectorEngine(private val context: Context) {
     private fun runOnnxInference(
         bitmap: Bitmap,
         tier: ModelTier,
+        installedVersion: String,
         mediaType: MediaType,
         startMs: Long,
         multiCrop: Boolean,
@@ -398,6 +405,8 @@ class OnnxDetectorEngine(private val context: Context) {
                 cropCount = 1 + nativeCount,
                 nativeResolutionCrops = nativeCount,
                 embedding = fused.embedding?.toList() ?: emptyList(),
+                modelTierLabel = tier.id,
+                modelVersion = installedVersion,
             )
         } catch (_: Throwable) {
             null

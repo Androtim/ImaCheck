@@ -72,6 +72,8 @@ data class MlScoreResult(
     val cropCount: Int = 1,
     val nativeResolutionCrops: Int = 0,
     val embedding: List<Float> = emptyList(),
+    val modelTierLabel: String? = null,
+    val modelVersion: String? = null,
 )
 
 data class VerdictResult(
@@ -135,6 +137,9 @@ data class AppPreferences(
     val dismissedUpdateVersion: String? = null,
     val disclosureAccepted: Boolean = false,
     val updateChannel: UpdateChannel = defaultUpdateChannel(),
+    val deviceToken: String? = null,
+    val accountEmail: String? = null,
+    val accountRole: String? = null,
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
 ) {
     companion object {

@@ -1,0 +1,4 @@
+<resources>
+    <string name="accessibility_service_label">ImaCheck Silent Screen Scan</string>
+    <string name="accessibility_service_desc">Checks visible images on-device without screen-sharing popups or cast pills. Only captures screen pixels when scanning; never reads text fields, passwords, or keystrokes.</string>
+</resources>

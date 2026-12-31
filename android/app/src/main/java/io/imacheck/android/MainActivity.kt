@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -86,19 +87,24 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.imacheck.android.camera.CameraScanScreen
 import io.imacheck.android.model.AppPreferences
+import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ModelTier
 import io.imacheck.android.model.ScanMode
 import io.imacheck.android.model.UpdateChannel
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.model.VideoScanResult
+import io.imacheck.android.network.AccountAdminClient
 import io.imacheck.android.overlay.FloatingOverlayService
+import io.imacheck.android.overlay.SilentScreenCaptureProvider
+import io.imacheck.android.ui.AdminScreen
 import io.imacheck.android.ui.components.MinimalVerdictView
 import io.imacheck.android.ui.theme.ImaCheckPalette
 import io.imacheck.android.ui.theme.ImaCheckTheme
@@ -117,6 +123,7 @@ private sealed class Dest(val route: String, val label: String, val icon: ImageV
     data object Check : Dest("check", "Check", Icons.Outlined.Search)
     data object Overlay : Dest("overlay", "Overlay", Icons.Outlined.Layers)
     data object SettingsTab : Dest("settings", "Settings", Icons.Outlined.Settings)
+    data object Admin : Dest("admin", "Admin", Icons.Outlined.AdminPanelSettings)
 }
 
 private data class AllowlistApp(val label: String, val packageName: String)
@@ -133,10 +140,36 @@ private val CURATED_ALLOWLIST_APPS = listOf(
 
 class MainActivity : ComponentActivity() {
 
+    private fun handleConnectDeepLink(intent: Intent?) {
+        val uriString = intent?.dataString ?: return
+        val token = AccountAdminClient.parseConnectDeepLinkToken(uriString) ?: return
+        val app = applicationContext as ImaCheckApp
+        app.prefsRepo.update { it.copy(deviceToken = token) }
+        lifecycleScope.launch {
+            val serverUrl = app.prefsRepo.state.value.deepCheckServerUrl
+            app.accountAdminClient.fetchProfile(serverUrl, token).onSuccess { profile ->
+                app.prefsRepo.update {
+                    it.copy(
+                        deviceToken = token,
+                        accountEmail = profile.email,
+                        accountRole = profile.role,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleConnectDeepLink(intent)
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = applicationContext as ImaCheckApp
+        handleConnectDeepLink(intent)
 
         setContent {
             ImaCheckTheme {
@@ -147,11 +180,13 @@ class MainActivity : ComponentActivity() {
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route ?: Dest.Check.route
 
-                val destinations = listOf(
-                    Dest.Check,
-                    Dest.Overlay,
-                    Dest.SettingsTab,
-                )
+                val showAdminTab = AccountAdminClient.shouldShowAdminTab(prefs.accountRole)
+                val destinations = buildList {
+                    add(Dest.Check)
+                    add(Dest.Overlay)
+                    add(Dest.SettingsTab)
+                    if (showAdminTab) add(Dest.Admin)
+                }
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -215,6 +250,9 @@ class MainActivity : ComponentActivity() {
                                 onUpdatePrefs = { app.prefsRepo.update(it) },
                             )
                         }
+                        composable(Dest.Admin.route) {
+                            AdminScreen(app = app, prefs = prefs)
+                        }
                     }
                 }
             }
@@ -237,6 +275,9 @@ private fun CheckScreen(
     var videoResult by remember { mutableStateOf<VideoScanResult?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lastImageBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var lastSourceMode by remember { mutableStateOf("upload") }
+    var quickContributeBusy by remember { mutableStateOf(false) }
+    var quickContributeFeedback by remember { mutableStateOf<String?>(null) }
     var contributeStatus by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -246,6 +287,9 @@ private fun CheckScreen(
         verdict = null
         videoResult = null
         lastImageBytes = null
+        lastSourceMode = "upload"
+        quickContributeBusy = false
+        quickContributeFeedback = null
         contributeStatus = null
         errorMsg = null
     }
@@ -294,10 +338,26 @@ private fun CheckScreen(
                         errorMsg = "Unsupported image format."
                         return@withContext
                     }
-                    val res = app.detectorEngine.analyzeBitmap(bmp, provenance, prefs)
+                    val localRes = app.detectorEngine.analyzeBitmap(bmp, provenance, prefs)
                     lastImageBytes = bytes
                     previewBitmap = bmp
-                    verdict = res
+                    verdict = localRes
+
+                    val shouldDeepCheck = !provenance.aiVerified && (
+                        prefs.scanMode == ScanMode.AUTO_ALWAYS ||
+                            (prefs.scanMode == ScanMode.AUTO_UNCERTAIN && localRes.state == CalibratedState.UNCERTAIN)
+                        )
+                    if (shouldDeepCheck) {
+                        val strippedForCloud = app.provenanceReader.stripMetadataForContribution(bytes) ?: bytes
+                        app.deepCheckClient.runDeepCheck(
+                            imageBytes = strippedForCloud,
+                            provenance = provenance,
+                            localVerdict = localRes,
+                            serverUrl = prefs.deepCheckServerUrl,
+                        ).onSuccess { cloudVerdict ->
+                            verdict = cloudVerdict
+                        }
+                    }
                 }
             }
             isAnalyzing = false
@@ -311,6 +371,7 @@ private fun CheckScreen(
                 resetResult()
                 previewBitmap = capturedBitmap
                 verdict = capturedVerdict
+                lastSourceMode = "camera"
                 showCamera = false
             },
             onClose = { showCamera = false },
@@ -320,6 +381,10 @@ private fun CheckScreen(
 
     val currentVerdict = verdict
     if (currentVerdict != null) {
+        val canQuickContribute = AccountAdminClient.canContribute(prefs.deviceToken, prefs.accountRole) &&
+            (lastImageBytes != null || (previewBitmap != null && !previewBitmap!!.isRecycled)) &&
+            videoResult == null
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -332,6 +397,53 @@ private fun CheckScreen(
                 videoResult = videoResult,
                 primaryActionLabel = "Check another",
                 onPrimaryAction = { resetResult() },
+                onQuickContribute = if (canQuickContribute) {
+                    { chosenLabel ->
+                        val token = prefs.deviceToken ?: return@MinimalVerdictView
+                        scope.launch {
+                            quickContributeBusy = true
+                            quickContributeFeedback = "Submitting…"
+                            val cleanBytes = withContext(Dispatchers.IO) {
+                                lastImageBytes?.let { app.provenanceReader.stripMetadataForContribution(it) }
+                                    ?: previewBitmap?.takeIf { !it.isRecycled }
+                                        ?.let { app.provenanceReader.stripBitmapForContribution(it) }
+                            }
+                            if (cleanBytes == null) {
+                                quickContributeFeedback = "Unable to prepare stripped image."
+                                quickContributeBusy = false
+                                return@launch
+                            }
+                            app.accountAdminClient.submitContribution(
+                                serverUrl = prefs.deepCheckServerUrl,
+                                token = token,
+                                imageBytes = cleanBytes,
+                                label = chosenLabel,
+                                mediaType = currentVerdict.mlScore.mediaType,
+                                sourceMode = lastSourceMode,
+                                sourceApp = "android_app",
+                                localScore = currentVerdict.mlScore.aiProbability,
+                                embedding = currentVerdict.mlScore.embedding,
+                                thumbnailBitmap = previewBitmap,
+                            ).fold(
+                                onSuccess = { receipt ->
+                                    quickContributeFeedback = if (receipt.appliedToOnlineModel) {
+                                        "✓ Applied live to model"
+                                    } else {
+                                        "✓ Sent for review"
+                                    }
+                                },
+                                onFailure = { err ->
+                                    quickContributeFeedback = err.message ?: "Contribution failed."
+                                },
+                            )
+                            quickContributeBusy = false
+                        }
+                    }
+                } else {
+                    null
+                },
+                quickContributeBusy = quickContributeBusy,
+                quickContributeFeedback = quickContributeFeedback,
                 onContribute = if (lastImageBytes != null || previewBitmap != null) {
                     {
                         scope.launch {
@@ -448,8 +560,16 @@ private fun OverlayControlScreen(
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
 ) {
     val context = LocalContext.current
+    val silentBridge = SilentScreenCaptureProvider.bridge
+    val silentConnected by silentBridge.isServiceConnected.collectAsState()
+    val silentOverlayActive by silentBridge.isOverlayActive.collectAsState()
+    val silentAutoScan by silentBridge.isAutoScan.collectAsState()
+
+    val anyOverlayActive = silentOverlayActive || overlayRunning
+    val effectiveAutoScan = if (silentOverlayActive) silentAutoScan else overlayAutoScan
+
     var showDisclosureDialog by remember { mutableStateOf(false) }
-    var preferredAutoScan by remember(overlayAutoScan) { mutableStateOf(overlayAutoScan) }
+    var preferredAutoScan by remember(effectiveAutoScan) { mutableStateOf(effectiveAutoScan) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -471,17 +591,21 @@ private fun OverlayControlScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasUsageAccess by remember { mutableStateOf(hasUsageStatsPermission(context)) }
+    var silentEnabled by remember { mutableStateOf(silentBridge.isAccessibilityEnabled(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 canOverlay = Settings.canDrawOverlays(context)
                 hasUsageAccess = hasUsageStatsPermission(context)
+                silentEnabled = silentBridge.isAccessibilityEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    val silentReady = BuildConfig.SUPPORTS_ACCESSIBILITY_CAPTURE && (silentConnected || silentEnabled)
 
     fun launchProjectionFlow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -502,8 +626,7 @@ private fun OverlayControlScreen(
             text = {
                 Text(
                     "ImaCheck uses Android screen capture (MediaProjection) to check visible images " +
-                        "on-device inside your selected apps. Everything stays on your phone — " +
-                        "zero AccessibilityService and zero automatic uploads.",
+                        "on-device inside your selected apps. Everything stays on your phone with zero automatic uploads.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -555,16 +678,26 @@ private fun OverlayControlScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = if (overlayRunning) "Active on screen" else "Off · On-device only",
+                            text = when {
+                                silentOverlayActive -> "Active · Silent mode (No cast pill)"
+                                overlayRunning -> "Active on screen"
+                                else -> "Off · On-device only"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Switch(
-                        checked = overlayRunning,
+                        checked = anyOverlayActive,
                         colors = imaCheckSwitchColors(),
                         onCheckedChange = { turnOn ->
                             if (turnOn) {
+                                // Direct flavor silent path: zero dialog, zero cast pill
+                                if (silentConnected &&
+                                    silentBridge.setContinuousOverlayActive(true, preferredAutoScan)
+                                ) {
+                                    return@Switch
+                                }
                                 if (!canOverlay) {
                                     context.startActivity(
                                         Intent(
@@ -578,11 +711,16 @@ private fun OverlayControlScreen(
                                     launchProjectionFlow()
                                 }
                             } else {
-                                context.startService(
-                                    Intent(context, FloatingOverlayService::class.java).apply {
-                                        action = FloatingOverlayService.ACTION_STOP
-                                    },
-                                )
+                                if (silentOverlayActive) {
+                                    silentBridge.setContinuousOverlayActive(false, preferredAutoScan)
+                                }
+                                if (overlayRunning) {
+                                    context.startService(
+                                        Intent(context, FloatingOverlayService::class.java).apply {
+                                            action = FloatingOverlayService.ACTION_STOP
+                                        },
+                                    )
+                                }
                             }
                         },
                     )
@@ -590,44 +728,74 @@ private fun OverlayControlScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-                // Always-visible Permission status pills (✓ Granted vs Enable)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                // Direct flavor: 1-time Silent Capture setup pill (eliminates popups & sharing pill)
+                if (BuildConfig.SUPPORTS_ACCESSIBILITY_CAPTURE) {
                     PermissionStatusPill(
-                        label = "Overlay",
-                        granted = canOverlay,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                ),
-                            )
-                        },
+                        label = if (silentReady) "Silent Capture · Ready (No popups)" else "Silent Capture",
+                        granted = silentReady,
+                        customGrantedLabel = "Silent Capture · Ready (No popups)",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { silentBridge.openAccessibilitySettings(context) },
                     )
-                    PermissionStatusPill(
-                        label = "App Filter",
-                        granted = hasUsageAccess,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                        },
-                    )
+                    if (!silentReady) {
+                        Text(
+                            text = "Restricted Settings? Open App Info",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .clickable { silentBridge.openAppInfoSettings(context) }
+                                .padding(vertical = 4.dp),
+                        )
+                    }
                 }
 
-                if (overlayRunning) {
+                // Fallback permission pills (always shown on Play Store flavor, or on Direct until Silent Capture is ready)
+                if (!silentReady) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PermissionStatusPill(
+                            label = "Overlay",
+                            granted = canOverlay,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            },
+                        )
+                        PermissionStatusPill(
+                            label = "App Filter",
+                            granted = hasUsageAccess,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            },
+                        )
+                    }
+                }
+
+                if (anyOverlayActive) {
                     Button(
                         modifier = Modifier.fillMaxWidth(),
                         shape = CircleShape,
                         onClick = {
-                            context.startService(
-                                Intent(context, FloatingOverlayService::class.java).apply {
-                                    action = FloatingOverlayService.ACTION_INSTANT_SCAN
-                                },
-                            )
+                            if (silentOverlayActive) {
+                                silentBridge.triggerInstantScan(showTemporarySeconds = null)
+                            } else {
+                                context.startService(
+                                    Intent(context, FloatingOverlayService::class.java).apply {
+                                        action = FloatingOverlayService.ACTION_INSTANT_SCAN
+                                    },
+                                )
+                            }
                         },
                     ) {
                         Text("Scan Screen Now")
@@ -656,6 +824,9 @@ private fun OverlayControlScreen(
                     onSelect = { idx ->
                         val enableAuto = idx == 0
                         preferredAutoScan = enableAuto
+                        if (silentOverlayActive) {
+                            silentBridge.setAutoScanMode(enableAuto)
+                        }
                         if (overlayRunning) {
                             context.startService(
                                 Intent(context, FloatingOverlayService::class.java).apply {
@@ -790,6 +961,8 @@ private fun SettingsScreen(
 
     var contributeStatus by remember { mutableStateOf<String?>(null) }
     var showPrivacyModal by remember { mutableStateOf(false) }
+    var refreshingAccount by remember { mutableStateOf(false) }
+    var accountStatusMsg by remember { mutableStateOf<String?>(null) }
 
     val showUpdateBanner = app.detectorEngine.shouldShowSmartUpdateBanner(prefs, manifest)
 
@@ -834,8 +1007,12 @@ private fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Google Play Compliance: ImaCheck uses MediaProjection + Usage Access allowlist and " +
-                            "NEVER uses AccessibilityService.",
+                        text = if (BuildConfig.SUPPORTS_ACCESSIBILITY_CAPTURE) {
+                            "Direct APK Privacy: Optional Silent Capture uses canTakeScreenshot=true with " +
+                                "canRetrieveWindowContent=false (RAM-only pixel analysis; never reads text fields, passwords, or keystrokes)."
+                        } else {
+                            "Google Play Compliance: Uses MediaProjection + Usage Access allowlist and NEVER uses AccessibilityService."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -858,6 +1035,118 @@ private fun SettingsScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // 0. Account (1-Tap Google Sign-In via imacheck://connect)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Account", style = MaterialTheme.typography.titleMedium)
+
+                if (prefs.deviceToken.isNullOrBlank()) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        onClick = {
+                            val signInUrl = AccountAdminClient.buildGoogleSignInUrl(prefs.deepCheckServerUrl)
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(signInUrl)))
+                        },
+                    ) {
+                        Text("Sign in with Google")
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = prefs.accountEmail?.takeIf { it.isNotBlank() } ?: "Connected device",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ) {
+                            Text(
+                                text = AccountAdminClient.formatRoleLabel(prefs.accountRole),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            enabled = !refreshingAccount,
+                            onClick = {
+                                val tok = prefs.deviceToken ?: return@FilledTonalButton
+                                scope.launch {
+                                    refreshingAccount = true
+                                    accountStatusMsg = null
+                                    app.accountAdminClient.fetchProfile(prefs.deepCheckServerUrl, tok).fold(
+                                        onSuccess = { profile ->
+                                            onUpdatePrefs {
+                                                it.copy(
+                                                    accountEmail = profile.email,
+                                                    accountRole = profile.role,
+                                                )
+                                            }
+                                            accountStatusMsg = "Synced · ${AccountAdminClient.formatRoleLabel(profile.role)}"
+                                        },
+                                        onFailure = { err ->
+                                            accountStatusMsg = err.message ?: "Unable to refresh profile."
+                                        },
+                                    )
+                                    refreshingAccount = false
+                                }
+                            },
+                        ) {
+                            Text(if (refreshingAccount) "Syncing…" else "Refresh")
+                        }
+
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            onClick = {
+                                onUpdatePrefs {
+                                    it.copy(
+                                        deviceToken = null,
+                                        accountEmail = null,
+                                        accountRole = null,
+                                    )
+                                }
+                                accountStatusMsg = null
+                            },
+                        ) {
+                            Text("Sign out")
+                        }
+                    }
+
+                    accountStatusMsg?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
         // 1. Scan Mode
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -866,11 +1155,11 @@ private fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Scan Mode", style = MaterialTheme.typography.titleMedium)
                 PillSegmentedRow(
-                    options = listOf("Local only", "Ask", "Auto"),
+                    options = listOf("Local", "Uncertain", "Always"),
                     selectedIndex = when (prefs.scanMode) {
                         ScanMode.LOCAL_FIRST -> 0
                         ScanMode.AUTO_UNCERTAIN -> 1
@@ -885,6 +1174,18 @@ private fun SettingsScreen(
                         onUpdatePrefs { it.copy(scanMode = nextMode) }
                     },
                 )
+                Text(
+                    text = when (prefs.scanMode) {
+                        ScanMode.LOCAL_FIRST ->
+                            "On-device only · 100% private & works offline."
+                        ScanMode.AUTO_UNCERTAIN ->
+                            "Runs local first, then checks the big cloud model only if unsure. Falls back to local offline."
+                        ScanMode.AUTO_ALWAYS ->
+                            "Instant local preview, then upgrades with the big cloud model when online."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -896,7 +1197,7 @@ private fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -906,7 +1207,7 @@ private fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Local Model", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "${prefs.modelTier.displayName} · v${prefs.installedModelVersion ?: "1.0.0"} · Bundled offline",
+                            text = "v${prefs.installedModelVersion ?: AppPreferences.BUNDLED_MODEL_VERSION} · Bundled offline",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -914,12 +1215,20 @@ private fun SettingsScreen(
                 }
 
                 PillSegmentedRow(
-                    options = listOf("Lite (4.2 MB)", "Standard"),
+                    options = listOf("Lite", "Standard"),
                     selectedIndex = if (prefs.modelTier == ModelTier.LITE) 0 else 1,
                     onSelect = { idx ->
                         val nextTier = if (idx == 0) ModelTier.LITE else ModelTier.STANDARD
                         onUpdatePrefs { it.copy(modelTier = nextTier) }
                     },
+                )
+                Text(
+                    text = when (prefs.modelTier) {
+                        ModelTier.LITE -> "~13 MB · Fastest on all phones, works offline."
+                        ModelTier.STANDARD -> "~33 MB · Higher offline accuracy (ConvNeXt-Tiny)."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Row(
@@ -1277,6 +1586,7 @@ private fun PermissionStatusPill(
     granted: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    customGrantedLabel: String? = null,
 ) {
     val darkTheme = isSystemInDarkTheme()
     val greenAccent = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
@@ -1317,7 +1627,7 @@ private fun PermissionStatusPill(
                 )
             }
             Text(
-                text = if (granted) "$label · Granted" else "Enable $label",
+                text = if (granted) (customGrantedLabel ?: "$label · Granted") else "Enable $label",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = if (granted) greenAccent else MaterialTheme.colorScheme.onSurface,

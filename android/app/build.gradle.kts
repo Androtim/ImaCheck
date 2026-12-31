@@ -23,6 +23,18 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("direct") {
+            dimension = "distribution"
+            buildConfigField("boolean", "SUPPORTS_ACCESSIBILITY_CAPTURE", "true")
+        }
+        create("playStore") {
+            dimension = "distribution"
+            buildConfigField("boolean", "SUPPORTS_ACCESSIBILITY_CAPTURE", "false")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

@@ -2,6 +2,7 @@ package io.imacheck.android.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +39,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.ml.VideoTemporalAggregator
 import io.imacheck.android.model.CalibratedState
 import io.imacheck.android.model.VerdictResult
@@ -71,6 +74,9 @@ fun MinimalVerdictView(
     videoResult: VideoScanResult? = null,
     primaryActionLabel: String = "Check another",
     onPrimaryAction: () -> Unit,
+    onQuickContribute: ((String) -> Unit)? = null,
+    quickContributeBusy: Boolean = false,
+    quickContributeFeedback: String? = null,
     onContribute: (() -> Unit)? = null,
     contributeStatus: String? = null,
     modifier: Modifier = Modifier,
@@ -145,6 +151,62 @@ fun MinimalVerdictView(
             }
         }
 
+        // Compact 1-tap Contribute row (Real | AI) for signed-in contributors & admins
+        if (onQuickContribute != null) {
+            val realColor = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+            val aiColor = if (darkTheme) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictAiLight
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Contribute:",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        OutlinedButton(
+                            onClick = { onQuickContribute("real") },
+                            enabled = !quickContributeBusy,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, realColor.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = realColor),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Real", fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = { onQuickContribute("ai") },
+                            enabled = !quickContributeBusy,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, aiColor.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = aiColor),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("AI", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (quickContributeFeedback != null) {
+                        Text(
+                            text = quickContributeFeedback,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = realColor,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+
         Button(
             onClick = onPrimaryAction,
             shape = CircleShape,
@@ -191,7 +253,7 @@ fun MinimalVerdictView(
                     ) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-                        DetailRow("Engine", "${verdict.mlScore.engineName} (${verdict.mlScore.delegateUsed})")
+                        DetailRow("Engine", DeepCheckClient.formatEngineLabel(verdict.mlScore))
                         if (verdict.mlScore.sourceWidth > 0 && verdict.mlScore.sourceHeight > 0) {
                             val cropSummary = if (verdict.mlScore.nativeResolutionCrops > 0) {
                                 "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · " +

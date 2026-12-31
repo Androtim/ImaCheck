@@ -17,11 +17,9 @@ class ImaCheckTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             label = "Scan Screen"
-            state = if (FloatingOverlayService.isRunning.value) {
-                Tile.STATE_ACTIVE
-            } else {
-                Tile.STATE_INACTIVE
-            }
+            val active = SilentScreenCaptureProvider.bridge.isOverlayActive.value ||
+                FloatingOverlayService.isRunning.value
+            state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             updateTile()
         }
     }
