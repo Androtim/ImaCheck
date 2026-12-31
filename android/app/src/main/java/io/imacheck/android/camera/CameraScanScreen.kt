@@ -1,11 +1,18 @@
 package io.imacheck.android.camera
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
+import android.view.Surface
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,12 +55,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +73,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -90,6 +100,23 @@ enum class CropShapeMode {
  * CameraX `rotationDegrees` or JPEG EXIF orientation tags.
  */
 object BitmapOrientationHelper {
+    data class ExifTransform(
+        val rotationDegrees: Int,
+        val flipHorizontal: Boolean = false,
+        val flipVertical: Boolean = false,
+    )
+
+    fun exifOrientationToTransform(orientation: Int): ExifTransform = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> ExifTransform(90)
+        ExifInterface.ORIENTATION_ROTATE_180 -> ExifTransform(180)
+        ExifInterface.ORIENTATION_ROTATE_270 -> ExifTransform(270)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(0, flipHorizontal = true)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifTransform(0, flipVertical = true)
+        ExifInterface.ORIENTATION_TRANSPOSE -> ExifTransform(90, flipHorizontal = true)
+        ExifInterface.ORIENTATION_TRANSVERSE -> ExifTransform(270, flipHorizontal = true)
+        else -> ExifTransform(0)
+    }
+
     fun rotateBitmap(
         source: Bitmap,
         degrees: Int,
@@ -121,16 +148,13 @@ object BitmapOrientationHelper {
             )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-        return when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> rotateBitmap(source, 90)
-            ExifInterface.ORIENTATION_ROTATE_180 -> rotateBitmap(source, 180)
-            ExifInterface.ORIENTATION_ROTATE_270 -> rotateBitmap(source, 270)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> rotateBitmap(source, 0, flipHorizontal = true)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> rotateBitmap(source, 0, flipVertical = true)
-            ExifInterface.ORIENTATION_TRANSPOSE -> rotateBitmap(source, 90, flipHorizontal = true)
-            ExifInterface.ORIENTATION_TRANSVERSE -> rotateBitmap(source, 270, flipHorizontal = true)
-            else -> source
-        }
+        val tf = exifOrientationToTransform(orientation)
+        return rotateBitmap(
+            source = source,
+            degrees = tf.rotationDegrees,
+            flipHorizontal = tf.flipHorizontal,
+            flipVertical = tf.flipVertical,
+        )
     }
 }
 
@@ -286,8 +310,11 @@ fun CameraScanScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> hasCameraPermission = granted }
 
-    var cropMode by remember { mutableStateOf(CropShapeMode.QUAD_RECTANGLE) }
-    var autoTrack by remember { mutableStateOf(true) }
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    var cropMode by rememberSaveable { mutableStateOf(CropShapeMode.QUAD_RECTANGLE) }
+    var autoTrack by rememberSaveable { mutableStateOf(true) }
     var autoLocked by remember { mutableStateOf(false) }
     var viewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var isScanning by remember { mutableStateOf(false) }
@@ -296,6 +323,7 @@ fun CameraScanScreen(
     val quadModeRef = remember { AtomicBoolean(true) }
     val scanningRef = remember { AtomicBoolean(false) }
     val viewSizeRef = remember { AtomicReference(IntSize(1, 1)) }
+    val previewViewRef = remember { AtomicReference<PreviewView?>(null) }
     val lastAnalyzeMs = remember { AtomicLong(0L) }
     val quadSmoother = remember { QuadSmoother() }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -304,12 +332,6 @@ fun CameraScanScreen(
     quadModeRef.set(cropMode == CropShapeMode.QUAD_RECTANGLE)
     scanningRef.set(isScanning)
     viewSizeRef.set(viewSize)
-
-    DisposableEffect(Unit) {
-        onDispose {
-            analysisExecutor.shutdown()
-        }
-    }
 
     val corners = remember {
         mutableStateListOf(
@@ -320,26 +342,71 @@ fun CameraScanScreen(
         )
     }
     var circleCenter by remember { mutableStateOf(Offset(0.5f, 0.45f)) }
-    var circleRadiusNorm by remember { mutableFloatStateOf(0.28f) }
+    var circleRadiusNorm by rememberSaveable { mutableFloatStateOf(0.28f) }
     var activeHandleIndex by remember { mutableStateOf<Int?>(null) }
+
+    val initialRotation = remember {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+    }
 
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setTargetRotation(initialRotation)
             .build()
     }
 
     val imageAnalysis = remember {
         ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setTargetRotation(initialRotation)
             .build()
+    }
+
+    fun syncCameraTargetRotation() {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val rot = previewViewRef.get()?.display?.rotation
+            ?: dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: return
+        imageCapture.targetRotation = rot
+        imageAnalysis.targetRotation = rot
+    }
+
+    // Dynamically update CameraX targetRotation on EVERY rotation (0/90/180/270 including reverse landscape)
+    // without Activity recreation!
+    DisposableEffect(context) {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    syncCameraTargetRotation()
+                }
+            }
+        }
+        dm?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            dm?.unregisterDisplayListener(listener)
+            analysisExecutor.shutdown()
+        }
+    }
+
+    LaunchedEffect(configuration.orientation) {
+        syncCameraTargetRotation()
+        quadSmoother.reset()
+        autoLocked = false
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(
+                horizontal = if (isLandscape) 12.dp else 16.dp,
+                vertical = if (isLandscape) 6.dp else 16.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp),
     ) {
         if (!hasCameraPermission) {
             Box(
@@ -387,6 +454,8 @@ fun CameraScanScreen(
                         val previewView = PreviewView(ctx).apply {
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                         }
+                        previewViewRef.set(previewView)
+                        syncCameraTargetRotation()
                         val mainExec = ContextCompat.getMainExecutor(ctx)
                         imageAnalysis.setAnalyzer(analysisExecutor) { proxy ->
                             try {
@@ -602,6 +671,7 @@ fun CameraScanScreen(
                 }
             }
 
+            val actionHeight = if (isLandscape) 42.dp else 48.dp
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -609,7 +679,7 @@ fun CameraScanScreen(
                 OutlinedButton(
                     onClick = onClose,
                     shape = CircleShape,
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.height(actionHeight),
                 ) {
                     Text("Back")
                 }
@@ -617,10 +687,11 @@ fun CameraScanScreen(
                 Button(
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .height(actionHeight),
                     shape = CircleShape,
                     enabled = !isScanning,
                     onClick = {
+                        syncCameraTargetRotation()
                         isScanning = true
                         imageCapture.takePicture(
                             ContextCompat.getMainExecutor(context),
@@ -684,7 +755,7 @@ fun CameraScanScreen(
 
                 FilledTonalButton(
                     shape = CircleShape,
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.height(actionHeight),
                     onClick = {
                         if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
                             corners[0] = Offset(0.14f, 0.18f)

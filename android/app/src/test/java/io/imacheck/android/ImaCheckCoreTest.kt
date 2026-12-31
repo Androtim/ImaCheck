@@ -1,7 +1,9 @@
 package io.imacheck.android
 
 import androidx.compose.ui.geometry.Offset
+import androidx.exifinterface.media.ExifInterface
 import io.imacheck.android.camera.AutoRectDetector
+import io.imacheck.android.camera.BitmapOrientationHelper
 import io.imacheck.android.camera.DetectedQuad
 import io.imacheck.android.camera.NormPoint
 import io.imacheck.android.camera.PerspectiveWarpProcessor
@@ -1064,6 +1066,112 @@ class ImaCheckCoreTest {
         )
         assertEquals(viewPt.x, roundTrip.x, 0.001f)
         assertEquals(viewPt.y, roundTrip.y, 0.001f)
+    }
+
+    @Test
+    fun cameraViewportMapping_mapsLandscapeViewportIntoCenterCroppedLandscapeSensorBand() {
+        // Galaxy S25 in landscape (2340x1080) viewing upright landscape 4:3 sensor (4000x3000)
+        // scale = max(2340/4000=0.585, 1080/3000=0.36) = 0.585
+        // visible height fraction = 1080 / (3000 * 0.585) = 1080 / 1755 = 0.61538 -> top/bottom margin = 0.19231
+        val center = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.5f, 0.5f),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        assertEquals(0.5f, center.x, 0.0005f)
+        assertEquals(0.5f, center.y, 0.0005f)
+
+        val topEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.5f, 0.0f),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        val bottomEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.5f, 1.0f),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        assertEquals(0.1923f, topEdge.y, 0.001f)
+        assertEquals(0.8077f, bottomEdge.y, 0.001f)
+        assertEquals(0.5f, topEdge.x, 0.0005f)
+
+        // Left & right cover full horizontal span [0..1] in landscape FILL_CENTER
+        val leftEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(0.0f, 0.5f),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        val rightEdge = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+            pt = Offset(1.0f, 0.5f),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        assertEquals(0.0f, leftEdge.x, 0.0005f)
+        assertEquals(1.0f, rightEdge.x, 0.0005f)
+
+        // Circle radius and round-trip inverse in landscape
+        val mappedRadius = PerspectiveWarpProcessor.mapViewportRadiusToBitmapNorm(
+            radiusNorm = 0.28f,
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        assertEquals(0.1723f, mappedRadius, 0.001f)
+
+        val viewPt = Offset(0.72f, 0.30f)
+        val bmpPt = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(viewPt, 2340, 1080, 4000, 3000)
+        val roundTrip = AutoRectDetector.mapBitmapNormToViewportNorm(
+            pt = NormPoint(bmpPt.x, bmpPt.y),
+            viewW = 2340,
+            viewH = 1080,
+            bmpW = 4000,
+            bmpH = 3000,
+        )
+        assertEquals(viewPt.x, roundTrip.x, 0.001f)
+        assertEquals(viewPt.y, roundTrip.y, 0.001f)
+    }
+
+    @Test
+    fun bitmapOrientationHelper_mapsAllExifOrientationsAccurately() {
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(0, flipHorizontal = false, flipVertical = false),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_NORMAL),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(90),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_ROTATE_90),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(180),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_ROTATE_180),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(270),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_ROTATE_270),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(0, flipHorizontal = true),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_FLIP_HORIZONTAL),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(90, flipHorizontal = true),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_TRANSPOSE),
+        )
+        assertEquals(
+            BitmapOrientationHelper.ExifTransform(270, flipHorizontal = true),
+            BitmapOrientationHelper.exifOrientationToTransform(ExifInterface.ORIENTATION_TRANSVERSE),
+        )
     }
 
     // -------------------------------------------------------------------------

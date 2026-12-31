@@ -494,10 +494,19 @@ export const AdminView: React.FC = () => {
                           <button
                             type="button"
                             className="btn btn-approve btn-xs"
-                            disabled={busyId === sub.id || sub.status === 'approved'}
+                            disabled={
+                              busyId === sub.id ||
+                              sub.status === 'approved' ||
+                              sub.status === 'auto_approved'
+                            }
                             onClick={() => void handleDecideSub(sub, 'approve')}
                           >
-                            <Check size={12} /> Approve
+                            <Check size={12} />{' '}
+                            {sub.status === 'auto_approved'
+                              ? 'Auto-approved'
+                              : sub.status === 'approved'
+                                ? 'Approved'
+                                : 'Approve'}
                           </button>
                           <button
                             type="button"
@@ -774,10 +783,19 @@ export const AdminView: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-approve btn-sm"
-                  disabled={busyId === activeLightboxSub.id || activeLightboxSub.status === 'approved'}
+                  disabled={
+                    busyId === activeLightboxSub.id ||
+                    activeLightboxSub.status === 'approved' ||
+                    activeLightboxSub.status === 'auto_approved'
+                  }
                   onClick={() => void handleDecideSub(activeLightboxSub, 'approve')}
                 >
-                  <Check size={14} /> Approve
+                  <Check size={14} />{' '}
+                  {activeLightboxSub.status === 'auto_approved'
+                    ? 'Auto-approved'
+                    : activeLightboxSub.status === 'approved'
+                      ? 'Approved'
+                      : 'Approve'}
                 </button>
                 <button
                   type="button"

@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,9 +81,9 @@ fun AdminScreen(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Queue, 1 = Users
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Queue, 1 = Users
     var busyItemId by remember { mutableStateOf<String?>(null) }
-    var inspectingSubmissionId by remember { mutableStateOf<String?>(null) }
+    var inspectingSubmissionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun loadOverview() {
         if (token.isNullOrBlank()) {
@@ -628,6 +629,12 @@ private fun SubmissionZoomLightboxDialog(
                     color = Color(0xFFA1A1AA),
                     style = MaterialTheme.typography.labelSmall,
                 )
+                val isAlreadyApproved = item.status == "approved" || item.status == "auto_approved"
+                val approveLabel = when (item.status) {
+                    "auto_approved" -> "Auto-approved ✓"
+                    "approved" -> "Approved ✓"
+                    else -> "Approve"
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -635,14 +642,14 @@ private fun SubmissionZoomLightboxDialog(
                     Button(
                         modifier = Modifier.weight(1f),
                         shape = CircleShape,
-                        enabled = !busy && item.status != "approved",
+                        enabled = !busy && !isAlreadyApproved,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFFF4F4F5),
                             contentColor = Color(0xFF0D0D0F),
                         ),
                         onClick = onApprove,
                     ) {
-                        Text("Approve", fontWeight = FontWeight.SemiBold)
+                        Text(approveLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
@@ -881,6 +888,12 @@ private fun SubmissionQueueCard(
                 }
             }
 
+            val isAlreadyApproved = item.status == "approved" || item.status == "auto_approved"
+            val approveLabel = when (item.status) {
+                "auto_approved" -> "Auto-approved ✓"
+                "approved" -> "Approved ✓"
+                else -> "Approve"
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -888,10 +901,10 @@ private fun SubmissionQueueCard(
                 Button(
                     modifier = Modifier.weight(1f),
                     shape = CircleShape,
-                    enabled = !busy && item.status != "approved",
+                    enabled = !busy && !isAlreadyApproved,
                     onClick = onApprove,
                 ) {
-                    Text("Approve")
+                    Text(approveLabel, maxLines = 1)
                 }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),

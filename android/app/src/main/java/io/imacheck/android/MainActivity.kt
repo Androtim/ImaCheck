@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -270,7 +273,7 @@ private fun CheckScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showCamera by remember { mutableStateOf(false) }
+    var showCamera by rememberSaveable { mutableStateOf(false) }
     var isAnalyzing by remember { mutableStateOf(false) }
     var analyzingLabel by remember { mutableStateOf("Checking on-device…") }
     var verdict by remember { mutableStateOf<VerdictResult?>(null) }
@@ -505,13 +508,16 @@ private fun CheckScreen(
         return
     }
 
-    // Calm centered idle / loading state
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+    // Calm centered idle / loading state (scrolls cleanly on short landscape screens)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
         if (isAnalyzing) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -584,6 +590,7 @@ private fun CheckScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -604,8 +611,8 @@ private fun OverlayControlScreen(
     val anyOverlayActive = silentOverlayActive || overlayRunning
     val effectiveAutoScan = if (silentOverlayActive) silentAutoScan else overlayAutoScan
 
-    var showDisclosureDialog by remember { mutableStateOf(false) }
-    var preferredAutoScan by remember(effectiveAutoScan) { mutableStateOf(effectiveAutoScan) }
+    var showDisclosureDialog by rememberSaveable { mutableStateOf(false) }
+    var preferredAutoScan by rememberSaveable(effectiveAutoScan) { mutableStateOf(effectiveAutoScan) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -996,7 +1003,7 @@ private fun SettingsScreen(
     var appUpdateStatus by remember { mutableStateOf<String?>(null) }
 
     var contributeStatus by remember { mutableStateOf<String?>(null) }
-    var showPrivacyModal by remember { mutableStateOf(false) }
+    var showPrivacyModal by rememberSaveable { mutableStateOf(false) }
     var refreshingAccount by remember { mutableStateOf(false) }
     var accountStatusMsg by remember { mutableStateOf<String?>(null) }
 

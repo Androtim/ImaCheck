@@ -1,5 +1,6 @@
 package io.imacheck.android.ui.components
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -32,7 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.imacheck.android.ml.DeepCheckClient
@@ -88,8 +90,11 @@ fun MinimalVerdictView(
     modifier: Modifier = Modifier,
 ) {
     val darkTheme = isSystemInDarkTheme()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val accent = ImaCheckPalette.forVerdict(verdict.state, darkTheme = darkTheme)
-    var detailsExpanded by remember(verdict.timestampMs) { mutableStateOf(false) }
+    var detailsExpanded by rememberSaveable(verdict.timestampMs) { mutableStateOf(false) }
+    val previewMinH = if (isLandscape) 150.dp else 180.dp
+    val previewMaxH = if (isLandscape) 210.dp else 280.dp
 
     val barProgress = when (verdict.state) {
         CalibratedState.VERIFIED_AI -> 0.99f
@@ -106,7 +111,7 @@ fun MinimalVerdictView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 280.dp)
+                    .heightIn(min = previewMinH, max = previewMaxH)
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -117,7 +122,7 @@ fun MinimalVerdictView(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 280.dp),
+                        .heightIn(min = previewMinH, max = previewMaxH),
                 )
             }
         }
