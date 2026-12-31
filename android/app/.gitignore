@@ -1,0 +1,2 @@
+# Track deterministic shared debug keystore so GitHub Actions & local builds share one signature
+!imacheck-debug.keystore

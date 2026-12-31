@@ -23,8 +23,8 @@ enum class ModelTier(
     val fileName: String,
     val approxSizeMb: Int,
 ) {
-    LITE("lite", "Lite (12.9 MB)", "imacheck_lite.onnx", 13),
-    STANDARD("standard", "Standard (~32 MB)", "imacheck_standard.onnx", 32),
+    LITE("lite", "Lite (~13 MB)", "imacheck_lite.onnx", 13),
+    STANDARD("standard", "Standard (~33 MB)", "imacheck_standard.onnx", 33),
 }
 
 enum class ScanMode(val label: String) {
@@ -121,6 +121,8 @@ data class ModelManifestInfo(
     val liteSha256: String,
     val standardUrl: String,
     val standardSha256: String,
+    val liteSizeBytes: Long = 0L,
+    val standardSizeBytes: Long = 0L,
 )
 
 data class AppPreferences(

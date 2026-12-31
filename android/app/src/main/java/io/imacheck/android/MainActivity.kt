@@ -1214,8 +1214,15 @@ private fun SettingsScreen(
                     }
                 }
 
+                val liteSizeLabel = manifest?.liteSizeBytes?.takeIf { it > 0L }?.let {
+                    "%.1f MB".format(it.toDouble() / (1024.0 * 1024.0))
+                } ?: "~13 MB"
+                val standardSizeLabel = manifest?.standardSizeBytes?.takeIf { it > 0L }?.let {
+                    "%.1f MB".format(it.toDouble() / (1024.0 * 1024.0))
+                } ?: "~33 MB"
+
                 PillSegmentedRow(
-                    options = listOf("Lite", "Standard"),
+                    options = listOf("Lite ($liteSizeLabel)", "Standard"),
                     selectedIndex = if (prefs.modelTier == ModelTier.LITE) 0 else 1,
                     onSelect = { idx ->
                         val nextTier = if (idx == 0) ModelTier.LITE else ModelTier.STANDARD
@@ -1224,8 +1231,8 @@ private fun SettingsScreen(
                 )
                 Text(
                     text = when (prefs.modelTier) {
-                        ModelTier.LITE -> "~13 MB · Fastest on all phones, works offline."
-                        ModelTier.STANDARD -> "~33 MB · Higher offline accuracy (ConvNeXt-Tiny)."
+                        ModelTier.LITE -> "$liteSizeLabel · Fastest on all phones, works offline."
+                        ModelTier.STANDARD -> "$standardSizeLabel · Higher offline accuracy (ConvNeXt-Tiny)."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

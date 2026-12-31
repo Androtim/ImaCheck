@@ -687,6 +687,9 @@ class OnnxDetectorEngine(private val context: Context) {
                 stdObj?.optString("sha256").orEmpty().ifBlank { liteSha }
             }
 
+            val liteSizeBytes = liteObj?.optLong("sizeBytes", 0L) ?: json.optLong("liteSizeBytes", 0L)
+            val stdSizeBytes = stdObj?.optLong("sizeBytes", 0L) ?: json.optLong("standardSizeBytes", 0L)
+
             return ModelManifestInfo(
                 latestVersion = latestVersion,
                 updatesBehind = updatesBehind,
@@ -695,6 +698,8 @@ class OnnxDetectorEngine(private val context: Context) {
                 liteSha256 = liteSha,
                 standardUrl = resolveManifestAssetUrl(manifestUrl, rawStdUrl),
                 standardSha256 = stdSha,
+                liteSizeBytes = liteSizeBytes,
+                standardSizeBytes = stdSizeBytes,
             )
         }
 
