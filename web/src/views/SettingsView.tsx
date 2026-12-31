@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, Download } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { useApp } from '../context/AppContext';
@@ -8,12 +8,15 @@ import {
   fetchModelManifestBundle,
   requestGdprAccountDeletion,
   testServerHealth,
+  type ManifestBundle,
 } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBytes } from '../lib/forensics';
 import {
   clearCachedOnnxModels,
   downloadAndCacheOnnxModel,
+  getCachedTierInfo,
+  hydrateCachedOnnxSession,
   type OnnxDownloadProgress,
 } from '../lib/onnxRuntime';
 import type { ThemePreference } from '../lib/settings';
@@ -37,10 +40,41 @@ export const SettingsView: React.FC = () => {
 
   const [downloadingModel, setDownloadingModel] = useState(false);
   const [dlProgress, setDlProgress] = useState<OnnxDownloadProgress | null>(null);
+  const [manifestBundle, setManifestBundle] = useState<ManifestBundle | null>(null);
+  const [tierCache, setTierCache] = useState<{
+    lite: { cached: boolean; version: string | null };
+    standard: { cached: boolean; version: string | null };
+  }>({
+    lite: { cached: false, version: null },
+    standard: { cached: false, version: null },
+  });
 
   const [exportingGdpr, setExportingGdpr] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const selectedTier: 'lite' | 'standard' =
+    settings.modelTier === 'standard' ? 'standard' : 'lite';
+
+  useEffect(() => {
+    let active = true;
+    void fetchModelManifestBundle(settings).then((b) => {
+      if (active) setManifestBundle(b);
+    });
+    void Promise.all([getCachedTierInfo('lite'), getCachedTierInfo('standard')]).then(
+      ([liteInfo, stdInfo]) => {
+        if (active) {
+          setTierCache({
+            lite: { cached: liteInfo.cached, version: liteInfo.version },
+            standard: { cached: stdInfo.cached, version: stdInfo.version },
+          });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [settings.customServerUrl, settings.customApiKey, settings.hasCachedOnnxWeights]);
 
   const deepCheckSelection: 'off' | 'ask' | 'auto' = settings.localOnlyLocked
     ? 'off'
@@ -58,27 +92,65 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const handleSelectTier = (tier: 'lite' | 'standard') => {
+    updateSettings({ modelTier: tier });
+    void hydrateCachedOnnxSession(tier).then((res) => {
+      if (res.ready && res.version) {
+        updateSettings({
+          hasCachedOnnxWeights: true,
+          installedModelTier: res.tier === 'standard' ? 'standard' : 'lite',
+          installedModelVersion: res.version,
+        });
+      }
+    });
+  };
+
   const handleDownloadModel = async () => {
     setDownloadingModel(true);
-    setDlProgress({ receivedBytes: 0, totalBytes: 4_425_941, percent: 4, stage: 'fetching' });
+    setDlProgress({ receivedBytes: 0, totalBytes: 13_553_394, percent: 4, stage: 'fetching' });
     try {
       const bundle = await fetchModelManifestBundle(settings);
-      const manifest = bundle.lite;
-      const res = await downloadAndCacheOnnxModel(manifest, settings, setDlProgress);
+      setManifestBundle(bundle);
+      const useStandard = selectedTier === 'standard' && bundle.hasStandardEntry;
+      let targetManifest = useStandard ? bundle.standard : bundle.lite;
+      let fallbackToLite = selectedTier === 'standard' && !bundle.hasStandardEntry;
+
+      let res;
+      try {
+        res = await downloadAndCacheOnnxModel(targetManifest, settings, setDlProgress);
+      } catch (err) {
+        // Fall back cleanly to Lite if Standard artifact isn't available yet
+        if (targetManifest.tier === 'standard') {
+          targetManifest = bundle.lite;
+          fallbackToLite = true;
+          res = await downloadAndCacheOnnxModel(targetManifest, settings, setDlProgress);
+        } else {
+          throw err;
+        }
+      }
+
+      const resolvedTier: 'lite' | 'standard' = res.tier === 'standard' ? 'standard' : 'lite';
       updateSettings({
-        modelTier: 'lite',
+        modelTier: resolvedTier,
+        installedModelTier: resolvedTier,
         installedModelVersion: res.version,
-        installedModelSequence: manifest.sequenceNumber,
+        installedModelSequence: targetManifest.sequenceNumber,
         installedModelSha256: res.sha256,
         installedModelSizeBytes: res.sizeBytes,
         hasCachedOnnxWeights: true,
         lastModelPromptAtMs: Date.now(),
         dismissedModelVersion: null,
       });
+      setTierCache((prev) => ({
+        ...prev,
+        [resolvedTier]: { cached: true, version: res.version },
+      }));
       pushToast({
         tone: 'success',
-        title: `Lite v${res.version} ready`,
-        detail: `${formatBytes(res.sizeBytes)} verified`,
+        title: `${resolvedTier === 'standard' ? 'Standard' : 'Lite'} v${res.version} ready`,
+        detail: fallbackToLite
+          ? `Standard unavailable — loaded Lite (${formatBytes(res.sizeBytes)})`
+          : `${formatBytes(res.sizeBytes)} verified`,
       });
     } catch (err: unknown) {
       pushToast({
@@ -95,10 +167,15 @@ export const SettingsView: React.FC = () => {
     await clearCachedOnnxModels();
     updateSettings({
       hasCachedOnnxWeights: false,
+      installedModelTier: null,
       installedModelVersion: null,
       installedModelSequence: 0,
       installedModelSha256: null,
       installedModelSizeBytes: 0,
+    });
+    setTierCache({
+      lite: { cached: false, version: null },
+      standard: { cached: false, version: null },
     });
     setDlProgress(null);
     pushToast({ tone: 'info', title: 'Local model cleared' });
@@ -244,14 +321,48 @@ export const SettingsView: React.FC = () => {
       <div className="group-section">
         <div className="group-label">Local Model</div>
         <div className="group-list">
+          <div className="group-row">
+            <span className="row-title">Model Tier</span>
+            <div className="segmented" role="group" aria-label="Local model tier">
+              <button
+                type="button"
+                className="segmented-btn"
+                aria-pressed={selectedTier === 'lite'}
+                disabled={downloadingModel}
+                onClick={() => handleSelectTier('lite')}
+              >
+                Lite
+              </button>
+              <button
+                type="button"
+                className="segmented-btn"
+                aria-pressed={selectedTier === 'standard'}
+                disabled={downloadingModel}
+                onClick={() => handleSelectTier('standard')}
+              >
+                Standard
+              </button>
+            </div>
+          </div>
+
           <div className="group-row-stack">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
               <div>
-                <div className="row-title">Lite (4.2 MB)</div>
+                <div className="row-title">
+                  {selectedTier === 'standard' ? 'Standard' : 'Lite'} (
+                  {formatBytes(
+                    selectedTier === 'standard'
+                      ? manifestBundle?.standard.sizeBytes ?? 33_554_432
+                      : manifestBundle?.lite.sizeBytes ?? 13_553_394,
+                  )}
+                  )
+                </div>
                 <div className="row-sub">
-                  {settings.hasCachedOnnxWeights && settings.installedModelVersion
-                    ? `Ready · v${settings.installedModelVersion}`
-                    : 'Not downloaded'}
+                  {tierCache[selectedTier].cached && tierCache[selectedTier].version
+                    ? `Ready · v${tierCache[selectedTier].version}`
+                    : selectedTier === 'standard' && tierCache.lite.cached && tierCache.lite.version
+                      ? `Not downloaded (using Lite v${tierCache.lite.version})`
+                      : 'Not downloaded'}
                 </div>
               </div>
 
@@ -265,11 +376,11 @@ export const SettingsView: React.FC = () => {
                   <Download size={14} />
                   {downloadingModel
                     ? `${dlProgress?.percent ?? 0}%`
-                    : settings.hasCachedOnnxWeights
+                    : tierCache[selectedTier].cached
                       ? 'Update'
                       : 'Download'}
                 </button>
-                {settings.hasCachedOnnxWeights && (
+                {(tierCache.lite.cached || tierCache.standard.cached || settings.hasCachedOnnxWeights) && (
                   <button
                     type="button"
                     className="btn btn-sm"

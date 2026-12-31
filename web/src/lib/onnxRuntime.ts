@@ -35,6 +35,7 @@ export interface OnnxDownloadResult {
   tier: ModelTier;
   sha256: string;
   sizeBytes: number;
+  inputSize: number;
   cached: boolean;
   sessionReady: boolean;
 }
@@ -43,6 +44,7 @@ export interface OnnxInferenceResult extends DecodedOnnxOutput {
   engine: 'onnx';
   modelVersion: string;
   modelTier: ModelTier;
+  inputSize: number;
   latencyMs: number;
 }
 
@@ -50,6 +52,7 @@ let activeSession: OrtModule.InferenceSession | null = null;
 let activeSessionKey: string | null = null;
 let activeSessionVersion = '1.0.0';
 let activeSessionTier: ModelTier = 'lite';
+let activeSessionInputSize = ONNX_INPUT_SIZE;
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes.byteLength);
@@ -64,12 +67,20 @@ function cacheKeyFor(tier: ModelTier): string {
   return `/cached-onnx/imacheck-${tier}.onnx`;
 }
 
+function sanitizeInputSize(val: unknown): number {
+  const n = Number(val);
+  if (Number.isFinite(n) && n >= 64 && n <= 1024) return Math.round(n);
+  return ONNX_INPUT_SIZE;
+}
+
 async function initSessionFromBytes(
   bytes: Uint8Array,
   tier: ModelTier,
   version: string,
+  inputSize = ONNX_INPUT_SIZE,
 ): Promise<boolean> {
-  const key = `${tier}:${version}:${bytes.byteLength}`;
+  const cleanSize = sanitizeInputSize(inputSize);
+  const key = `${tier}:${version}:${cleanSize}:${bytes.byteLength}`;
   if (activeSession && activeSessionKey === key) return true;
   try {
     const ort = await getOrt();
@@ -81,6 +92,7 @@ async function initSessionFromBytes(
     activeSessionKey = key;
     activeSessionVersion = version;
     activeSessionTier = tier;
+    activeSessionInputSize = cleanSize;
     return true;
   } catch (err) {
     console.warn('ONNX session creation notice:', err);
@@ -89,7 +101,7 @@ async function initSessionFromBytes(
 }
 
 export async function downloadAndCacheOnnxModel(
-  manifest: ModelManifest,
+  manifest: ModelManifest & { inputSize?: number },
   settings: Pick<AppSettings, 'customServerUrl' | 'customApiKey'>,
   onProgress?: (p: OnnxDownloadProgress) => void,
 ): Promise<OnnxDownloadResult> {
@@ -169,6 +181,7 @@ export async function downloadAndCacheOnnxModel(
     }
   }
 
+  const resolvedInputSize = sanitizeInputSize(manifest.inputSize);
   let cached = false;
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
@@ -183,6 +196,7 @@ export async function downloadAndCacheOnnxModel(
             'X-ImaCheck-Version': manifest.version,
             'X-ImaCheck-Tier': manifest.tier,
             'X-ImaCheck-Sha256': actualSha,
+            'X-ImaCheck-Input-Size': String(resolvedInputSize),
           },
         }),
       );
@@ -199,7 +213,12 @@ export async function downloadAndCacheOnnxModel(
     stage: 'initializing',
   });
 
-  const sessionReady = await initSessionFromBytes(bytes, manifest.tier, manifest.version);
+  const sessionReady = await initSessionFromBytes(
+    bytes,
+    manifest.tier,
+    manifest.version,
+    resolvedInputSize,
+  );
 
   onProgress?.({
     receivedBytes: bytes.byteLength,
@@ -213,9 +232,32 @@ export async function downloadAndCacheOnnxModel(
     tier: manifest.tier,
     sha256: actualSha,
     sizeBytes: bytes.byteLength,
+    inputSize: resolvedInputSize,
     cached,
     sessionReady,
   };
+}
+
+export async function getCachedTierInfo(tier: 'lite' | 'standard'): Promise<{
+  cached: boolean;
+  version: string | null;
+  inputSize: number;
+}> {
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    return { cached: false, version: null, inputSize: ONNX_INPUT_SIZE };
+  }
+  try {
+    const cache = await caches.open(ONNX_CACHE_NAME);
+    const resp = await cache.match(cacheKeyFor(tier));
+    if (!resp) return { cached: false, version: null, inputSize: ONNX_INPUT_SIZE };
+    return {
+      cached: true,
+      version: resp.headers.get('X-ImaCheck-Version') || '1.0.0',
+      inputSize: sanitizeInputSize(resp.headers.get('X-ImaCheck-Input-Size')),
+    };
+  } catch {
+    return { cached: false, version: null, inputSize: ONNX_INPUT_SIZE };
+  }
 }
 
 export async function hydrateCachedOnnxSession(preferredTier: ModelTier): Promise<{
@@ -224,6 +266,7 @@ export async function hydrateCachedOnnxSession(preferredTier: ModelTier): Promis
   tier: ModelTier;
   sha256: string | null;
   sizeBytes: number;
+  inputSize: number;
 }> {
   if (activeSession && activeSessionTier === preferredTier) {
     return {
@@ -232,10 +275,18 @@ export async function hydrateCachedOnnxSession(preferredTier: ModelTier): Promis
       tier: activeSessionTier,
       sha256: null,
       sizeBytes: 0,
+      inputSize: activeSessionInputSize,
     };
   }
   if (typeof window === 'undefined' || !('caches' in window)) {
-    return { ready: false, version: null, tier: preferredTier, sha256: null, sizeBytes: 0 };
+    return {
+      ready: false,
+      version: null,
+      tier: preferredTier,
+      sha256: null,
+      sizeBytes: 0,
+      inputSize: ONNX_INPUT_SIZE,
+    };
   }
 
   const tiersToTry: ModelTier[] =
@@ -248,18 +299,26 @@ export async function hydrateCachedOnnxSession(preferredTier: ModelTier): Promis
       if (!resp) continue;
       const version = resp.headers.get('X-ImaCheck-Version') || '1.0.0';
       const sha256 = resp.headers.get('X-ImaCheck-Sha256');
+      const inputSize = sanitizeInputSize(resp.headers.get('X-ImaCheck-Input-Size'));
       const buf = await resp.arrayBuffer();
       const bytes = new Uint8Array(buf);
-      const ok = await initSessionFromBytes(bytes, tier, version);
+      const ok = await initSessionFromBytes(bytes, tier, version, inputSize);
       if (ok) {
-        return { ready: true, version, tier, sha256, sizeBytes: bytes.byteLength };
+        return { ready: true, version, tier, sha256, sizeBytes: bytes.byteLength, inputSize };
       }
     }
   } catch {
     // Cache read error — gracefully stay in fallback mode
   }
 
-  return { ready: false, version: null, tier: preferredTier, sha256: null, sizeBytes: 0 };
+  return {
+    ready: false,
+    version: null,
+    tier: preferredTier,
+    sha256: null,
+    sizeBytes: 0,
+    inputSize: ONNX_INPUT_SIZE,
+  };
 }
 
 export async function runLocalOnnxInference(
@@ -276,9 +335,10 @@ export async function runLocalOnnxInference(
   const started = performance.now();
   try {
     const ort = await getOrt();
-    const nchw = rgbaToNchwFloat32(rgba, width, height, ONNX_INPUT_SIZE);
+    const inputSize = activeSessionInputSize || ONNX_INPUT_SIZE;
+    const nchw = rgbaToNchwFloat32(rgba, width, height, inputSize);
     const inputName = activeSession.inputNames[0] || 'input';
-    const inputTensor = new ort.Tensor('float32', nchw, [1, 3, ONNX_INPUT_SIZE, ONNX_INPUT_SIZE]);
+    const inputTensor = new ort.Tensor('float32', nchw, [1, 3, inputSize, inputSize]);
     const outputs = await activeSession.run({ [inputName]: inputTensor });
 
     const outNames = activeSession.outputNames;
@@ -300,6 +360,7 @@ export async function runLocalOnnxInference(
       engine: 'onnx',
       modelVersion: activeSessionVersion,
       modelTier: activeSessionTier,
+      inputSize,
       latencyMs: Math.max(1, Math.round(performance.now() - started)),
     };
   } catch (err) {

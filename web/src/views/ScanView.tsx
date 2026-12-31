@@ -108,6 +108,7 @@ export const ScanView: React.FC = () => {
   const [videoAnalysis, setVideoAnalysis] = useState<VideoAnalysisBundle | null>(null);
 
   const [deepCheckResult, setDeepCheckResult] = useState<DeepCheckResult | null>(null);
+  const [deepCheckEngineLabel, setDeepCheckEngineLabel] = useState<string | null>(null);
   const [deepCheckBusy, setDeepCheckBusy] = useState(false);
   const [consentDialogOpen, setConsentDialogOpen] = useState(false);
   const [rememberSessionConsent, setRememberSessionConsent] = useState(true);
@@ -169,6 +170,7 @@ export const ScanView: React.FC = () => {
         });
         if (resp.ok && resp.result) {
           setDeepCheckResult(resp.result);
+          setDeepCheckEngineLabel(resp.engineLabel ?? null);
           updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
         } else if (!isAutomatic) {
           pushToast({
@@ -214,6 +216,7 @@ export const ScanView: React.FC = () => {
       setAnalyzing(true);
       setVideoAnalysis(null);
       setDeepCheckResult(null);
+      setDeepCheckEngineLabel(null);
       setSavedCurrentScan(false);
       try {
         const bundle = await analyzeImageLocally({
@@ -387,6 +390,7 @@ export const ScanView: React.FC = () => {
     setImageAnalysis(null);
     setVideoAnalysis(null);
     setDeepCheckResult(null);
+    setDeepCheckEngineLabel(null);
     setSavedCurrentScan(false);
     setCameraOpen(false);
   };
@@ -578,6 +582,9 @@ export const ScanView: React.FC = () => {
                           ? `EXIF (${imageAnalysis.provenance.cameraHints[0]})`
                           : 'None'}
                   </dd>
+
+                  <dt>Engine</dt>
+                  <dd>{deepCheckEngineLabel ?? imageAnalysis.engineLabel}</dd>
 
                   <dt>Local model</dt>
                   <dd>

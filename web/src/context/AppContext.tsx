@@ -250,6 +250,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.ready && res.version) {
         updateSettings({
           hasCachedOnnxWeights: true,
+          installedModelTier: res.tier === 'standard' ? 'standard' : 'lite',
           installedModelVersion: res.version,
           ...(res.sha256 ? { installedModelSha256: res.sha256 } : {}),
           ...(res.sizeBytes > 0 ? { installedModelSizeBytes: res.sizeBytes } : {}),

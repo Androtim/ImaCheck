@@ -452,12 +452,15 @@ export async function analyzeRgbaFrame(options: {
     };
 
     const tierTitle = onnxResult.modelTier === 'standard' ? 'Standard' : 'Lite';
+    const cleanVer = onnxResult.modelVersion.startsWith('v')
+      ? onnxResult.modelVersion
+      : `v${onnxResult.modelVersion}`;
     return {
       localMl: mlPred,
       embedding: Array.from(features),
       metrics: fallback.metrics,
       inferenceEngine: 'onnx',
-      engineLabel: `Neural ONNX · ${tierTitle} v${onnxResult.modelVersion}`,
+      engineLabel: `Local ${tierTitle} (${cleanVer})`,
       latencyMs: onnxResult.latencyMs,
     };
   }
@@ -467,7 +470,7 @@ export async function analyzeRgbaFrame(options: {
     embedding: Array.from(features),
     metrics: fallback.metrics,
     inferenceEngine: 'fallback',
-    engineLabel: 'Fast Local Fallback',
+    engineLabel: 'Local fallback',
     latencyMs: Math.max(1, Math.round(performance.now() - started)),
   };
 }

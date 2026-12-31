@@ -59,7 +59,9 @@ export const ModelUpdateBanner: React.FC = () => {
     });
     try {
       const result = await downloadAndCacheOnnxModel(latestManifest, settings, setProgress);
+      const resolvedTier: 'lite' | 'standard' = result.tier === 'standard' ? 'standard' : 'lite';
       updateSettings({
+        installedModelTier: resolvedTier,
         installedModelVersion: latestManifest.version,
         installedModelSequence: latestManifest.sequenceNumber,
         installedModelSha256: result.sha256,

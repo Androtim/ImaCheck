@@ -10,6 +10,7 @@ export interface AppSettings {
   customServerUrl: string;
   customApiKey: string;
   installedModelVersion: string | null;
+  installedModelTier: 'lite' | 'standard' | null;
   installedModelSequence: number;
   installedModelSha256: string | null;
   installedModelSizeBytes: number;
@@ -36,6 +37,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   customServerUrl: '',
   customApiKey: '',
   installedModelVersion: null,
+  installedModelTier: null,
   installedModelSequence: 0,
   installedModelSha256: null,
   installedModelSizeBytes: 0,

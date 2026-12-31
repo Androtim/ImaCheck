@@ -52,6 +52,7 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
   const [deepCheckData, setDeepCheckData] = useState<{
     aiProbability: number;
     latencyMs: number;
+    engineLabel?: string;
   } | null>(null);
 
   const quotaRemaining = Math.max(0, settings.dailyDeepCheckLimit - settings.dailyDeepCheckUsed);
@@ -113,6 +114,7 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
         setDeepCheckData({
           aiProbability: resp.aiProbability,
           latencyMs: resp.latencyMs ?? 0,
+          engineLabel: resp.engineLabel,
         });
         updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
       } else {
@@ -299,6 +301,9 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
                     ? `${formatTimecode(selectedFrame.timestampSec)} · ${Math.round(selectedFrame.aiProbability * 100)}% AI`
                     : '—'}
                 </dd>
+                <dt>Engine</dt>
+                <dd>{deepCheckData?.engineLabel ?? bundle.engineLabel}</dd>
+
                 <dt>Local model</dt>
                 <dd>
                   {bundle.engineLabel} ({Math.round(bundle.result.aiProbability * 100)}% AI)

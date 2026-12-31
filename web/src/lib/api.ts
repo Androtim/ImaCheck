@@ -80,9 +80,31 @@ export interface DeepCheckApiResponse {
   ok: boolean;
   offlineFallback: boolean;
   result?: DeepCheckResult;
+  engineLabel?: string;
+  engineTier?: string;
+  engineVersion?: string;
   quotaRemaining?: number;
   latencyMs?: number;
   error?: string;
+}
+
+export function formatDeepCheckEngineLabel(
+  tierRaw: string | undefined,
+  versionRaw: string | undefined,
+): string {
+  const cleanVer = versionRaw ? (versionRaw.startsWith('v') ? versionRaw : `v${versionRaw}`) : '';
+  const suffix = cleanVer ? ` (${cleanVer})` : '';
+  const tier = (tierRaw || '').toLowerCase();
+  if (tier === 'cloud-teacher' || tier === 'teacher') {
+    return `Cloud Teacher${suffix}`;
+  }
+  if (tier === 'standard') {
+    return `Cloud Standard${suffix}`;
+  }
+  if (tier === 'lite') {
+    return `Cloud Lite${suffix}`;
+  }
+  return `Cloud Engine${suffix}`;
 }
 
 export async function requestDeepCheck(params: {
@@ -149,12 +171,12 @@ export async function requestDeepCheck(params: {
       synthIdConfidence?: number;
       mediaType?: MediaType;
       modelVersion?: string;
-      modelTier?: ModelTier;
+      modelTier?: string;
       explanation?: string;
       checkedAtMs?: number;
       quotaRemaining?: number;
       latencyMs?: number;
-      deepCheck?: DeepCheckResult;
+      deepCheck?: DeepCheckResult & { modelTier?: string };
       verdict?: {
         aiProbability?: number;
         confidence?: number;
@@ -166,7 +188,9 @@ export async function requestDeepCheck(params: {
         confidence?: number;
         mediaType?: MediaType;
         modelVersion?: string;
-        modelTier?: ModelTier;
+        teacherModelVersion?: string | null;
+        modelTier?: string;
+        architecture?: string | null;
       };
       synthId?: {
         detected?: boolean;
@@ -196,9 +220,22 @@ export async function requestDeepCheck(params: {
     const synthIdConfidence =
       dc?.synthIdConfidence ?? data.synthId?.confidence ?? data.synthIdConfidence;
 
+    const rawTier = dc?.modelTier ?? data.ml?.modelTier ?? data.modelTier ?? 'teacher';
+    const rawVersion =
+      data.ml?.teacherModelVersion ??
+      dc?.modelVersion ??
+      data.ml?.modelVersion ??
+      data.modelVersion ??
+      '2.0.0';
+    const normalizedTier: ModelTier =
+      rawTier === 'lite' || rawTier === 'standard' ? rawTier : 'teacher';
+
     return {
       ok: true,
       offlineFallback: false,
+      engineTier: rawTier,
+      engineVersion: rawVersion,
+      engineLabel: formatDeepCheckEngineLabel(rawTier, rawVersion),
       quotaRemaining: typeof data.quotaRemaining === 'number' ? data.quotaRemaining : undefined,
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : Math.round(performance.now() - started),
       result: {
@@ -207,8 +244,8 @@ export async function requestDeepCheck(params: {
         hasSynthId,
         synthIdConfidence: typeof synthIdConfidence === 'number' ? synthIdConfidence : undefined,
         mediaType: dc?.mediaType ?? data.verdict?.mediaType ?? data.ml?.mediaType ?? params.mediaType,
-        modelVersion: dc?.modelVersion ?? data.ml?.modelVersion ?? data.modelVersion ?? 'teacher-online-v1',
-        modelTier: dc?.modelTier ?? data.ml?.modelTier ?? data.modelTier ?? 'teacher',
+        modelVersion: rawVersion,
+        modelTier: normalizedTier,
         explanation:
           dc?.explanation ??
           data.explanation ??
@@ -237,6 +274,9 @@ export interface DeepCheckVideoApiResponse {
   aiProbability?: number;
   confidence?: number;
   verdict?: string;
+  engineLabel?: string;
+  engineTier?: string;
+  engineVersion?: string;
   explanation?: string;
   quotaRemaining?: number;
   latencyMs?: number;
@@ -309,12 +349,31 @@ export async function requestDeepCheckVideo(params: {
       .map((f) => (typeof (f as Record<string, unknown>)?.aiProbability === 'number' ? Number((f as Record<string, unknown>).aiProbability) : null))
       .filter((v): v is number => v !== null);
 
+    const mlMeta = (data.ml ?? videoRes.ml ?? {}) as Record<string, unknown>;
+    const rawTier =
+      typeof mlMeta.modelTier === 'string'
+        ? mlMeta.modelTier
+        : typeof data.modelTier === 'string'
+          ? data.modelTier
+          : 'teacher';
+    const rawVersion =
+      typeof mlMeta.teacherModelVersion === 'string'
+        ? mlMeta.teacherModelVersion
+        : typeof mlMeta.modelVersion === 'string'
+          ? mlMeta.modelVersion
+          : typeof data.modelVersion === 'string'
+            ? data.modelVersion
+            : '2.0.0';
+
     return {
       ok: true,
       offlineFallback: false,
       aiProbability: Math.max(0, Math.min(1, aiProbability)),
       confidence: typeof videoRes.confidence === 'number' ? videoRes.confidence : 0.82,
       verdict: typeof videoRes.verdict === 'string' ? videoRes.verdict : undefined,
+      engineTier: rawTier,
+      engineVersion: rawVersion,
+      engineLabel: formatDeepCheckEngineLabel(rawTier, rawVersion),
       explanation:
         typeof videoRes.summary === 'string'
           ? videoRes.summary
@@ -339,37 +398,58 @@ export async function requestDeepCheckVideo(params: {
   }
 }
 
+export interface ExtendedModelManifest extends ModelManifest {
+  inputSize?: number;
+  architecture?: string;
+}
+
 export interface ManifestBundle {
-  lite: ModelManifest;
-  standard: ModelManifest;
+  lite: ExtendedModelManifest;
+  standard: ExtendedModelManifest;
+  hasStandardEntry: boolean;
   fromServer: boolean;
 }
 
-const FALLBACK_MANIFESTS: Record<'lite' | 'standard', ModelManifest> = {
+const FALLBACK_MANIFESTS: Record<'lite' | 'standard', ExtendedModelManifest> = {
   lite: {
-    version: '1.0.0',
+    version: '1.1.0',
     tier: 'lite',
-    sequenceNumber: 1,
-    sizeBytes: 6 * 1024 * 1024,
-    downloadUrl: '/models/imacheck-lite-v1.0.0.onnx',
+    sequenceNumber: 2,
+    sizeBytes: 13_553_394,
+    inputSize: 224,
+    downloadUrl: '/models/imacheck-lite-v1.1.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
     releaseNotes: 'Lightweight on-device ONNX student backbone.',
   },
   standard: {
-    version: '1.0.0',
+    version: '2.0.0',
     tier: 'standard',
-    sequenceNumber: 1,
-    sizeBytes: 24 * 1024 * 1024,
-    downloadUrl: '/models/imacheck-standard-v1.0.0.onnx',
+    sequenceNumber: 3,
+    sizeBytes: 33_554_432,
+    inputSize: 224,
+    downloadUrl: '/models/imacheck-standard-v2.0.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
     releaseNotes: 'Higher-capacity on-device ONNX student backbone.',
   },
 };
 
+function parseInputSize(raw: Record<string, unknown> | undefined): number {
+  if (!raw) return 224;
+  if (typeof raw.inputSize === 'number' && Number.isFinite(raw.inputSize) && raw.inputSize >= 64) {
+    return Math.round(raw.inputSize);
+  }
+  const inputObj = raw.input as { shape?: unknown } | undefined;
+  if (inputObj && Array.isArray(inputObj.shape) && inputObj.shape.length >= 4) {
+    const dim = Number(inputObj.shape[2]);
+    if (Number.isFinite(dim) && dim >= 64) return Math.round(dim);
+  }
+  return 224;
+}
+
 function normalizeManifestEntry(
   raw: Record<string, unknown> | undefined,
   tier: 'lite' | 'standard',
-): ModelManifest {
+): ExtendedModelManifest {
   if (!raw) return FALLBACK_MANIFESTS[tier];
   return {
     version: typeof raw.version === 'string' ? raw.version : FALLBACK_MANIFESTS[tier].version,
@@ -380,6 +460,8 @@ function normalizeManifestEntry(
         : FALLBACK_MANIFESTS[tier].sequenceNumber,
     sizeBytes:
       typeof raw.sizeBytes === 'number' ? raw.sizeBytes : FALLBACK_MANIFESTS[tier].sizeBytes,
+    inputSize: parseInputSize(raw),
+    architecture: typeof raw.architecture === 'string' ? raw.architecture : undefined,
     sha256: typeof raw.sha256 === 'string' ? raw.sha256 : undefined,
     downloadUrl:
       typeof raw.downloadUrl === 'string' ? raw.downloadUrl : FALLBACK_MANIFESTS[tier].downloadUrl,
@@ -396,56 +478,69 @@ function normalizeManifestEntry(
   };
 }
 
+function parseManifestJson(json: Record<string, unknown>): ManifestBundle {
+  const tiers = (json.models ?? json.tiers ?? json) as Record<string, unknown>;
+
+  if (Array.isArray(tiers)) {
+    const liteRaw = tiers.find((m) => (m as Record<string, unknown>)?.tier === 'lite') as
+      | Record<string, unknown>
+      | undefined;
+    const stdRaw = tiers.find((m) => (m as Record<string, unknown>)?.tier === 'standard') as
+      | Record<string, unknown>
+      | undefined;
+    const lite = normalizeManifestEntry(liteRaw, 'lite');
+    const hasStandardEntry = Boolean(stdRaw && typeof stdRaw.downloadUrl === 'string');
+    const standard = hasStandardEntry
+      ? normalizeManifestEntry(stdRaw, 'standard')
+      : { ...lite, tier: 'lite' as const };
+    return { lite, standard, hasStandardEntry, fromServer: true };
+  }
+
+  const liteRaw = (tiers.lite ?? json.lite ?? (json.tier === 'lite' ? json : undefined)) as
+    | Record<string, unknown>
+    | undefined;
+  const stdRaw = (tiers.standard ?? json.standard ?? (json.tier === 'standard' ? json : undefined)) as
+    | Record<string, unknown>
+    | undefined;
+
+  const lite = normalizeManifestEntry(liteRaw, 'lite');
+  const hasStandardEntry = Boolean(stdRaw && typeof stdRaw.downloadUrl === 'string');
+  const standard = hasStandardEntry
+    ? normalizeManifestEntry(stdRaw, 'standard')
+    : { ...lite, tier: 'lite' as const };
+
+  return { lite, standard, hasStandardEntry, fromServer: true };
+}
+
 export async function fetchModelManifestBundle(
   settings: Pick<AppSettings, 'customServerUrl' | 'customApiKey'>,
 ): Promise<ManifestBundle> {
   const baseUrl = getApiBaseUrl(settings);
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 7000);
-  try {
-    const headers = await buildAuthHeaders(settings, '');
-    const resp = await fetch(`${baseUrl}/api/models/manifest`, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      return { ...FALLBACK_MANIFESTS, fromServer: false };
+  const endpoints = [`${baseUrl}/api/models/manifest`, `${baseUrl}/models/manifest.json`];
+
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 7000);
+    try {
+      const headers = await buildAuthHeaders(settings, '');
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+      if (!resp.ok) continue;
+      const contentType = resp.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) continue;
+      const json = (await resp.json()) as Record<string, unknown>;
+      return parseManifestJson(json);
+    } catch {
+      // Try next endpoint
+    } finally {
+      window.clearTimeout(timeout);
     }
-    const json = (await resp.json()) as Record<string, unknown>;
-    const tiers = (json.tiers ?? json.models ?? json) as Record<string, unknown>;
-
-    if (Array.isArray(tiers)) {
-      const liteRaw = tiers.find((m) => (m as Record<string, unknown>)?.tier === 'lite') as
-        | Record<string, unknown>
-        | undefined;
-      const stdRaw = tiers.find((m) => (m as Record<string, unknown>)?.tier === 'standard') as
-        | Record<string, unknown>
-        | undefined;
-      return {
-        lite: normalizeManifestEntry(liteRaw, 'lite'),
-        standard: normalizeManifestEntry(stdRaw, 'standard'),
-        fromServer: true,
-      };
-    }
-
-    const liteRaw = (tiers.lite ?? (json.tier === 'lite' ? json : undefined)) as
-      | Record<string, unknown>
-      | undefined;
-    const stdRaw = (tiers.standard ?? (json.tier === 'standard' ? json : undefined)) as
-      | Record<string, unknown>
-      | undefined;
-
-    return {
-      lite: normalizeManifestEntry(liteRaw, 'lite'),
-      standard: normalizeManifestEntry(stdRaw, 'standard'),
-      fromServer: true,
-    };
-  } catch {
-    return { ...FALLBACK_MANIFESTS, fromServer: false };
-  } finally {
-    window.clearTimeout(timeout);
   }
+
+  return { ...FALLBACK_MANIFESTS, hasStandardEntry: false, fromServer: false };
 }
 
 export async function testServerHealth(
