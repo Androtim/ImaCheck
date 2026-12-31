@@ -1552,6 +1552,134 @@ test('GET /api/releases/latest normalizes stable/beta GitHub assets, caches for 
   assert.equal(fallbackRes.json.recommended, null);
 });
 
+test('Personal Device Tokens authenticate /api/me/profile, /api/contributions, and /api/admin/overview, enforce bans, and immediately return 401 after revocation or invalid imk_ token', async (t) => {
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // 1. Admin creates a Personal Device Token using Firebase session
+  const createdAdminToken = await api(baseUrl, '/api/me/device-token', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { label: 'Galaxy S25 Admin' },
+  });
+  assert.equal(createdAdminToken.status, 201);
+  assert.equal(createdAdminToken.json.ok, true);
+  assert.match(createdAdminToken.json.token, /^imk_[A-Za-z0-9_-]{40,}$/);
+  assert.match(createdAdminToken.json.id, /^[a-f0-9]{12}$/);
+  assert.equal(createdAdminToken.json.label, 'Galaxy S25 Admin');
+
+  const adminDeviceToken = createdAdminToken.json.token;
+  const adminTokenId = createdAdminToken.json.id;
+  const expectedHash = crypto.createHash('sha256').update(adminDeviceToken).digest('hex');
+  assert.equal(adminTokenId, expectedHash.slice(0, 12));
+
+  // Verify raw token is NEVER stored anywhere in device_tokens
+  const storedRecord = await store.getDeviceToken(expectedHash);
+  assert.ok(storedRecord);
+  assert.equal(storedRecord.uid, 'uid-admin');
+  assert.equal(storedRecord.revoked, false);
+  assert.ok(!JSON.stringify(storedRecord).includes(adminDeviceToken), 'Raw device token must never be stored');
+
+  // 2. Authenticate GET /api/me/profile with Authorization: Bearer imk_...
+  const meProfile = await api(baseUrl, '/api/me/profile', { token: adminDeviceToken });
+  assert.equal(meProfile.status, 200);
+  assert.equal(meProfile.json.profile.ownerId, 'uid-admin');
+  assert.equal(meProfile.json.profile.role, 'admin');
+
+  // 3. Authenticate POST /api/contributions with Authorization: Bearer imk_...
+  const contrib = await api(baseUrl, '/api/contributions', {
+    method: 'POST',
+    token: adminDeviceToken,
+    body: {
+      label: 'ai',
+      mediaType: 'photo',
+      sourceMode: 'overlay',
+      features: makeFeatureVector(707, 0.2),
+      gdprConsent: true,
+    },
+  });
+  assert.equal(contrib.status, 201);
+  assert.equal(contrib.json.submission.status, 'auto_approved');
+  assert.equal(contrib.json.submission.ownerId, 'uid-admin');
+
+  // 4. Authenticate GET /api/admin/overview with admin's device token
+  const adminOverview = await api(baseUrl, '/api/admin/overview', { token: adminDeviceToken });
+  assert.equal(adminOverview.status, 200);
+  assert.equal(adminOverview.json.ok, true);
+  assert.ok(adminOverview.json.submissions.length >= 1);
+
+  // 5. List active device tokens (never returns raw token or full hash!)
+  const listed = await api(baseUrl, '/api/me/device-tokens', { token: adminDeviceToken });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.tokens.length, 1);
+  assert.equal(listed.json.tokens[0].id, adminTokenId);
+  assert.equal(listed.json.tokens[0].label, 'Galaxy S25 Admin');
+  assert.equal(listed.json.tokens[0].token, undefined);
+  assert.ok(!JSON.stringify(listed.json).includes(adminDeviceToken));
+  assert.ok(!JSON.stringify(listed.json).includes(expectedHash));
+
+  // 6. Standard user device token cannot access admin endpoints and cannot bypass ban
+  const user1TokenRes = await api(baseUrl, '/api/me/device-token', {
+    method: 'POST',
+    token: 'tok-user1',
+    body: { label: 'Chrome Extension' },
+  });
+  assert.equal(user1TokenRes.status, 201);
+  const user1DeviceToken = user1TokenRes.json.token;
+
+  const user1AdminDenied = await api(baseUrl, '/api/admin/overview', { token: user1DeviceToken });
+  assert.equal(user1AdminDenied.status, 403);
+
+  // Cross-user revocation must return 404
+  const crossRevoke = await api(baseUrl, `/api/me/device-token/${adminTokenId}`, {
+    method: 'DELETE',
+    token: user1DeviceToken,
+  });
+  assert.equal(crossRevoke.status, 404);
+
+  // Ban user1 -> existing device token immediately blocked with 403 ACCOUNT_BANNED
+  const banUser1 = await api(baseUrl, '/api/admin/users/uid-user1/moderation', {
+    method: 'POST',
+    token: adminDeviceToken,
+    body: { banned: true },
+  });
+  assert.equal(banUser1.status, 200);
+
+  const bannedDeviceAccess = await api(baseUrl, '/api/me/profile', { token: user1DeviceToken });
+  assert.equal(bannedDeviceAccess.status, 403);
+  assert.equal(bannedDeviceAccess.json.code, 'ACCOUNT_BANNED');
+
+  // 7. Revoking admin's device token immediately returns 401 on subsequent requests
+  const revoked = await api(baseUrl, `/api/me/device-token/${adminTokenId}`, {
+    method: 'DELETE',
+    token: 'tok-admin',
+  });
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.json.revoked, true);
+
+  const afterRevokeProfile = await api(baseUrl, '/api/me/profile', { token: adminDeviceToken });
+  assert.equal(afterRevokeProfile.status, 401);
+
+  const afterRevokeAdmin = await api(baseUrl, '/api/admin/overview', { token: adminDeviceToken });
+  assert.equal(afterRevokeAdmin.status, 401);
+
+  // 8. Invalid / forged imk_ token returns 401
+  const invalidTokenRes = await api(baseUrl, '/api/me/profile', {
+    token: 'imk_forged_invalid_token_abcdefghijklmnopqrstuvwxyz',
+  });
+  assert.equal(invalidTokenRes.status, 401);
+});
+
+
 
 
 

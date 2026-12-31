@@ -1,4 +1,12 @@
-import type { ModelManifestInfo, ModelTier, ScanMode, TabScanStats } from './shared/types';
+import type {
+  ActiveTabInspection,
+  ContributeResult,
+  DeviceProfile,
+  ModelManifestInfo,
+  ModelTier,
+  ScanMode,
+  TabScanStats,
+} from './shared/types';
 import {
   getExtApi,
   getSettings,
@@ -44,6 +52,33 @@ function syncSegmentedButtons(mode: ScanMode): void {
   });
 }
 
+function renderProfileStatus(
+  profile: DeviceProfile | null,
+  errorMsg?: string,
+): void {
+  const pill = getEl<HTMLElement>('token-status-pill');
+  const helpLink = getEl<HTMLAnchorElement>('token-help-link');
+
+  if (errorMsg) {
+    pill.hidden = false;
+    pill.className = 'token-pill error';
+    pill.textContent = errorMsg;
+    helpLink.hidden = false;
+    return;
+  }
+
+  if (profile && profile.email) {
+    pill.hidden = false;
+    pill.className = 'token-pill connected';
+    pill.textContent = `Connected as ${profile.email} (${profile.role})`;
+    helpLink.hidden = true;
+    return;
+  }
+
+  pill.hidden = true;
+  helpLink.hidden = false;
+}
+
 async function initPopup(): Promise<void> {
   const masterToggle = getEl<HTMLInputElement>('master-toggle');
   const siteToggle = getEl<HTMLInputElement>('site-toggle');
@@ -52,6 +87,14 @@ async function initPopup(): Promise<void> {
   const bannerUpdateBtn = getEl<HTMLButtonElement>('banner-update-btn');
   const bannerDismissBtn = getEl<HTMLButtonElement>('banner-dismiss-btn');
   const openOptionsBtn = getEl<HTMLButtonElement>('open-options');
+
+  const tokenInput = getEl<HTMLInputElement>('device-token-input');
+  const connectTokenBtn = getEl<HTMLButtonElement>('connect-token-btn');
+  const contribRow = getEl<HTMLElement>('popup-contrib-row');
+  const contribLabel = getEl<HTMLElement>('popup-contrib-label');
+  const contribRealBtn = getEl<HTMLButtonElement>('contrib-real-btn');
+  const contribAiBtn = getEl<HTMLButtonElement>('contrib-ai-btn');
+  const contribFeedback = getEl<HTMLElement>('popup-contrib-feedback');
 
   const [{ tabId, hostname }, settings] = await Promise.all([
     getActiveTabInfo(),
@@ -71,16 +114,51 @@ async function initPopup(): Promise<void> {
 
   syncSegmentedButtons(settings.defaultMode);
 
+  if (settings.deviceToken) {
+    tokenInput.value = settings.deviceToken;
+  }
+  renderProfileStatus(settings.deviceProfile);
+
+  // Refresh profile silently if token is saved
+  if (settings.deviceToken) {
+    void sendRuntimeMessage<DeviceProfile>({
+      type: 'FETCH_DEVICE_PROFILE',
+      token: settings.deviceToken,
+    }).then((res) => {
+      if (res.ok) {
+        renderProfileStatus(res.data);
+      }
+    });
+  }
+
   if (shouldShowSmartUpdateBanner(settings) && settings.latestManifest) {
     updateBanner.hidden = false;
   }
 
+  let activeInspection: ActiveTabInspection | null = null;
+  const syncContributeRow = (hasToken: boolean) => {
+    if (hasToken && activeInspection) {
+      contribRow.hidden = false;
+      contribLabel.textContent = `Contribute (${activeInspection.pillLabel})`;
+    } else {
+      contribRow.hidden = true;
+    }
+  };
+
   if (tabId !== null) {
-    const statsResp = await sendRuntimeMessage<TabScanStats | null>({
-      type: 'GET_TAB_STATS',
-      tabId,
-    });
+    const [statsResp, inspResp] = await Promise.all([
+      sendRuntimeMessage<TabScanStats | null>({
+        type: 'GET_TAB_STATS',
+        tabId,
+      }),
+      sendRuntimeMessage<ActiveTabInspection | null>({
+        type: 'GET_ACTIVE_INSPECTION',
+        tabId,
+      }),
+    ]);
     renderStatsLine(statsResp.ok ? statsResp.data : null);
+    activeInspection = inspResp.ok ? inspResp.data : null;
+    syncContributeRow(Boolean(settings.deviceToken));
   } else {
     renderStatsLine(null);
   }
@@ -104,6 +182,67 @@ async function initPopup(): Promise<void> {
       await updateSettings({ defaultMode: mode });
     });
   });
+
+  connectTokenBtn.addEventListener('click', async () => {
+    const token = tokenInput.value.trim();
+    if (!token) {
+      await updateSettings({ deviceToken: '', deviceProfile: null });
+      renderProfileStatus(null);
+      syncContributeRow(false);
+      return;
+    }
+
+    connectTokenBtn.disabled = true;
+    connectTokenBtn.textContent = '…';
+    const resp = await sendRuntimeMessage<DeviceProfile>({
+      type: 'FETCH_DEVICE_PROFILE',
+      token,
+    });
+    if (resp.ok) {
+      renderProfileStatus(resp.data);
+      syncContributeRow(true);
+    } else {
+      renderProfileStatus(null, resp.error);
+    }
+    connectTokenBtn.disabled = false;
+    connectTokenBtn.textContent = 'Connect';
+  });
+
+  const submitPopupContribution = async (label: 'real' | 'ai') => {
+    if (!activeInspection) return;
+    contribRealBtn.disabled = true;
+    contribAiBtn.disabled = true;
+    contribFeedback.hidden = false;
+    contribFeedback.className = 'row feedback-row';
+    contribFeedback.textContent = 'Submitting…';
+
+    const resp = await sendRuntimeMessage<ContributeResult>({
+      type: 'CONTRIBUTE_MEDIA',
+      label,
+      imageBase64Jpeg: activeInspection.imageBase64Jpeg,
+      imageUrl: activeInspection.imageUrl,
+      sha256Hex: activeInspection.sha256Hex,
+      mediaType: activeInspection.mediaType,
+      sourceApp: activeInspection.sourceApp || hostname || 'unknown',
+      localScore: activeInspection.localScore,
+    });
+
+    if (resp.ok && resp.data.ok) {
+      contribFeedback.className = resp.data.appliedLive
+        ? 'row feedback-row live'
+        : 'row feedback-row';
+      contribFeedback.textContent = resp.data.statusLabel;
+    } else {
+      const errMsg = resp.ok ? resp.data.error : resp.error;
+      contribFeedback.className = 'row feedback-row err';
+      contribFeedback.textContent = errMsg || 'Contribution failed';
+    }
+    contribRealBtn.disabled = false;
+    contribAiBtn.disabled = false;
+  };
+
+  contribRealBtn.addEventListener('click', () => void submitPopupContribution('real'));
+  contribAiBtn.addEventListener('click', () => void submitPopupContribution('ai'));
 
   bannerUpdateBtn.addEventListener('click', async () => {
     const latest = await getSettings();

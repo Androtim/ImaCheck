@@ -7,6 +7,7 @@
   --real: #16A34A;
   --ai: #DC2626;
   --uncertain: #D97706;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   color-scheme: light dark;
 }
@@ -43,7 +44,7 @@
 
 body {
   margin: 0;
-  width: 296px;
+  width: 304px;
   background: var(--bg);
   color: var(--ink);
   font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
@@ -52,7 +53,7 @@ body {
 .popup {
   padding: 14px;
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .header {
@@ -88,7 +89,10 @@ h1 {
   border: 1px solid var(--uncertain);
 }
 
-.update-pill[hidden] {
+.update-pill[hidden],
+.row[hidden],
+.token-pill[hidden],
+.quiet-link[hidden] {
   display: none;
 }
 
@@ -127,7 +131,7 @@ h1 {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 12px;
+  padding: 10px 12px;
 }
 
 .row + .row {
@@ -139,10 +143,17 @@ h1 {
   padding: 8px;
 }
 
+.row-stack {
+  display: grid;
+  gap: 7px;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
 .row-title {
   font-size: 13px;
   font-weight: 500;
-  max-width: 190px;
+  max-width: 185px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -230,8 +241,130 @@ h1 {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
+.token-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#device-token-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.pill-btn,
+.contrib-btn {
+  appearance: none;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font: 600 11.5px/1.2 inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pill-btn {
+  border: none;
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.pill-btn:disabled,
+.contrib-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.token-meta {
+  display: flex;
+  align-items: center;
+}
+
+.token-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.token-pill.connected {
+  border-color: var(--real);
+  color: var(--real);
+}
+
+.token-pill.error {
+  border-color: var(--ai);
+  color: var(--ai);
+}
+
+.quiet-link {
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.quiet-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.contrib-actions {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.contrib-btn {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.contrib-btn.real:hover {
+  border-color: var(--real);
+  color: var(--real);
+}
+
+.contrib-btn.ai:hover {
+  border-color: var(--ai);
+  color: var(--ai);
+}
+
+.feedback-row {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.feedback-row.live {
+  color: var(--real);
+}
+
+.feedback-row.err {
+  color: var(--ai);
+}
+
 .seg-btn:focus-visible,
-.link-btn:focus-visible {
+.link-btn:focus-visible,
+.pill-btn:focus-visible,
+.contrib-btn:focus-visible,
+#device-token-input:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -261,4 +394,13 @@ h1 {
 
 .link-btn:hover {
   text-decoration: underline;
+}
+
+.sr-only {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
 }

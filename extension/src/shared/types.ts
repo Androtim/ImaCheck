@@ -15,6 +15,11 @@ export interface SiteRuleMap {
   [hostname: string]: boolean;
 }
 
+export interface DeviceProfile {
+  email: string;
+  role: string;
+}
+
 export interface ModelArtifactSpec {
   filename: string;
   url: string;
@@ -52,6 +57,10 @@ export interface ImaCheckSettings {
   modelManifestUrl: string;
   /** Contribute / feedback portal URL */
   contributeUrl: string;
+  /** Optional device token (`imk_...`) for 1-click contributions */
+  deviceToken: string;
+  /** Cached profile returned from GET /api/me/profile */
+  deviceProfile: DeviceProfile | null;
   /** Per-site enable/disable overrides keyed by hostname */
   siteOverrides: SiteRuleMap;
   /** Installed ONNX model version (null = built-in forensic scorer) */
@@ -71,6 +80,7 @@ export const DEFAULT_SERVER_BASE_URL =
 export const DEFAULT_DEEP_CHECK_URL = DEFAULT_SERVER_BASE_URL;
 export const DEFAULT_MODEL_MANIFEST_URL = `${DEFAULT_SERVER_BASE_URL}/api/models/manifest`;
 export const DEFAULT_CONTRIBUTE_URL = `${DEFAULT_SERVER_BASE_URL}/contribute`;
+export const TOKEN_SETTINGS_URL = 'https://imacheck-app.cloud.run/settings';
 export const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 export const UPDATES_BEHIND_THRESHOLD = 5;
 
@@ -82,6 +92,8 @@ export const DEFAULT_SETTINGS: ImaCheckSettings = {
   deepCheckAutoConsent: false,
   modelManifestUrl: DEFAULT_MODEL_MANIFEST_URL,
   contributeUrl: DEFAULT_CONTRIBUTE_URL,
+  deviceToken: '',
+  deviceProfile: null,
   siteOverrides: {},
   installedModelVersion: null,
   installedModelTier: null,
@@ -152,6 +164,24 @@ export interface DeepCheckResult {
   error?: string;
 }
 
+export interface ContributeResult {
+  ok: boolean;
+  appliedLive: boolean;
+  statusLabel: string;
+  submissionId?: string;
+  error?: string;
+}
+
+export interface ActiveTabInspection {
+  imageUrl?: string;
+  imageBase64Jpeg?: string;
+  sha256Hex: string;
+  mediaType: MediaType;
+  sourceApp: string;
+  localScore: number;
+  pillLabel: string;
+}
+
 export interface CalibratedVerdict {
   targetKind: 'image' | 'video';
   state: CalibratedState;
@@ -186,6 +216,19 @@ export type RuntimeRequest =
       mediaType: MediaType;
       localScore: number;
     }
+  | { type: 'FETCH_DEVICE_PROFILE'; token?: string }
+  | {
+      type: 'CONTRIBUTE_MEDIA';
+      label: 'real' | 'ai';
+      imageBase64Jpeg?: string;
+      imageUrl?: string;
+      sha256Hex: string;
+      mediaType: MediaType;
+      sourceApp: string;
+      localScore: number;
+    }
+  | { type: 'SET_ACTIVE_INSPECTION'; inspection: ActiveTabInspection }
+  | { type: 'GET_ACTIVE_INSPECTION'; tabId: number }
   | { type: 'CHECK_MODEL_MANIFEST'; force?: boolean }
   | { type: 'DOWNLOAD_MODEL'; tier: ModelTier }
   | { type: 'DISMISS_UPDATE_BANNER'; version: string }

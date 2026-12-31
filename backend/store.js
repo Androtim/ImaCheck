@@ -34,6 +34,7 @@ export class MemoryStore {
     this.modelVersions = new Map();
     this.scanHistory = new Map();
     this.auditLogs = new Map();
+    this.deviceTokens = new Map();
   }
 
   async checkConnection() {
@@ -226,6 +227,52 @@ export class MemoryStore {
 
   async listAuditLogs(limit = 100) {
     return sortDescByCreatedAt(Array.from(this.auditLogs.values()).map(clone)).slice(0, limit);
+  }
+
+  async createDeviceToken(tokenHash, data) {
+    const record = { id: tokenHash, ...clone(data) };
+    this.deviceTokens.set(tokenHash, record);
+    return clone(record);
+  }
+
+  async getDeviceToken(tokenHash) {
+    const doc = this.deviceTokens.get(tokenHash);
+    return doc ? clone(doc) : null;
+  }
+
+  async listDeviceTokensByUid(uid) {
+    const items = [];
+    for (const doc of this.deviceTokens.values()) {
+      if (doc.uid === uid && !doc.revoked) items.push(clone(doc));
+    }
+    return sortDescByCreatedAt(items);
+  }
+
+  async touchDeviceToken(tokenHash, lastUsedAt) {
+    const existing = this.deviceTokens.get(tokenHash);
+    if (!existing) return null;
+    const updated = { ...existing, lastUsedAt };
+    this.deviceTokens.set(tokenHash, updated);
+    return clone(updated);
+  }
+
+  async revokeDeviceToken(tokenHash, revokedAt) {
+    const existing = this.deviceTokens.get(tokenHash);
+    if (!existing) return null;
+    const updated = { ...existing, revoked: true, revokedAt };
+    this.deviceTokens.set(tokenHash, updated);
+    return clone(updated);
+  }
+
+  async deleteDeviceTokensByOwner(uid) {
+    let count = 0;
+    for (const [id, doc] of this.deviceTokens.entries()) {
+      if (doc.uid === uid) {
+        this.deviceTokens.delete(id);
+        count++;
+      }
+    }
+    return count;
   }
 }
 
@@ -487,6 +534,59 @@ export class FirestoreStore {
   async listAuditLogs(limit = 100) {
     const snap = await this.db.collection('auditLogs').get();
     return sortDescByCreatedAt(snap.docs.map((d) => ({ id: d.id, ...d.data() }))).slice(0, limit);
+  }
+
+  async createDeviceToken(tokenHash, data) {
+    const payload = { ...data };
+    delete payload.id;
+    await this.db.collection('device_tokens').doc(tokenHash).set(payload);
+    return { id: tokenHash, ...payload };
+  }
+
+  async getDeviceToken(tokenHash) {
+    const snap = await this.db.collection('device_tokens').doc(tokenHash).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...snap.data() };
+  }
+
+  async listDeviceTokensByUid(uid) {
+    const snap = await this.db.collection('device_tokens').where('uid', '==', uid).get();
+    return sortDescByCreatedAt(
+      snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((d) => !d.revoked)
+    );
+  }
+
+  async touchDeviceToken(tokenHash, lastUsedAt) {
+    const ref = this.db.collection('device_tokens').doc(tokenHash);
+    await ref.update({ lastUsedAt });
+    return true;
+  }
+
+  async revokeDeviceToken(tokenHash, revokedAt) {
+    const ref = this.db.collection('device_tokens').doc(tokenHash);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    await ref.update({ revoked: true, revokedAt });
+    const after = await ref.get();
+    return { id: after.id, ...after.data() };
+  }
+
+  async deleteDeviceTokensByOwner(uid) {
+    const snap = await this.db.collection('device_tokens').where('uid', '==', uid).get();
+    if (snap.empty) return 0;
+    let deleted = 0;
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = this.db.batch();
+      const slice = snap.docs.slice(i, i + 400);
+      for (const doc of slice) {
+        batch.delete(doc.ref);
+        deleted++;
+      }
+      await batch.commit();
+    }
+    return deleted;
   }
 }
 

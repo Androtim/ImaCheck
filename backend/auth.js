@@ -1,6 +1,17 @@
+import crypto from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
 import { getApps, getApp, initializeApp } from 'firebase-admin/app';
 import { utcDateString } from './config.js';
+
+export const DEVICE_TOKEN_PREFIX = 'imk_';
+
+export function generateDeviceToken() {
+  return `${DEVICE_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+}
+
+export function hashDeviceToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
 
 export function createFirebaseTokenVerifier(firebaseConfig) {
   return async function verifyFirebaseIdToken(idToken) {
@@ -80,25 +91,93 @@ export async function ensureUserProfile(store, config, authUser) {
 export function createAuthMiddleware({ store, config, tokenVerifier }) {
   const verifyIdToken = tokenVerifier || createFirebaseTokenVerifier(config.firebase);
 
+  async function authenticateBearer(token) {
+    if (token.startsWith(DEVICE_TOKEN_PREFIX)) {
+      if (token.length < 20 || token.length > 128) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'INVALID_DEVICE_TOKEN',
+          error: 'Invalid or revoked device token.',
+        };
+      }
+
+      const tokenHash = hashDeviceToken(token);
+      const record = await store.getDeviceToken(tokenHash);
+      if (!record || record.revoked || !record.uid) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'INVALID_DEVICE_TOKEN',
+          error: 'Invalid or revoked device token.',
+        };
+      }
+
+      // Always load live user profile so role changes, bans, rate limits, and admin bootstrap apply immediately
+      const profile = await ensureUserProfile(store, config, {
+        uid: record.uid,
+        email: (record.email || '').toLowerCase(),
+        displayName: '',
+        emailVerified: true,
+      });
+
+      if (profile.banned) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ACCOUNT_BANNED',
+          error: 'Account is suspended.',
+        };
+      }
+
+      // Update lastUsedAt asynchronously without blocking request latency
+      void store.touchDeviceToken(tokenHash, new Date().toISOString()).catch(() => {});
+
+      return {
+        ok: true,
+        user: {
+          uid: record.uid,
+          email: (profile.email || record.email || '').toLowerCase(),
+          displayName: profile.displayName || '',
+          emailVerified: true,
+          authMethod: 'device_token',
+        },
+        profile,
+      };
+    }
+
+    const user = await verifyIdToken(token);
+    if (!user || !user.uid) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_TOKEN',
+        error: 'Invalid authentication token.',
+      };
+    }
+    return { ok: true, user, profile: null };
+  }
+
   const requireAuth = async (req, res, next) => {
     try {
       const token = extractBearerToken(req);
       if (!token) {
         return res.status(401).json({
           ok: false,
-          error: 'Authentication required. Provide a valid Firebase ID token in Authorization: Bearer <token>.',
+          error: 'Authentication required. Provide a valid Firebase ID token or personal device token in Authorization: Bearer <token>.',
           code: 'AUTH_REQUIRED',
         });
       }
-      const user = await verifyIdToken(token);
-      if (!user || !user.uid) {
-        return res.status(401).json({
+      const result = await authenticateBearer(token);
+      if (!result.ok) {
+        return res.status(result.status).json({
           ok: false,
-          error: 'Invalid authentication token.',
-          code: 'INVALID_TOKEN',
+          error: result.error,
+          code: result.code,
         });
       }
-      req.user = user;
+      req.user = result.user;
+      if (result.profile) req.profile = result.profile;
       return next();
     } catch {
       return res.status(401).json({
@@ -116,15 +195,16 @@ export function createAuthMiddleware({ store, config, tokenVerifier }) {
       return next();
     }
     try {
-      const user = await verifyIdToken(token);
-      if (!user || !user.uid) {
-        return res.status(401).json({
+      const result = await authenticateBearer(token);
+      if (!result.ok) {
+        return res.status(result.status).json({
           ok: false,
-          error: 'Invalid authentication token.',
-          code: 'INVALID_TOKEN',
+          error: result.error,
+          code: result.code,
         });
       }
-      req.user = user;
+      req.user = result.user;
+      if (result.profile) req.profile = result.profile;
       return next();
     } catch {
       return res.status(401).json({
@@ -138,7 +218,7 @@ export function createAuthMiddleware({ store, config, tokenVerifier }) {
   const requireAdmin = async (req, res, next) => {
     return requireAuth(req, res, async () => {
       try {
-        const profile = await ensureUserProfile(store, config, req.user);
+        const profile = req.profile || (await ensureUserProfile(store, config, req.user));
         req.profile = profile;
         if (profile.banned) {
           return res.status(403).json({

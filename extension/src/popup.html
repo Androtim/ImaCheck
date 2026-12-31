@@ -46,6 +46,43 @@
         </div>
       </section>
 
+      <section class="group">
+        <div class="row row-stack">
+          <div class="token-input-row">
+            <label for="device-token-input" class="sr-only">Device token</label>
+            <input
+              id="device-token-input"
+              type="password"
+              placeholder="imk_... token"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <button id="connect-token-btn" type="button" class="pill-btn">Connect</button>
+          </div>
+          <div id="token-status-row" class="token-meta">
+            <span id="token-status-pill" class="token-pill" hidden></span>
+            <a
+              id="token-help-link"
+              class="quiet-link"
+              href="https://imacheck-app.cloud.run/settings"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Get token from imacheck-app.cloud.run/settings</a>
+          </div>
+        </div>
+
+        <div id="popup-contrib-row" class="row" hidden>
+          <span id="popup-contrib-label" class="row-title">Contribute</span>
+          <div class="contrib-actions">
+            <button id="contrib-real-btn" type="button" class="contrib-btn real">Real</button>
+            <button id="contrib-ai-btn" type="button" class="contrib-btn ai">AI</button>
+          </div>
+        </div>
+        <div id="popup-contrib-feedback" class="row feedback-row" hidden role="status" aria-live="polite"></div>
+      </section>
+
       <footer class="footer">
         <span id="stats-line" class="stats-line">0 checked</span>
         <button id="open-options" type="button" class="link-btn">Settings</button>

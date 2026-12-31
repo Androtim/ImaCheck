@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { stripSensitiveMetadata } from '@imacheck/core';
-import { ensureUserProfile } from '../auth.js';
+import { ensureUserProfile, generateDeviceToken, hashDeviceToken } from '../auth.js';
 import { utcDateString } from '../config.js';
 import { recordRevocationOnActiveModel } from '../models.js';
 import {
@@ -19,10 +19,12 @@ import {
   validateTopicTags,
 } from '../validation.js';
 
+const MAX_ACTIVE_DEVICE_TOKENS = 10;
+
 export function createUserRouter({ store, config, onlineModel, auth }) {
   const router = Router();
 
-  router.get('/me', auth.requireAuth, async (req, res, next) => {
+  const handleGetProfile = async (req, res, next) => {
     try {
       const profile = await ensureUserProfile(store, config, req.user);
       const [applications, submissions] = await Promise.all([
@@ -52,6 +54,123 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
         profile,
         application: applications[0] || null,
         submissionCounts,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  };
+
+  router.get('/me', auth.requireAuth, handleGetProfile);
+  router.get('/me/profile', auth.requireAuth, handleGetProfile);
+
+  // Personal Device Tokens (for Android app & Chrome/Firefox extensions)
+  router.post('/me/device-token', auth.requireAuth, async (req, res, next) => {
+    try {
+      const profile = await ensureUserProfile(store, config, req.user);
+      if (profile.banned) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Suspended accounts cannot create device tokens.',
+          code: 'ACCOUNT_BANNED',
+        });
+      }
+
+      const activeTokens = await store.listDeviceTokensByUid(req.user.uid);
+      if (activeTokens.length >= MAX_ACTIVE_DEVICE_TOKENS) {
+        return res.status(409).json({
+          ok: false,
+          error: `Maximum of ${MAX_ACTIVE_DEVICE_TOKENS} active device tokens reached. Revoke an unused token first.`,
+          code: 'MAX_DEVICE_TOKENS_REACHED',
+        });
+      }
+
+      const label = sanitizeString(req.body?.label, 64, 'Personal Device') || 'Personal Device';
+      const token = generateDeviceToken();
+      const tokenHash = hashDeviceToken(token);
+      const tokenId = tokenHash.slice(0, 12);
+      const nowIso = new Date().toISOString();
+
+      // Store ONLY sha256(token) as document ID — NEVER store the raw token
+      await store.createDeviceToken(tokenHash, {
+        uid: req.user.uid,
+        email: profile.email,
+        label,
+        createdAt: nowIso,
+        lastUsedAt: null,
+        revoked: false,
+      });
+
+      await store.createAuditLog({
+        actorId: req.user.uid,
+        action: 'create_device_token',
+        targetType: 'deviceToken',
+        targetId: tokenId,
+        details: { label },
+        createdAt: nowIso,
+      });
+
+      return res.status(201).json({
+        ok: true,
+        id: tokenId,
+        token,
+        label,
+        createdAt: nowIso,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/me/device-tokens', auth.requireAuth, async (req, res, next) => {
+    try {
+      const activeTokens = await store.listDeviceTokensByUid(req.user.uid);
+      return res.json({
+        ok: true,
+        tokens: activeTokens.map((t) => ({
+          id: t.id.slice(0, 12),
+          label: t.label || 'Personal Device',
+          createdAt: t.createdAt,
+          lastUsedAt: t.lastUsedAt ?? null,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/me/device-token/:id', auth.requireAuth, async (req, res, next) => {
+    try {
+      const idPrefix = sanitizeString(req.params.id, 64);
+      if (!/^[a-f0-9]{8,64}$/i.test(idPrefix)) {
+        throw new ValidationError('Invalid device token id.', 'INVALID_DEVICE_TOKEN_ID');
+      }
+
+      const activeTokens = await store.listDeviceTokensByUid(req.user.uid);
+      const match = activeTokens.find((t) => t.id.startsWith(idPrefix.toLowerCase()));
+      if (!match) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Device token not found.',
+          code: 'NOT_FOUND',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      await store.revokeDeviceToken(match.id, nowIso);
+
+      await store.createAuditLog({
+        actorId: req.user.uid,
+        action: 'revoke_device_token',
+        targetType: 'deviceToken',
+        targetId: match.id.slice(0, 12),
+        details: { label: match.label || '' },
+        createdAt: nowIso,
+      });
+
+      return res.json({
+        ok: true,
+        id: match.id.slice(0, 12),
+        revoked: true,
       });
     } catch (err) {
       return next(err);
@@ -129,7 +248,7 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
     }
   });
 
-  router.post('/submissions', auth.requireAuth, async (req, res, next) => {
+  const handleCreateSubmission = async (req, res, next) => {
     try {
       const profile = await ensureUserProfile(store, config, req.user);
       if (profile.banned) {
@@ -275,9 +394,12 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
     } catch (err) {
       return next(err);
     }
-  });
+  };
 
-  router.get('/submissions/mine', auth.requireAuth, async (req, res, next) => {
+  router.post('/submissions', auth.requireAuth, handleCreateSubmission);
+  router.post('/contributions', auth.requireAuth, handleCreateSubmission);
+
+  const handleListMySubmissions = async (req, res, next) => {
     try {
       const submissions = await store.listSubmissionsByOwner(req.user.uid);
       return res.json({
@@ -287,7 +409,10 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
     } catch (err) {
       return next(err);
     }
-  });
+  };
+
+  router.get('/submissions/mine', auth.requireAuth, handleListMySubmissions);
+  router.get('/contributions/mine', auth.requireAuth, handleListMySubmissions);
 
   router.get('/scan-history', auth.requireAuth, async (req, res, next) => {
     try {
@@ -420,6 +545,7 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
       const [deletedScans, deletedApps] = await Promise.all([
         store.deleteScanHistoryByOwner(uid),
         store.deleteApplicationsByOwner(uid),
+        store.deleteDeviceTokensByOwner(uid),
       ]);
       await store.deleteUserProfile(uid);
 

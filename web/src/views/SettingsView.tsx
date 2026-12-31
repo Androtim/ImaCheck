@@ -1,13 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronDown, Download } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Copy, Download, Smartphone } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
+import type { DeepCheckMode } from '@imacheck/core';
 import { useApp } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
+  createDeviceToken,
   fetchGdprExport,
   fetchModelManifestBundle,
+  listDeviceTokens,
   requestGdprAccountDeletion,
+  revokeDeviceToken,
   testServerHealth,
+  type DeviceTokenInfo,
   type ManifestBundle,
 } from '../lib/api';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -24,11 +29,13 @@ import type { ThemePreference } from '../lib/settings';
 export const SettingsView: React.FC = () => {
   const {
     user,
+    authReady,
     profile,
     settings,
     updateSettings,
     themePref,
     setThemePref,
+    triggerGoogleSignIn,
     signOut,
     pushToast,
   } = useApp();
@@ -53,6 +60,21 @@ export const SettingsView: React.FC = () => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
+  const [deviceTokens, setDeviceTokens] = useState<DeviceTokenInfo[]>([]);
+  const [generatedToken, setGeneratedToken] = useState<string | null>(null);
+  const [generatingToken, setGeneratingToken] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  const isAndroidConnect =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('app_connect') === 'android';
+  const [androidConnectState, setAndroidConnectState] = useState<
+    'idle' | 'connecting' | 'ready' | 'error'
+  >('idle');
+  const [androidConnectToken, setAndroidConnectToken] = useState<string | null>(null);
+  const [androidConnectError, setAndroidConnectError] = useState<string | null>(null);
+  const androidAutoConnectStartedRef = useRef(false);
+
   const selectedTier: 'lite' | 'standard' =
     settings.modelTier === 'standard' ? 'standard' : 'lite';
 
@@ -76,20 +98,64 @@ export const SettingsView: React.FC = () => {
     };
   }, [settings.customServerUrl, settings.customApiKey, settings.hasCachedOnnxWeights]);
 
-  const deepCheckSelection: 'off' | 'ask' | 'auto' = settings.localOnlyLocked
-    ? 'off'
-    : settings.deepCheckMode === 'local_first'
-      ? 'ask'
-      : 'auto';
-
-  const setDeepCheckSelection = (mode: 'off' | 'ask' | 'auto') => {
-    if (mode === 'off') {
-      updateSettings({ localOnlyLocked: true, deepCheckMode: 'local_first' });
-    } else if (mode === 'ask') {
-      updateSettings({ localOnlyLocked: false, deepCheckMode: 'local_first' });
-    } else {
-      updateSettings({ localOnlyLocked: false, deepCheckMode: 'auto_uncertain' });
+  useEffect(() => {
+    if (!user) {
+      setDeviceTokens([]);
+      setGeneratedToken(null);
+      return;
     }
+    let active = true;
+    void listDeviceTokens(settings).then((res) => {
+      if (active && res.ok) setDeviceTokens(res.tokens);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user, settings.customServerUrl, settings.customApiKey]);
+
+  const runAndroidAppConnect = async () => {
+    setAndroidConnectState('connecting');
+    setAndroidConnectError(null);
+    const res = await createDeviceToken('Android App', settings);
+    if (!res.ok || !res.token) {
+      setAndroidConnectState('error');
+      setAndroidConnectError(res.error || 'Could not generate Android connect token.');
+      return;
+    }
+    setAndroidConnectToken(res.token);
+    setAndroidConnectState('ready');
+    if (res.item) {
+      setDeviceTokens((prev) => [res.item!, ...prev.filter((d) => d.id !== res.item!.id)]);
+    }
+    window.location.href = `imacheck://connect?token=${encodeURIComponent(res.token)}`;
+  };
+
+  useEffect(() => {
+    if (!isAndroidConnect || !authReady || !user || androidAutoConnectStartedRef.current) return;
+    androidAutoConnectStartedRef.current = true;
+    void runAndroidAppConnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAndroidConnect, authReady, user]);
+
+  const scanMode: DeepCheckMode = settings.localOnlyLocked
+    ? 'local_first'
+    : settings.deepCheckMode;
+
+  const setScanMode = (mode: DeepCheckMode) => {
+    updateSettings({ localOnlyLocked: false, deepCheckMode: mode });
+  };
+
+  const scanModeCaption: Record<DeepCheckMode, string> = {
+    local_first: 'On-device only · 100% private & works offline.',
+    auto_uncertain:
+      'Runs local first, then checks the big cloud model only if unsure. Falls back to local offline.',
+    auto_always:
+      'Instant local preview, then upgrades with the big cloud model when online.',
+  };
+
+  const tierCaption: Record<'lite' | 'standard', string> = {
+    lite: '~13 MB · Fastest, runs offline in your browser.',
+    standard: '~33 MB · Higher local accuracy (ConvNeXt-Tiny).',
   };
 
   const handleSelectTier = (tier: 'lite' | 'standard') => {
@@ -262,9 +328,108 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const handleGenerateDeviceToken = async () => {
+    if (!user) return;
+    setGeneratingToken(true);
+    try {
+      const res = await createDeviceToken('Mobile / Extension', settings);
+      if (!res.ok || !res.token) {
+        pushToast({
+          tone: 'danger',
+          title: 'Could not create connect link',
+          detail: res.error || 'Try again shortly.',
+        });
+        return;
+      }
+      setGeneratedToken(res.token);
+      if (res.item) {
+        setDeviceTokens((prev) => [res.item!, ...prev.filter((d) => d.id !== res.item!.id)]);
+      } else {
+        const listRes = await listDeviceTokens(settings);
+        if (listRes.ok) setDeviceTokens(listRes.tokens);
+      }
+      pushToast({ tone: 'success', title: 'Connect token ready' });
+    } finally {
+      setGeneratingToken(false);
+    }
+  };
+
+  const handleRevokeDeviceToken = async (id: string) => {
+    setRevokingId(id);
+    try {
+      const res = await revokeDeviceToken(id, settings);
+      if (!res.ok) {
+        pushToast({ tone: 'danger', title: 'Could not revoke device', detail: res.error });
+        return;
+      }
+      setDeviceTokens((prev) => prev.filter((d) => d.id !== id));
+      pushToast({ tone: 'info', title: 'Device revoked' });
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
   return (
     <div className="page-centered">
       <h1 className="page-title">Settings</h1>
+
+      {/* Seamless Android OAuth Connect Handoff (?app_connect=android) */}
+      {isAndroidConnect && (
+        <div className="group-section">
+          <div className="group-list">
+            <div className="group-row-stack">
+              {!user ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div className="row-title">Sign in with Google to connect ImaCheck Android</div>
+                    <div className="row-sub">
+                      You’ll be returned directly to the Android app once signed in.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void triggerGoogleSignIn()}
+                  >
+                    <Smartphone size={14} /> Sign in with Google
+                  </button>
+                </div>
+              ) : androidConnectState === 'connecting' ? (
+                <div className="row-title">Connecting ImaCheck Android…</div>
+              ) : androidConnectState === 'ready' && androidConnectToken ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div className="row-title">Ready to return to ImaCheck Android</div>
+                    <div className="row-sub">
+                      Tap below if the app didn’t open automatically.
+                    </div>
+                  </div>
+                  <a
+                    href={`imacheck://connect?token=${encodeURIComponent(androidConnectToken)}`}
+                    className="btn btn-primary btn-sm"
+                  >
+                    <Smartphone size={14} /> Return to ImaCheck App
+                  </a>
+                </div>
+              ) : androidConnectState === 'error' ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div className="row-title">Couldn’t connect Android app</div>
+                    <div className="row-sub">{androidConnectError}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void runAndroidAppConnect()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* General Group */}
       <div className="group-section">
@@ -292,26 +457,31 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="group-row">
-            <span className="row-title">Deep Check</span>
-            <div className="segmented" role="group" aria-label="Deep Check policy">
-              {(
-                [
-                  { id: 'off', label: 'Off' },
-                  { id: 'ask', label: 'Ask' },
-                  { id: 'auto', label: 'Auto' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={deepCheckSelection === opt.id}
-                  onClick={() => setDeepCheckSelection(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <div className="group-row-stack" style={{ gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+              <span className="row-title">Scan Mode</span>
+              <div className="segmented" role="group" aria-label="Scan Mode">
+                {(
+                  [
+                    { id: 'local_first', label: 'Local only' },
+                    { id: 'auto_uncertain', label: 'Auto uncertain' },
+                    { id: 'auto_always', label: 'Auto always' },
+                  ] as Array<{ id: DeepCheckMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={scanMode === opt.id}
+                    onClick={() => setScanMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="row-sub" style={{ marginTop: 0 }}>
+              {scanModeCaption[scanMode]}
             </div>
           </div>
         </div>
@@ -321,27 +491,32 @@ export const SettingsView: React.FC = () => {
       <div className="group-section">
         <div className="group-label">Local Model</div>
         <div className="group-list">
-          <div className="group-row">
-            <span className="row-title">Model Tier</span>
-            <div className="segmented" role="group" aria-label="Local model tier">
-              <button
-                type="button"
-                className="segmented-btn"
-                aria-pressed={selectedTier === 'lite'}
-                disabled={downloadingModel}
-                onClick={() => handleSelectTier('lite')}
-              >
-                Lite
-              </button>
-              <button
-                type="button"
-                className="segmented-btn"
-                aria-pressed={selectedTier === 'standard'}
-                disabled={downloadingModel}
-                onClick={() => handleSelectTier('standard')}
-              >
-                Standard
-              </button>
+          <div className="group-row-stack" style={{ gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+              <span className="row-title">Model Tier</span>
+              <div className="segmented" role="group" aria-label="Local model tier">
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={selectedTier === 'lite'}
+                  disabled={downloadingModel}
+                  onClick={() => handleSelectTier('lite')}
+                >
+                  Lite
+                </button>
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={selectedTier === 'standard'}
+                  disabled={downloadingModel}
+                  onClick={() => handleSelectTier('standard')}
+                >
+                  Standard
+                </button>
+              </div>
+            </div>
+            <div className="row-sub" style={{ marginTop: 0 }}>
+              {tierCaption[selectedTier]}
             </div>
           </div>
 
@@ -488,6 +663,78 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Connect App & Extension (Signed-in only) */}
+      {user && (
+        <div className="group-section">
+          <div className="group-label">Connect App &amp; Extension</div>
+          <div className="group-list">
+            <div className="group-row-stack">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                <div>
+                  <div className="row-title">Android &amp; Browser Extension</div>
+                  <div className="row-sub">
+                    Sync your account{profile?.role === 'admin' ? ' and Admin tools' : ''} on mobile or browser.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={generatingToken}
+                  onClick={() => void handleGenerateDeviceToken()}
+                >
+                  {generatingToken ? 'Generating…' : 'Generate Connect Link'}
+                </button>
+              </div>
+
+              {generatedToken && (
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingTop: '4px' }}>
+                  <a
+                    href={`imacheck://connect?token=${encodeURIComponent(generatedToken)}`}
+                    className="btn btn-primary btn-sm"
+                  >
+                    <Smartphone size={14} /> Open in Android App
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ background: 'var(--card)' }}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(generatedToken);
+                      pushToast({ tone: 'success', title: 'Token copied for extension' });
+                    }}
+                  >
+                    <Copy size={14} /> Copy Token
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {deviceTokens.map((tok) => (
+              <div key={tok.id} className="group-row">
+                <div>
+                  <div className="row-title" style={{ fontSize: '13.5px' }}>
+                    {tok.label}
+                  </div>
+                  {tok.createdAt && (
+                    <div className="row-sub" style={{ fontSize: '12px' }}>
+                      Connected {new Date(tok.createdAt).toLocaleDateString()}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-xs"
+                  disabled={revokingId === tok.id}
+                  onClick={() => void handleRevokeDeviceToken(tok.id)}
+                >
+                  {revokingId === tok.id ? 'Revoking…' : 'Revoke'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Account & Data (GDPR) */}
       <div className="group-section">

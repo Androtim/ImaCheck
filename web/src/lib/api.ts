@@ -936,3 +936,125 @@ export async function fetchLatestReleases(
     window.clearTimeout(timeout);
   }
 }
+
+export interface DeviceTokenInfo {
+  id: string;
+  label: string;
+  createdAt?: string;
+  lastUsedAt?: string;
+  expiresAt?: string;
+}
+
+export async function createDeviceToken(
+  label: string,
+  settings: AppSettings,
+): Promise<{ ok: boolean; token?: string; item?: DeviceTokenInfo; error?: string }> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings);
+    const resp = await fetch(`${baseUrl}/api/me/device-token`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ label }),
+    });
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok) {
+      return {
+        ok: false,
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    const nested = (body.deviceToken ?? body) as Record<string, unknown>;
+    const token =
+      typeof body.token === 'string'
+        ? body.token
+        : typeof nested.token === 'string'
+          ? nested.token
+          : '';
+    if (!token) {
+      return { ok: false, error: 'Missing token in server response.' };
+    }
+    const item: DeviceTokenInfo | undefined =
+      typeof (nested.id ?? body.id) === 'string'
+        ? {
+            id: String(nested.id ?? body.id),
+            label: typeof nested.label === 'string' ? nested.label : label,
+            createdAt:
+              typeof nested.createdAt === 'string'
+                ? nested.createdAt
+                : new Date().toISOString(),
+            expiresAt: typeof nested.expiresAt === 'string' ? nested.expiresAt : undefined,
+          }
+        : undefined;
+    return { ok: true, token, item };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}
+
+export async function listDeviceTokens(
+  settings: AppSettings,
+): Promise<{ ok: boolean; tokens: DeviceTokenInfo[]; error?: string }> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings, '');
+    const resp = await fetch(`${baseUrl}/api/me/device-tokens`, {
+      method: 'GET',
+      headers,
+    });
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok) {
+      return {
+        ok: false,
+        tokens: [],
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    const rawList = Array.isArray(body.tokens)
+      ? body.tokens
+      : Array.isArray(body.deviceTokens)
+        ? body.deviceTokens
+        : Array.isArray(body.items)
+          ? body.items
+          : [];
+    const tokens: DeviceTokenInfo[] = [];
+    for (const entry of rawList) {
+      const obj = entry as Record<string, unknown>;
+      if (!obj || typeof obj.id !== 'string') continue;
+      tokens.push({
+        id: obj.id,
+        label: typeof obj.label === 'string' ? obj.label : 'Connected device',
+        createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : undefined,
+        lastUsedAt: typeof obj.lastUsedAt === 'string' ? obj.lastUsedAt : undefined,
+        expiresAt: typeof obj.expiresAt === 'string' ? obj.expiresAt : undefined,
+      });
+    }
+    return { ok: true, tokens };
+  } catch {
+    return { ok: false, tokens: [], error: 'Server unreachable.' };
+  }
+}
+
+export async function revokeDeviceToken(
+  id: string,
+  settings: AppSettings,
+): Promise<{ ok: boolean; error?: string }> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings, '');
+    const resp = await fetch(`${baseUrl}/api/me/device-token/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        ok: false,
+        error: String(body.error ?? body.message ?? `HTTP ${resp.status}`),
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}

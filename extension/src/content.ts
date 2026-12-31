@@ -6,6 +6,7 @@ import {
   DEFAULT_CONTRIBUTE_URL,
   type CalibratedState,
   type CalibratedVerdict,
+  type ContributeResult,
   type DeepCheckResult,
   type ForensicResult,
   type ImaCheckSettings,
@@ -333,6 +334,69 @@ const SHADOW_CSS = `
 .ic-report:hover {
   color: var(--ic-ink);
   text-decoration: underline;
+}
+
+.ic-contrib {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ic-border);
+}
+
+.ic-contrib-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ic-muted);
+}
+
+.ic-contrib-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ic-contrib-btn {
+  appearance: none;
+  border: 1px solid var(--ic-border);
+  background: var(--ic-bg);
+  color: var(--ic-ink);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ic-contrib-btn[data-label="real"]:hover {
+  border-color: var(--ic-real);
+  color: var(--ic-real);
+}
+
+.ic-contrib-btn[data-label="ai"]:hover {
+  border-color: var(--ic-ai);
+  color: var(--ic-ai);
+}
+
+.ic-contrib-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ic-contrib-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ic-muted);
+}
+
+.ic-contrib-status[data-live="true"] {
+  color: var(--ic-real);
+}
+
+.ic-contrib-status[data-err="true"] {
+  color: var(--ic-ai);
 }
 `;
 
@@ -778,7 +842,89 @@ function renderCardContent(rec: OverlayRecord, settings: ImaCheckSettings): void
 
   body.append(reportLink);
   details.append(summary, body);
-  card.append(head, reason, deepBtn, details);
+  card.append(head, reason, deepBtn);
+
+  if (settings.deviceToken?.trim()) {
+    const contribRow = document.createElement('div');
+    contribRow.className = 'ic-contrib';
+
+    const contribLabel = document.createElement('span');
+    contribLabel.className = 'ic-contrib-label';
+    contribLabel.textContent = 'Contribute';
+
+    const contribBtns = document.createElement('div');
+    contribBtns.className = 'ic-contrib-btns';
+
+    const statusEl = document.createElement('span');
+    statusEl.className = 'ic-contrib-status';
+    statusEl.hidden = true;
+
+    const sendContribution = async (label: 'real' | 'ai') => {
+      realBtn.disabled = true;
+      aiBtn.disabled = true;
+      statusEl.hidden = false;
+      statusEl.removeAttribute('data-live');
+      statusEl.removeAttribute('data-err');
+      statusEl.textContent = 'Sending…';
+      contribBtns.hidden = true;
+
+      const mediaUrl =
+        rec.el instanceof HTMLImageElement
+          ? getEffectiveImageSrc(rec.el)
+          : rec.el.currentSrc || location.href;
+
+      const resp = await sendRuntimeMessage<ContributeResult>({
+        type: 'CONTRIBUTE_MEDIA',
+        label,
+        imageBase64Jpeg: rec.jpegCropBase64,
+        imageUrl: mediaUrl,
+        sha256Hex: rec.sha256Hex,
+        mediaType: rec.verdict.forensic.mediaType,
+        sourceApp: location.hostname || 'unknown',
+        localScore: rec.verdict.forensic.aiProbability,
+      });
+
+      if (resp.ok && resp.data.ok) {
+        statusEl.textContent = resp.data.statusLabel;
+        if (resp.data.appliedLive) {
+          statusEl.setAttribute('data-live', 'true');
+        }
+      } else {
+        const errMsg = resp.ok ? resp.data.error : resp.error;
+        statusEl.textContent = errMsg || 'Failed';
+        statusEl.setAttribute('data-err', 'true');
+        contribBtns.hidden = false;
+        realBtn.disabled = false;
+        aiBtn.disabled = false;
+      }
+    };
+
+    const realBtn = document.createElement('button');
+    realBtn.type = 'button';
+    realBtn.className = 'ic-contrib-btn';
+    realBtn.setAttribute('data-label', 'real');
+    realBtn.textContent = 'Real';
+    realBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void sendContribution('real');
+    });
+
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'ic-contrib-btn';
+    aiBtn.setAttribute('data-label', 'ai');
+    aiBtn.textContent = 'AI';
+    aiBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void sendContribution('ai');
+    });
+
+    contribBtns.append(realBtn, aiBtn);
+    contribRow.append(contribLabel, contribBtns, statusEl);
+    card.append(contribRow);
+  }
+
+  card.append(details);
 }
 
 function updateOverlayVisuals(
@@ -858,12 +1004,34 @@ function mountOverlay(
     expanded: false,
   };
 
+  const publishInspection = () => {
+    const mediaUrl =
+      rec.el instanceof HTMLImageElement
+        ? getEffectiveImageSrc(rec.el)
+        : rec.el.currentSrc || location.href;
+    void sendRuntimeMessage({
+      type: 'SET_ACTIVE_INSPECTION',
+      inspection: {
+        imageUrl: mediaUrl,
+        imageBase64Jpeg: rec.jpegCropBase64,
+        sha256Hex: rec.sha256Hex,
+        mediaType: rec.verdict.forensic.mediaType,
+        sourceApp: location.hostname || 'unknown',
+        localScore: rec.verdict.forensic.aiProbability,
+        pillLabel: rec.verdict.pillLabel,
+      },
+    });
+  };
+
   pill.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
     rec.expanded = !rec.expanded;
     card.hidden = !rec.expanded;
     pill.setAttribute('aria-expanded', String(rec.expanded));
+    if (rec.expanded) {
+      publishInspection();
+    }
   });
 
   renderCardContent(rec, settings);
@@ -873,6 +1041,7 @@ function mountOverlay(
 
   overlays.set(el, rec);
   resizeObs?.observe(el);
+  publishInspection();
   schedulePositionUpdate();
 }
 

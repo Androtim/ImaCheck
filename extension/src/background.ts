@@ -7,7 +7,11 @@ import {
   DEFAULT_MODEL_MANIFEST_URL,
   DEFAULT_SETTINGS,
   TWELVE_HOURS_MS,
+  type ActiveTabInspection,
+  type ContributeResult,
   type DeepCheckResult,
+  type DeviceProfile,
+  type MediaType,
   type ModelManifestInfo,
   type ModelTier,
   type RuntimeRequest,
@@ -55,6 +59,197 @@ function resolveUrlMaybeRelative(candidate: string, baseUrl: string): string {
     return new URL(candidate, baseUrl).toString();
   } catch {
     return candidate;
+  }
+}
+
+function resolveServerOrigin(rawServerUrl: string): string {
+  const raw = (rawServerUrl || DEFAULT_DEEP_CHECK_URL).trim();
+  try {
+    const u = new URL(raw);
+    return u.origin;
+  } catch {
+    return raw.replace(/\/+(api\/.*)?$/, '');
+  }
+}
+
+function mapMediaTypeForApi(mt: MediaType): string {
+  switch (mt) {
+    case 'Screenshot/UI':
+      return 'screenshot_ui';
+    case 'Meme':
+      return 'meme_text';
+    case '3D/Game':
+      return 'art_3d_game';
+    default:
+      return 'photo';
+  }
+}
+
+async function handleFetchDeviceProfile(
+  tokenOverride?: string,
+): Promise<DeviceProfile> {
+  const settings = await getSettings();
+  const token = (tokenOverride ?? settings.deviceToken ?? '').trim();
+  if (!token) {
+    await updateSettings({ deviceToken: '', deviceProfile: null });
+    throw new Error('Enter a device token (imk_...) first.');
+  }
+
+  const base = resolveServerOrigin(settings.deepCheckServerUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+
+  try {
+    let resp = await fetch(`${base}/api/me/profile`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-ImaCheck-Client': 'webext-mv3/2.0.0',
+      },
+      credentials: 'omit',
+      signal: controller.signal,
+    });
+
+    if (resp.status === 404) {
+      resp = await fetch(`${base}/api/me`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-ImaCheck-Client': 'webext-mv3/2.0.0',
+        },
+        credentials: 'omit',
+        signal: controller.signal,
+      });
+    }
+
+    const payload = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      email?: string;
+      role?: string;
+      profile?: { email?: string; role?: string };
+    };
+
+    if (!resp.ok) {
+      throw new Error(payload.error || `Token rejected (HTTP ${resp.status}).`);
+    }
+
+    const p = payload.profile ?? payload;
+    const email = (p.email ?? '').trim();
+    const role = (p.role ?? 'user').trim();
+    if (!email) {
+      throw new Error('Invalid profile response from server.');
+    }
+
+    const profile: DeviceProfile = { email, role };
+    await updateSettings({ deviceToken: token, deviceProfile: profile });
+    return profile;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleContributeMedia(
+  req: Extract<RuntimeRequest, { type: 'CONTRIBUTE_MEDIA' }>,
+): Promise<ContributeResult> {
+  const settings = await getSettings();
+  const token = (settings.deviceToken ?? '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      appliedLive: false,
+      statusLabel: 'Token required',
+      error: 'Add your imk_... device token in the ImaCheck popup first.',
+    };
+  }
+
+  let imageBase64 = req.imageBase64Jpeg;
+  if (!imageBase64 && req.imageUrl && /^https?:\/\//i.test(req.imageUrl)) {
+    const fetched = await handleFetchImageBytes(req.imageUrl);
+    imageBase64 = fetched.base64;
+  }
+  if (!imageBase64) {
+    return {
+      ok: false,
+      appliedLive: false,
+      statusLabel: 'No image bytes',
+      error: 'Unable to capture image bytes for contribution.',
+    };
+  }
+
+  const base = resolveServerOrigin(settings.deepCheckServerUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+
+  try {
+    const resp = await fetch(`${base}/api/contributions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-ImaCheck-Client': 'webext-mv3/2.0.0',
+      },
+      credentials: 'omit',
+      body: JSON.stringify({
+        imageBase64,
+        label: req.label,
+        mediaType: mapMediaTypeForApi(req.mediaType),
+        sourceApp: req.sourceApp,
+        sourceMode: 'extension',
+        sha256: req.sha256Hex,
+        localScore: req.localScore,
+        gdprConsent: true,
+      }),
+      signal: controller.signal,
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      appliedLive?: boolean;
+      appliedToOnlineModel?: boolean;
+      status?: string;
+      submission?: {
+        id?: string;
+        status?: string;
+        appliedToOnlineModel?: boolean;
+      };
+    };
+
+    if (!resp.ok || data.ok === false) {
+      return {
+        ok: false,
+        appliedLive: false,
+        statusLabel: 'Failed',
+        error: data.error || `Contribution failed (HTTP ${resp.status}).`,
+      };
+    }
+
+    const role = settings.deviceProfile?.role;
+    const appliedLive =
+      data.appliedLive === true ||
+      data.appliedToOnlineModel === true ||
+      data.status === 'auto_approved' ||
+      data.submission?.appliedToOnlineModel === true ||
+      data.submission?.status === 'auto_approved' ||
+      role === 'core_trusted' ||
+      role === 'admin';
+
+    return {
+      ok: true,
+      appliedLive,
+      statusLabel: appliedLive ? 'Applied live' : 'Submitted for review',
+      submissionId: data.submission?.id,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      appliedLive: false,
+      statusLabel: 'Offline',
+      error: err instanceof Error ? err.message : 'Contribution request failed.',
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -455,7 +650,10 @@ ext.alarms.onAlarm.addListener((alarm) => {
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {
-  void ext.storage.local.remove(`tabStats_${tabId}`);
+  void ext.storage.local.remove([
+    `tabStats_${tabId}`,
+    `tabInspection_${tabId}`,
+  ]);
 });
 
 ext.runtime.onMessage.addListener((message: RuntimeRequest, sender, sendResponse) => {
@@ -474,6 +672,34 @@ ext.runtime.onMessage.addListener((message: RuntimeRequest, sender, sendResponse
         case 'DEEP_CHECK_IMAGE': {
           const data = await handleDeepCheck(message);
           sendResponse({ ok: true, data } satisfies RuntimeResponse<typeof data>);
+          break;
+        }
+        case 'FETCH_DEVICE_PROFILE': {
+          const data = await handleFetchDeviceProfile(message.token);
+          sendResponse({ ok: true, data } satisfies RuntimeResponse<typeof data>);
+          break;
+        }
+        case 'CONTRIBUTE_MEDIA': {
+          const data = await handleContributeMedia(message);
+          sendResponse({ ok: true, data } satisfies RuntimeResponse<typeof data>);
+          break;
+        }
+        case 'SET_ACTIVE_INSPECTION': {
+          if (sender.tab?.id !== undefined) {
+            await ext.storage.local.set({
+              [`tabInspection_${sender.tab.id}`]: message.inspection,
+            });
+          }
+          sendResponse({ ok: true, data: null } satisfies RuntimeResponse<null>);
+          break;
+        }
+        case 'GET_ACTIVE_INSPECTION': {
+          const key = `tabInspection_${message.tabId}`;
+          const res = await ext.storage.local.get(key);
+          sendResponse({
+            ok: true,
+            data: (res?.[key] as ActiveTabInspection | undefined) ?? null,
+          } satisfies RuntimeResponse<ActiveTabInspection | null>);
           break;
         }
         case 'CHECK_MODEL_MANIFEST': {
