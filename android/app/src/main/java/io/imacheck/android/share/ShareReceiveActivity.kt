@@ -1,6 +1,7 @@
 package io.imacheck.android.share
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -35,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import io.imacheck.android.ImaCheckApp
 import io.imacheck.android.camera.BitmapOrientationHelper
@@ -159,44 +161,51 @@ class ShareReceiveActivity : ComponentActivity() {
                     }
                 }
 
+                val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = "ImaCheck",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                titleContentColor = MaterialTheme.colorScheme.onBackground,
-                            ),
-                        )
+                        if (!isLandscape) {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = "ImaCheck",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                ),
+                            )
+                        }
                     },
                 ) { padding ->
                     val currentVerdict = verdict
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(padding)
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
                         if (errorMessage != null) {
-                            Text(
-                                text = errorMessage!!,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            OutlinedButton(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = CircleShape,
-                                onClick = { finish() },
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                Text("Done")
+                                Text(
+                                    text = errorMessage!!,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = CircleShape,
+                                    onClick = { finish() },
+                                ) {
+                                    Text("Done")
+                                }
                             }
                         } else if (currentVerdict != null) {
                             MinimalVerdictView(
@@ -230,12 +239,11 @@ class ShareReceiveActivity : ComponentActivity() {
                                     null
                                 },
                                 contributeStatus = strippedStatus,
+                                modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 64.dp),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(

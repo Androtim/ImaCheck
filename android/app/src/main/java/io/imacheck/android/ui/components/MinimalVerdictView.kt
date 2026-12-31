@@ -13,13 +13,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +76,12 @@ fun verdictPlainLine(verdict: VerdictResult, isVideo: Boolean): String = when (v
         "Mixed signals — could be edited, compressed, or AI."
 }
 
+/**
+ * Adaptive minimal verdict view:
+ * - Portrait: clean vertical scroll column with rounded preview on top.
+ * - Landscape: true 2-pane split Row — Left (46%) full-height rounded preview, Right (54%)
+ *   independently scrollable verdict, actions, Contribute, and collapsible Details.
+ */
 @Composable
 fun MinimalVerdictView(
     verdict: VerdictResult,
@@ -89,12 +99,121 @@ fun MinimalVerdictView(
     contributeStatus: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val darkTheme = isSystemInDarkTheme()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val hasPreview = previewBitmap != null && !previewBitmap.isRecycled
+
+    if (isLandscape && hasPreview) {
+        Row(
+            modifier = modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            // Left pane (46%): full-height rounded preview (never crushed!)
+            Box(
+                modifier = Modifier
+                    .weight(0.46f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = previewBitmap!!.asImageBitmap(),
+                    contentDescription = "Checked media preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Right pane (54%): independently scrollable verdict, actions, details
+            Column(
+                modifier = Modifier
+                    .weight(0.54f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                VerdictContentColumn(
+                    verdict = verdict,
+                    videoResult = videoResult,
+                    primaryActionLabel = primaryActionLabel,
+                    onPrimaryAction = onPrimaryAction,
+                    isCloudChecking = isCloudChecking,
+                    cloudStatusNote = cloudStatusNote,
+                    onManualDeepCheck = onManualDeepCheck,
+                    onQuickContribute = onQuickContribute,
+                    quickContributeBusy = quickContributeBusy,
+                    quickContributeFeedback = quickContributeFeedback,
+                    onContribute = onContribute,
+                    contributeStatus = contributeStatus,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (hasPreview) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 280.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = previewBitmap!!.asImageBitmap(),
+                        contentDescription = "Checked media preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 280.dp),
+                    )
+                }
+            }
+
+            VerdictContentColumn(
+                verdict = verdict,
+                videoResult = videoResult,
+                primaryActionLabel = primaryActionLabel,
+                onPrimaryAction = onPrimaryAction,
+                isCloudChecking = isCloudChecking,
+                cloudStatusNote = cloudStatusNote,
+                onManualDeepCheck = onManualDeepCheck,
+                onQuickContribute = onQuickContribute,
+                quickContributeBusy = quickContributeBusy,
+                quickContributeFeedback = quickContributeFeedback,
+                onContribute = onContribute,
+                contributeStatus = contributeStatus,
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun VerdictContentColumn(
+    verdict: VerdictResult,
+    videoResult: VideoScanResult?,
+    primaryActionLabel: String,
+    onPrimaryAction: () -> Unit,
+    isCloudChecking: Boolean,
+    cloudStatusNote: String?,
+    onManualDeepCheck: (() -> Unit)?,
+    onQuickContribute: ((String) -> Unit)?,
+    quickContributeBusy: Boolean,
+    quickContributeFeedback: String?,
+    onContribute: (() -> Unit)?,
+    contributeStatus: String?,
+) {
+    val darkTheme = isSystemInDarkTheme()
     val accent = ImaCheckPalette.forVerdict(verdict.state, darkTheme = darkTheme)
     var detailsExpanded by rememberSaveable(verdict.timestampMs) { mutableStateOf(false) }
-    val previewMinH = if (isLandscape) 150.dp else 180.dp
-    val previewMaxH = if (isLandscape) 210.dp else 280.dp
 
     val barProgress = when (verdict.state) {
         CalibratedState.VERIFIED_AI -> 0.99f
@@ -103,324 +222,299 @@ fun MinimalVerdictView(
         CalibratedState.UNCERTAIN -> 0.50f
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        if (previewBitmap != null && !previewBitmap.isRecycled) {
-            Box(
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = verdictHeadline(verdict),
+                style = MaterialTheme.typography.titleLarge,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+            )
+
+            LinearProgressIndicator(
+                progress = { barProgress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = previewMinH, max = previewMaxH)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "Checked media preview",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = previewMinH, max = previewMaxH),
-                )
-            }
-        }
+                    .height(6.dp)
+                    .clip(CircleShape),
+                color = accent,
+                trackColor = MaterialTheme.colorScheme.outline,
+                strokeCap = StrokeCap.Round,
+            )
 
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = verdictHeadline(verdict),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = accent,
-                    fontWeight = FontWeight.Bold,
-                )
+            Text(
+                text = verdictPlainLine(verdict, isVideo = videoResult != null),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
-                LinearProgressIndicator(
-                    progress = { barProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(CircleShape),
-                    color = accent,
-                    trackColor = MaterialTheme.colorScheme.outline,
-                    strokeCap = StrokeCap.Round,
-                )
-
-                Text(
-                    text = verdictPlainLine(verdict, isVideo = videoResult != null),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                if (isCloudChecking) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Checking Cloud Teacher…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else if (!cloudStatusNote.isNullOrBlank()) {
+            if (isCloudChecking) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Text(
-                        text = cloudStatusNote,
+                        text = "Checking Cloud Teacher…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            } else if (!cloudStatusNote.isNullOrBlank()) {
+                Text(
+                    text = cloudStatusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
+    }
 
-        // Compact 1-tap Contribute row (Real | AI) for signed-in contributors & admins
-        if (onQuickContribute != null) {
-            val realColor = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
-            val aiColor = if (darkTheme) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictAiLight
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Contribute:",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        OutlinedButton(
-                            onClick = { onQuickContribute("real") },
-                            enabled = !quickContributeBusy,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, realColor.copy(alpha = 0.65f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = realColor),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Real", fontWeight = FontWeight.SemiBold)
-                        }
-                        OutlinedButton(
-                            onClick = { onQuickContribute("ai") },
-                            enabled = !quickContributeBusy,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, aiColor.copy(alpha = 0.65f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = aiColor),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("AI", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (quickContributeFeedback != null) {
-                        Text(
-                            text = quickContributeFeedback,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = realColor,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        }
-
-        val isCloudUpgraded = verdict.mlScore.delegateUsed == "Cloud"
-        val showManualDeepCheck = onManualDeepCheck != null &&
-            !isCloudUpgraded &&
-            !verdict.provenance.aiVerified
-
-        if (showManualDeepCheck) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onPrimaryAction,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp),
-                ) {
-                    Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
-                }
-                FilledTonalButton(
-                    onClick = { onManualDeepCheck?.invoke() },
-                    enabled = !isCloudChecking,
-                    shape = CircleShape,
-                    modifier = Modifier.height(50.dp),
-                ) {
-                    Text(
-                        text = if (isCloudChecking) "Checking…" else "Deep Check",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        } else if (isCloudUpgraded) {
-            val greenAccent = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = onPrimaryAction,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp),
-                ) {
-                    Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = ImaCheckPalette.SwitchActiveGreen.copy(alpha = if (darkTheme) 0.16f else 0.12f),
-                    border = BorderStroke(1.dp, ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.55f)),
-                ) {
-                    Text(
-                        text = "Cloud Teacher ✓",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = greenAccent,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-                    )
-                }
-            }
-        } else {
-            Button(
-                onClick = onPrimaryAction,
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-            ) {
-                Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // Collapsed-by-default Details disclosure
+    // Compact 1-tap Contribute row (Real | AI) for signed-in contributors & admins
+    if (onQuickContribute != null) {
+        val realColor = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+        val aiColor = if (darkTheme) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictAiLight
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { detailsExpanded = !detailsExpanded }
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (detailsExpanded) "Details ▴" else "Details ▾",
+                        text = "Contribute:",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    OutlinedButton(
+                        onClick = { onQuickContribute("real") },
+                        enabled = !quickContributeBusy,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, realColor.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = realColor),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Real", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { onQuickContribute("ai") },
+                        enabled = !quickContributeBusy,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, aiColor.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = aiColor),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("AI", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (quickContributeFeedback != null) {
                     Text(
-                        text = "${verdict.mlScore.delegateUsed} · ${verdict.mlScore.elapsedMs}ms",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = quickContributeFeedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = realColor,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
+            }
+        }
+    }
 
-                AnimatedVisibility(visible = detailsExpanded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+    val isCloudUpgraded = verdict.mlScore.delegateUsed == "Cloud"
+    val showManualDeepCheck = onManualDeepCheck != null &&
+        !isCloudUpgraded &&
+        !verdict.provenance.aiVerified
 
-                        DetailRow("Engine", DeepCheckClient.formatEngineLabel(verdict.mlScore))
-                        if (verdict.mlScore.sourceWidth > 0 && verdict.mlScore.sourceHeight > 0) {
-                            val cropSummary = if (verdict.mlScore.nativeResolutionCrops > 0) {
-                                "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · " +
-                                    "${verdict.mlScore.cropCount} crops (${verdict.mlScore.nativeResolutionCrops} native 1:1)"
-                            } else {
-                                "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · ${verdict.mlScore.cropCount} crop"
-                            }
-                            DetailRow("Sampling", cropSummary)
+    if (showManualDeepCheck) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = onPrimaryAction,
+                shape = CircleShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+            ) {
+                Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+            }
+            FilledTonalButton(
+                onClick = { onManualDeepCheck?.invoke() },
+                enabled = !isCloudChecking,
+                shape = CircleShape,
+                modifier = Modifier.height(50.dp),
+            ) {
+                Text(
+                    text = if (isCloudChecking) "Checking…" else "Deep Check",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    } else if (isCloudUpgraded) {
+        val greenAccent = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onPrimaryAction,
+                shape = CircleShape,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+            ) {
+                Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+            }
+            Surface(
+                shape = CircleShape,
+                color = ImaCheckPalette.SwitchActiveGreen.copy(alpha = if (darkTheme) 0.16f else 0.12f),
+                border = BorderStroke(1.dp, ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.55f)),
+            ) {
+                Text(
+                    text = "Cloud Teacher ✓",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = greenAccent,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                )
+            }
+        }
+    } else {
+        Button(
+            onClick = onPrimaryAction,
+            shape = CircleShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+        ) {
+            Text(text = primaryActionLabel, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+
+    // Collapsed-by-default Details disclosure
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { detailsExpanded = !detailsExpanded }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (detailsExpanded) "Details ▴" else "Details ▾",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${verdict.mlScore.delegateUsed} · ${verdict.mlScore.elapsedMs}ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = detailsExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                    DetailRow("Engine", DeepCheckClient.formatEngineLabel(verdict.mlScore))
+                    if (verdict.mlScore.sourceWidth > 0 && verdict.mlScore.sourceHeight > 0) {
+                        val cropSummary = if (verdict.mlScore.nativeResolutionCrops > 0) {
+                            "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · " +
+                                "${verdict.mlScore.cropCount} crops (${verdict.mlScore.nativeResolutionCrops} native 1:1)"
+                        } else {
+                            "${verdict.mlScore.sourceWidth}×${verdict.mlScore.sourceHeight} · ${verdict.mlScore.cropCount} crop"
                         }
-                        DetailRow("Media type", verdict.mlScore.mediaType.label)
-                        DetailRow("AI score", "${verdict.aiPercent}%")
-                        DetailRow("Elapsed", "${verdict.mlScore.elapsedMs} ms")
-                        DetailRow("Provenance", verdict.provenance.summary)
+                        DetailRow("Sampling", cropSummary)
+                    }
+                    DetailRow("Media type", verdict.mlScore.mediaType.label)
+                    DetailRow("AI score", "${verdict.aiPercent}%")
+                    DetailRow("Elapsed", "${verdict.mlScore.elapsedMs} ms")
+                    DetailRow("Provenance", verdict.provenance.summary)
 
-                        if (verdict.provenance.findings.isNotEmpty()) {
-                            verdict.provenance.findings.forEach { f ->
+                    if (verdict.provenance.findings.isNotEmpty()) {
+                        verdict.provenance.findings.forEach { f ->
+                            Text(
+                                text = "• ${f.title}: ${f.detail}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (videoResult != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        DetailRow(
+                            "Keyframes",
+                            "${videoResult.sampledFrames} frames · ${VideoTemporalAggregator.formatTimestampMs(videoResult.durationMs)}",
+                        )
+                        DetailRow(
+                            "Trimmed / Peak",
+                            "${(videoResult.trimmedMeanAiProb * 100).toInt()}% / ${(videoResult.peakAiProb * 100).toInt()}%",
+                        )
+                        if (videoResult.suspiciousSegments.isNotEmpty()) {
+                            Text(
+                                text = "Suspicious segments",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ImaCheckPalette.forVerdict(CalibratedState.LIKELY_AI, darkTheme),
+                            )
+                            videoResult.suspiciousSegments.forEach { seg ->
+                                val range = "${VideoTemporalAggregator.formatTimestampMs(seg.startMs)}–" +
+                                    VideoTemporalAggregator.formatTimestampMs(seg.endMs)
                                 Text(
-                                    text = "• ${f.title}: ${f.detail}",
+                                    text = "• $range · peak ${(seg.peakAiProbability * 100).toInt()}%",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
+                    }
 
-                        if (videoResult != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            DetailRow(
-                                "Keyframes",
-                                "${videoResult.sampledFrames} frames · ${VideoTemporalAggregator.formatTimestampMs(videoResult.durationMs)}",
-                            )
-                            DetailRow(
-                                "Trimmed / Peak",
-                                "${(videoResult.trimmedMeanAiProb * 100).toInt()}% / ${(videoResult.peakAiProb * 100).toInt()}%",
-                            )
-                            if (videoResult.suspiciousSegments.isNotEmpty()) {
-                                Text(
-                                    text = "Suspicious segments",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ImaCheckPalette.forVerdict(CalibratedState.LIKELY_AI, darkTheme),
-                                )
-                                videoResult.suspiciousSegments.forEach { seg ->
-                                    val range = "${VideoTemporalAggregator.formatTimestampMs(seg.startMs)}–" +
-                                        VideoTemporalAggregator.formatTimestampMs(seg.endMs)
-                                    Text(
-                                        text = "• $range · peak ${(seg.peakAiProbability * 100).toInt()}%",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                    if (onContribute != null) {
+                        Spacer(Modifier.height(2.dp))
+                        OutlinedButton(
+                            onClick = onContribute,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Report / Contribute (EXIF stripped)")
                         }
+                    }
 
-                        if (onContribute != null) {
-                            Spacer(Modifier.height(2.dp))
-                            OutlinedButton(
-                                onClick = onContribute,
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Report / Contribute (EXIF stripped)")
-                            }
-                        }
-
-                        if (contributeStatus != null) {
-                            Text(
-                                text = contributeStatus,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                    if (contributeStatus != null) {
+                        Text(
+                            text = contributeStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

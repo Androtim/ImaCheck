@@ -1,5 +1,6 @@
 package io.imacheck.android.ui
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +78,7 @@ fun AdminScreen(
 ) {
     val scope = rememberCoroutineScope()
     val darkTheme = isSystemInDarkTheme()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val token = prefs.deviceToken
 
     var overview by remember { mutableStateOf<AdminOverviewData?>(null) }
@@ -243,20 +247,32 @@ fun AdminScreen(
         } else if (data != null) {
             val pendingApps = data.applications.filter { it.status.equals("pending", ignoreCase = true) }
 
-            // 2x2 KPI Strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AdminKpiTile("Online Head", "${data.onlineHeadSamples}", Modifier.weight(1f))
-                AdminKpiTile("Pending Queue", "${data.pendingCount}", Modifier.weight(1f))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AdminKpiTile("Total Samples", "${data.totalSubmissions}", Modifier.weight(1f))
-                AdminKpiTile("Contributors", "${data.activeContributors}", Modifier.weight(1f))
+            // KPI Strip: 4-across in landscape, 2x2 in portrait
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AdminKpiTile("Online Head", "${data.onlineHeadSamples}", Modifier.weight(1f))
+                    AdminKpiTile("Pending Queue", "${data.pendingCount}", Modifier.weight(1f))
+                    AdminKpiTile("Total Samples", "${data.totalSubmissions}", Modifier.weight(1f))
+                    AdminKpiTile("Contributors", "${data.activeContributors}", Modifier.weight(1f))
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AdminKpiTile("Online Head", "${data.onlineHeadSamples}", Modifier.weight(1f))
+                    AdminKpiTile("Pending Queue", "${data.pendingCount}", Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AdminKpiTile("Total Samples", "${data.totalSubmissions}", Modifier.weight(1f))
+                    AdminKpiTile("Contributors", "${data.activeContributors}", Modifier.weight(1f))
+                }
             }
 
             // Sub-tabs: Queue | Users
@@ -279,6 +295,27 @@ fun AdminScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
+                } else if (isLandscape) {
+                    data.submissions.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            pair.forEach { item ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SubmissionQueueCard(
+                                        item = item,
+                                        busy = busyItemId == item.id,
+                                        onInspect = { inspectingSubmissionId = item.id },
+                                        onApprove = { decideSubmission(item, "approve") },
+                                        onDeny = { decideSubmission(item, "deny") },
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
                 } else {
                     data.submissions.forEach { item ->
                         SubmissionQueueCard(
@@ -298,7 +335,7 @@ fun AdminScreen(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    pendingApps.forEach { application ->
+                    val renderApp: @Composable (AdminApplicationItem) -> Unit = { application ->
                         PendingApplicationCard(
                             application = application,
                             busy = busyItemId == application.id,
@@ -330,6 +367,22 @@ fun AdminScreen(
                             },
                         )
                     }
+                    if (isLandscape) {
+                        pendingApps.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                pair.forEach { application ->
+                                    Box(modifier = Modifier.weight(1f)) { renderApp(application) }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        pendingApps.forEach { renderApp(it) }
+                    }
                 }
 
                 if (data.contributors.isEmpty()) {
@@ -340,7 +393,7 @@ fun AdminScreen(
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
                 } else {
-                    data.contributors.forEach { user ->
+                    val renderUser: @Composable (AdminContributorItem) -> Unit = { user ->
                         ContributorUserCard(
                             user = user,
                             busy = busyItemId == user.uid,
@@ -405,6 +458,22 @@ fun AdminScreen(
                             },
                         )
                     }
+                    if (isLandscape) {
+                        data.contributors.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                pair.forEach { user ->
+                                    Box(modifier = Modifier.weight(1f)) { renderUser(user) }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        data.contributors.forEach { renderUser(it) }
+                    }
                 }
             }
         }
@@ -456,20 +525,24 @@ private fun SubmissionZoomLightboxDialog(
         loadingFull = false
     }
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isAlreadyApproved = item.status == "approved" || item.status == "auto_approved"
+    val approveLabel = when (item.status) {
+        "auto_approved" -> "Auto-approved ✓"
+        "approved" -> "Approved ✓"
+        else -> "Approve"
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF09090B)),
-        ) {
-            // Pinch-to-zoom (1f..5f), pan, and double-tap (1f <-> 2.5f) canvas
-            val displayImage: ImageBitmap? = fullBitmap?.takeIf { !it.isRecycled }?.asImageBitmap() ?: fallbackThumb
+        val displayImage: ImageBitmap? = fullBitmap?.takeIf { !it.isRecycled }?.asImageBitmap() ?: fallbackThumb
+
+        val zoomCanvas: @Composable (Modifier) -> Unit = { canvasMod ->
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = canvasMod
+                    .background(Color(0xFF09090B))
                     .pointerInput(item.id) {
                         detectTapGestures(
                             onDoubleTap = {
@@ -541,130 +614,262 @@ private fun SubmissionZoomLightboxDialog(
                     }
                 }
             }
+        }
 
-            // Sleek top bar
+        if (isLandscape) {
+            // Landscape: 65% full-height pinch-to-zoom image viewer + 35% dark moderation side panel
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(Color(0xCC09090B))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxSize()
+                    .background(Color(0xFF09090B)),
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = labelColor.copy(alpha = 0.22f),
-                    ) {
-                        Text(
-                            text = if (isAi) "AI" else "Real",
-                            color = labelColor,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (resolutionLabel == "Full-Res") {
-                            ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.22f)
-                        } else {
-                            Color(0xFF27272A)
-                        },
-                    ) {
-                        Text(
-                            text = resolutionLabel,
-                            color = if (resolutionLabel == "Full-Res") {
-                                ImaCheckPalette.VerdictRealDark
-                            } else {
-                                Color(0xFFD4D4D8)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                    Text(
-                        text = item.contributorEmail.ifBlank { item.ownerId.take(10) },
-                        color = Color(0xFFE4E4E7),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                zoomCanvas(Modifier.weight(0.65f).fillMaxHeight())
 
-                Surface(
+                Column(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    shape = CircleShape,
-                    color = Color(0xFF27272A),
+                        .weight(0.35f)
+                        .fillMaxHeight()
+                        .background(Color(0xFF111113))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "✕",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = labelColor.copy(alpha = 0.22f),
+                                ) {
+                                    Text(
+                                        text = if (isAi) "AI" else "Real",
+                                        color = labelColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (resolutionLabel == "Full-Res") {
+                                        ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.22f)
+                                    } else {
+                                        Color(0xFF27272A)
+                                    },
+                                ) {
+                                    Text(
+                                        text = resolutionLabel,
+                                        color = if (resolutionLabel == "Full-Res") {
+                                            ImaCheckPalette.VerdictRealDark
+                                        } else {
+                                            Color(0xFFD4D4D8)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onDismiss),
+                                shape = CircleShape,
+                                color = Color(0xFF27272A),
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = item.contributorEmail.ifBlank { item.ownerId.take(12) },
+                            color = Color(0xFFF4F4F5),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${if (item.unlearned) "Unlearned ✓" else item.status} · ${item.mediaType}",
+                            color = Color(0xFFA1A1AA),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            text = "Pinch or double-tap image to zoom",
+                            color = Color(0xFF71717A),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = CircleShape,
+                            enabled = !busy && !isAlreadyApproved,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF4F4F5),
+                                contentColor = Color(0xFF0D0D0F),
+                            ),
+                            onClick = onApprove,
+                        ) {
+                            Text(approveLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = CircleShape,
+                            enabled = !busy && item.status != "denied",
+                            border = BorderStroke(1.dp, ImaCheckPalette.VerdictAiDark.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = ImaCheckPalette.VerdictAiDark,
+                            ),
+                            onClick = onDeny,
+                        ) {
+                            Text(
+                                text = if (item.appliedToOnlineModel) "Deny & Unlearn" else "Deny",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
-
-            // Sleek bottom moderation bar
-            Column(
+        } else {
+            // Portrait: full-bleed dark canvas with top & bottom overlay bars
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color(0xDD09090B))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxSize()
+                    .background(Color(0xFF09090B)),
             ) {
-                Text(
-                    text = "${if (item.unlearned) "Unlearned ✓" else item.status} · ${item.mediaType} · Pinch or double-tap to zoom",
-                    color = Color(0xFFA1A1AA),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                val isAlreadyApproved = item.status == "approved" || item.status == "auto_approved"
-                val approveLabel = when (item.status) {
-                    "auto_approved" -> "Auto-approved ✓"
-                    "approved" -> "Approved ✓"
-                    else -> "Approve"
-                }
+                zoomCanvas(Modifier.fillMaxSize())
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color(0xCC09090B))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Button(
+                    Row(
                         modifier = Modifier.weight(1f),
-                        shape = CircleShape,
-                        enabled = !busy && !isAlreadyApproved,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFF4F4F5),
-                            contentColor = Color(0xFF0D0D0F),
-                        ),
-                        onClick = onApprove,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(approveLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Surface(
+                            shape = CircleShape,
+                            color = labelColor.copy(alpha = 0.22f),
+                        ) {
+                            Text(
+                                text = if (isAi) "AI" else "Real",
+                                color = labelColor,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (resolutionLabel == "Full-Res") {
+                                ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.22f)
+                            } else {
+                                Color(0xFF27272A)
+                            },
+                        ) {
+                            Text(
+                                text = resolutionLabel,
+                                color = if (resolutionLabel == "Full-Res") {
+                                    ImaCheckPalette.VerdictRealDark
+                                } else {
+                                    Color(0xFFD4D4D8)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        Text(
+                            text = item.contributorEmail.ifBlank { item.ownerId.take(10) },
+                            color = Color(0xFFE4E4E7),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
+
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss),
                         shape = CircleShape,
-                        enabled = !busy && item.status != "denied",
-                        border = BorderStroke(1.dp, ImaCheckPalette.VerdictAiDark.copy(alpha = 0.75f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = ImaCheckPalette.VerdictAiDark,
-                        ),
-                        onClick = onDeny,
+                        color = Color(0xFF27272A),
                     ) {
                         Text(
-                            text = if (item.appliedToOnlineModel) "Deny & Unlearn" else "Deny",
-                            fontWeight = FontWeight.SemiBold,
+                            text = "✕",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color(0xDD09090B))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${if (item.unlearned) "Unlearned ✓" else item.status} · ${item.mediaType} · Pinch or double-tap to zoom",
+                        color = Color(0xFFA1A1AA),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            enabled = !busy && !isAlreadyApproved,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF4F4F5),
+                                contentColor = Color(0xFF0D0D0F),
+                            ),
+                            onClick = onApprove,
+                        ) {
+                            Text(approveLabel, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                            enabled = !busy && item.status != "denied",
+                            border = BorderStroke(1.dp, ImaCheckPalette.VerdictAiDark.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = ImaCheckPalette.VerdictAiDark,
+                            ),
+                            onClick = onDeny,
+                        ) {
+                            Text(
+                                text = if (item.appliedToOnlineModel) "Deny & Unlearn" else "Deny",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }

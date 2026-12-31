@@ -13,8 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import android.view.Surface
-import androidx.exifinterface.media.ExifInterface
-import java.io.ByteArrayInputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -25,33 +23,37 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,23 +73,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.imacheck.android.ImaCheckApp
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.ui.theme.ImaCheckPalette
-import io.imacheck.android.ui.theme.imaCheckFilterChipBorder
-import io.imacheck.android.ui.theme.imaCheckFilterChipColors
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
 enum class CropShapeMode {
@@ -288,6 +297,12 @@ object PerspectiveWarpProcessor {
     }
 }
 
+/**
+ * Flagship edge-to-edge full-screen CameraX scanner:
+ * - Portrait: top floating translucent bar (Back | Auto · Quad/Circle | Reset) + bottom circular shutter.
+ * - Landscape: full-height viewfinder + slim top-edge mode pill + right-side thumb shutter rail.
+ * - Never recreates PreviewView on rotation; syncs `targetRotation` via DisplayManager.DisplayListener.
+ */
 @Composable
 fun CameraScanScreen(
     prefs: AppPreferences,
@@ -373,8 +388,82 @@ fun CameraScanScreen(
         imageAnalysis.targetRotation = rot
     }
 
-    // Dynamically update CameraX targetRotation on EVERY rotation (0/90/180/270 including reverse landscape)
-    // without Activity recreation!
+    fun resetSelection() {
+        if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+            corners[0] = Offset(0.14f, 0.18f)
+            corners[1] = Offset(0.86f, 0.18f)
+            corners[2] = Offset(0.86f, 0.72f)
+            corners[3] = Offset(0.14f, 0.72f)
+            quadSmoother.reset()
+            autoTrack = true
+            autoTrackRef.set(true)
+        } else {
+            circleRadiusNorm = if (circleRadiusNorm > 0.32f) 0.18f else circleRadiusNorm + 0.08f
+        }
+    }
+
+    fun triggerCapture() {
+        if (isScanning) return
+        syncCameraTargetRotation()
+        isScanning = true
+        imageCapture.takePicture(
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val bmp = imageProxyToBitmap(image)
+                    image.close()
+                    if (bmp != null) {
+                        scope.launch {
+                            val cropped = if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+                                val mappedCorners = corners.map { pt ->
+                                    PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+                                        pt = pt,
+                                        viewW = viewSize.width,
+                                        viewH = viewSize.height,
+                                        bmpW = bmp.width,
+                                        bmpH = bmp.height,
+                                    )
+                                }
+                                PerspectiveWarpProcessor.warpQuad(bmp, mappedCorners)
+                            } else {
+                                val mappedCenter = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
+                                    pt = circleCenter,
+                                    viewW = viewSize.width,
+                                    viewH = viewSize.height,
+                                    bmpW = bmp.width,
+                                    bmpH = bmp.height,
+                                )
+                                val mappedRadius = PerspectiveWarpProcessor.mapViewportRadiusToBitmapNorm(
+                                    radiusNorm = circleRadiusNorm,
+                                    viewW = viewSize.width,
+                                    viewH = viewSize.height,
+                                    bmpW = bmp.width,
+                                    bmpH = bmp.height,
+                                )
+                                PerspectiveWarpProcessor.cropCircleBounds(bmp, mappedCenter, mappedRadius)
+                            }
+                            val verdict = app.detectorEngine.analyzeBitmap(
+                                bitmap = cropped,
+                                provenance = ProvenanceReport(format = "camera_capture"),
+                                prefs = prefs,
+                            )
+                            if (cropped !== bmp) bmp.recycle()
+                            isScanning = false
+                            onResult(cropped, verdict)
+                        }
+                    } else {
+                        isScanning = false
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isScanning = false
+                }
+            },
+        )
+    }
+
+    // Dynamically update CameraX targetRotation on EVERY display rotation (0/90/180/270)
     DisposableEffect(context) {
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val listener = object : DisplayManager.DisplayListener {
@@ -399,379 +488,514 @@ fun CameraScanScreen(
         autoLocked = false
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(
-                horizontal = if (isLandscape) 12.dp else 16.dp,
-                vertical = if (isLandscape) 6.dp else 16.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp),
+            .background(Color.Black),
     ) {
         if (!hasCameraPermission) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF18181B),
                 ) {
-                    Text(
-                        text = "Camera access needed",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                        shape = CircleShape,
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Allow Camera")
-                    }
-                    OutlinedButton(onClick = onClose, shape = CircleShape) {
-                        Text("Back")
+                        Text(
+                            text = "Camera access needed",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                        )
+                        Button(
+                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            shape = CircleShape,
+                        ) {
+                            Text("Allow Camera")
+                        }
+                        OutlinedButton(onClick = onClose, shape = CircleShape) {
+                            Text("Back", color = Color.White)
+                        }
                     }
                 }
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .onSizeChanged {
-                        viewSize = it
-                        viewSizeRef.set(it)
-                    },
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        val previewView = PreviewView(ctx).apply {
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                        }
-                        previewViewRef.set(previewView)
-                        syncCameraTargetRotation()
-                        val mainExec = ContextCompat.getMainExecutor(ctx)
-                        imageAnalysis.setAnalyzer(analysisExecutor) { proxy ->
-                            try {
-                                if (!autoTrackRef.get() || !quadModeRef.get() || scanningRef.get()) {
-                                    return@setAnalyzer
-                                }
-                                val now = System.currentTimeMillis()
-                                // Throttle to ~10 Hz so battery & CPU usage stay tiny
-                                if (now - lastAnalyzeMs.get() < 100L) {
-                                    return@setAnalyzer
-                                }
-                                lastAnalyzeMs.set(now)
+            return@Box
+        }
 
-                                val lumaFrame = extractUprightLumaFromImageProxy(proxy, targetLongSide = 128)
-                                    ?: return@setAnalyzer
-                                val detected = AutoRectDetector.detectQuad(
-                                    luma = lumaFrame.luma,
-                                    width = lumaFrame.width,
-                                    height = lumaFrame.height,
-                                )
-                                val smooth = quadSmoother.update(detected)
-                                val curView = viewSizeRef.get()
-
-                                mainExec.execute {
-                                    if (!autoTrackRef.get() || !quadModeRef.get()) return@execute
-                                    val q = smooth.quad
-                                    if (q != null && smooth.isLocked) {
-                                        val mapped = q.asList().map { pt ->
-                                            AutoRectDetector.mapBitmapNormToViewportNorm(
-                                                pt = pt,
-                                                viewW = curView.width,
-                                                viewH = curView.height,
-                                                bmpW = lumaFrame.sensorUprightW,
-                                                bmpH = lumaFrame.sensorUprightH,
-                                            )
-                                        }
-                                        for (i in 0 until 4) {
-                                            corners[i] = mapped[i]
-                                        }
-                                        autoLocked = true
-                                    } else {
-                                        autoLocked = false
-                                    }
-                                }
-                            } finally {
-                                proxy.close()
-                            }
-                        }
-
-                        val future = ProcessCameraProvider.getInstance(ctx)
-                        future.addListener({
-                            val provider = future.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = previewView.surfaceProvider
-                            }
-                            runCatching {
-                                provider.unbindAll()
-                                provider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture,
-                                    imageAnalysis,
-                                )
-                            }
-                        }, mainExec)
-                        previewView
-                    },
-                )
-
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(cropMode, viewSize) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    val w = viewSize.width.toFloat().coerceAtLeast(1f)
-                                    val h = viewSize.height.toFloat().coerceAtLeast(1f)
-                                    if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                                        var bestIdx: Int? = null
-                                        var bestDist = 72f
-                                        corners.forEachIndexed { idx, c ->
-                                            val d = hypot(c.x * w - start.x, c.y * h - start.y)
-                                            if (d < bestDist) {
-                                                bestDist = d
-                                                bestIdx = idx
-                                            }
-                                        }
-                                        activeHandleIndex = bestIdx
-                                        // Never fight the user: touching any handle immediately switches to manual
-                                        if (bestIdx != null) {
-                                            autoTrack = false
-                                            autoLocked = false
-                                            autoTrackRef.set(false)
-                                        }
-                                    }
-                                },
-                                onDragEnd = { activeHandleIndex = null },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val w = viewSize.width.toFloat().coerceAtLeast(1f)
-                                    val h = viewSize.height.toFloat().coerceAtLeast(1f)
-                                    if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                                        val idx = activeHandleIndex ?: return@detectDragGestures
-                                        val prev = corners[idx]
-                                        corners[idx] = Offset(
-                                            (prev.x + dragAmount.x / w).coerceIn(0.04f, 0.96f),
-                                            (prev.y + dragAmount.y / h).coerceIn(0.04f, 0.96f),
-                                        )
-                                    } else {
-                                        circleCenter = Offset(
-                                            (circleCenter.x + dragAmount.x / w).coerceIn(0.15f, 0.85f),
-                                            (circleCenter.y + dragAmount.y / h).coerceIn(0.15f, 0.85f),
-                                        )
-                                    }
-                                },
-                            )
-                        },
-                ) {
-                    if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                        val pts = corners.map { Offset(it.x * size.width, it.y * size.height) }
-                        val path = Path().apply {
-                            moveTo(pts[0].x, pts[0].y)
-                            lineTo(pts[1].x, pts[1].y)
-                            lineTo(pts[2].x, pts[2].y)
-                            lineTo(pts[3].x, pts[3].y)
-                            close()
-                        }
-                        val strokeColor = if (autoTrack && autoLocked) {
-                            ImaCheckPalette.SwitchActiveGreen
-                        } else {
-                            ImaCheckPalette.ViewfinderLine
-                        }
-                        val dotColor = if (autoTrack && autoLocked) {
-                            ImaCheckPalette.SwitchActiveGreen
-                        } else {
-                            ImaCheckPalette.ViewfinderAccent
-                        }
-                        drawPath(path, color = strokeColor, style = Stroke(width = 4f))
-                        pts.forEach { pt ->
-                            drawCircle(color = ImaCheckPalette.ViewfinderHandleFill, radius = 16f, center = pt)
-                            drawCircle(color = strokeColor, radius = 10f, center = pt)
-                            drawCircle(color = dotColor, radius = 3.5f, center = pt)
-                        }
-                    } else {
-                        val c = Offset(circleCenter.x * size.width, circleCenter.y * size.height)
-                        val r = circleRadiusNorm * minOf(size.width, size.height)
-                        drawCircle(color = ImaCheckPalette.ViewfinderLine, radius = r, center = c, style = Stroke(width = 3.5f))
-                        drawCircle(color = ImaCheckPalette.ViewfinderAccent, radius = 6f, center = c)
+        // True edge-to-edge full-screen CameraX viewfinder + quad/circle Canvas overlay
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged {
+                    viewSize = it
+                    viewSizeRef.set(it)
+                },
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val previewView = PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
                     }
-                }
+                    previewViewRef.set(previewView)
+                    syncCameraTargetRotation()
+                    val mainExec = ContextCompat.getMainExecutor(ctx)
+                    imageAnalysis.setAnalyzer(analysisExecutor) { proxy ->
+                        try {
+                            if (!autoTrackRef.get() || !quadModeRef.get() || scanningRef.get()) {
+                                return@setAnalyzer
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastAnalyzeMs.get() < 100L) {
+                                return@setAnalyzer
+                            }
+                            lastAnalyzeMs.set(now)
 
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
-                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val quadSelected = cropMode == CropShapeMode.QUAD_RECTANGLE
-                    val circleSelected = cropMode == CropShapeMode.CIRCLE_LASSO
-                    val autoSelected = quadSelected && autoTrack
-                    FilterChip(
-                        selected = autoSelected,
-                        onClick = {
-                            if (!quadSelected) {
-                                cropMode = CropShapeMode.QUAD_RECTANGLE
-                                autoTrack = true
-                                quadSmoother.reset()
-                            } else {
-                                autoTrack = !autoTrack
-                                if (autoTrack) {
-                                    quadSmoother.reset()
+                            val lumaFrame = extractUprightLumaFromImageProxy(proxy, targetLongSide = 128)
+                                ?: return@setAnalyzer
+                            val detected = AutoRectDetector.detectQuad(
+                                luma = lumaFrame.luma,
+                                width = lumaFrame.width,
+                                height = lumaFrame.height,
+                            )
+                            val smooth = quadSmoother.update(detected)
+                            val curView = viewSizeRef.get()
+
+                            mainExec.execute {
+                                if (!autoTrackRef.get() || !quadModeRef.get()) return@execute
+                                val q = smooth.quad
+                                if (q != null && smooth.isLocked) {
+                                    val mapped = q.asList().map { pt ->
+                                        AutoRectDetector.mapBitmapNormToViewportNorm(
+                                            pt = pt,
+                                            viewW = curView.width,
+                                            viewH = curView.height,
+                                            bmpW = lumaFrame.sensorUprightW,
+                                            bmpH = lumaFrame.sensorUprightH,
+                                        )
+                                    }
+                                    for (i in 0 until 4) {
+                                        corners[i] = mapped[i]
+                                    }
+                                    autoLocked = true
                                 } else {
                                     autoLocked = false
                                 }
                             }
-                        },
-                        label = { Text("Auto") },
-                        leadingIcon = if (autoSelected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        colors = imaCheckFilterChipColors(darkTheme = true),
-                        border = imaCheckFilterChipBorder(selected = autoSelected, darkTheme = true),
-                        shape = CircleShape,
-                    )
-                    FilterChip(
-                        selected = quadSelected,
-                        onClick = { cropMode = CropShapeMode.QUAD_RECTANGLE },
-                        label = { Text("Quad") },
-                        leadingIcon = if (quadSelected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        colors = imaCheckFilterChipColors(darkTheme = true),
-                        border = imaCheckFilterChipBorder(selected = quadSelected, darkTheme = true),
-                        shape = CircleShape,
-                    )
-                    FilterChip(
-                        selected = circleSelected,
-                        onClick = {
-                            cropMode = CropShapeMode.CIRCLE_LASSO
-                            autoLocked = false
-                        },
-                        label = { Text("Circle") },
-                        leadingIcon = if (circleSelected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        colors = imaCheckFilterChipColors(darkTheme = true),
-                        border = imaCheckFilterChipBorder(selected = circleSelected, darkTheme = true),
-                        shape = CircleShape,
-                    )
-                }
-            }
+                        } finally {
+                            proxy.close()
+                        }
+                    }
 
-            val actionHeight = if (isLandscape) 42.dp else 48.dp
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onClose,
-                    shape = CircleShape,
-                    modifier = Modifier.height(actionHeight),
-                ) {
-                    Text("Back")
-                }
+                    val future = ProcessCameraProvider.getInstance(ctx)
+                    future.addListener({
+                        val provider = future.get()
+                        val preview = Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                        runCatching {
+                            provider.unbindAll()
+                            provider.bindToLifecycle(
+                                lifecycleOwner,
+                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                preview,
+                                imageCapture,
+                                imageAnalysis,
+                            )
+                        }
+                    }, mainExec)
+                    previewView
+                },
+            )
 
-                Button(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(actionHeight),
-                    shape = CircleShape,
-                    enabled = !isScanning,
-                    onClick = {
-                        syncCameraTargetRotation()
-                        isScanning = true
-                        imageCapture.takePicture(
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageCapturedCallback() {
-                                override fun onCaptureSuccess(image: ImageProxy) {
-                                    val bmp = imageProxyToBitmap(image)
-                                    image.close()
-                                    if (bmp != null) {
-                                        scope.launch {
-                                            val cropped = if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                                                val mappedCorners = corners.map { pt ->
-                                                    PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
-                                                        pt = pt,
-                                                        viewW = viewSize.width,
-                                                        viewH = viewSize.height,
-                                                        bmpW = bmp.width,
-                                                        bmpH = bmp.height,
-                                                    )
-                                                }
-                                                PerspectiveWarpProcessor.warpQuad(bmp, mappedCorners)
-                                            } else {
-                                                val mappedCenter = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(
-                                                    pt = circleCenter,
-                                                    viewW = viewSize.width,
-                                                    viewH = viewSize.height,
-                                                    bmpW = bmp.width,
-                                                    bmpH = bmp.height,
-                                                )
-                                                val mappedRadius = PerspectiveWarpProcessor.mapViewportRadiusToBitmapNorm(
-                                                    radiusNorm = circleRadiusNorm,
-                                                    viewW = viewSize.width,
-                                                    viewH = viewSize.height,
-                                                    bmpW = bmp.width,
-                                                    bmpH = bmp.height,
-                                                )
-                                                PerspectiveWarpProcessor.cropCircleBounds(bmp, mappedCenter, mappedRadius)
-                                            }
-                                            val verdict = app.detectorEngine.analyzeBitmap(
-                                                bitmap = cropped,
-                                                provenance = ProvenanceReport(format = "camera_capture"),
-                                                prefs = prefs,
-                                            )
-                                            if (cropped !== bmp) bmp.recycle()
-                                            isScanning = false
-                                            onResult(cropped, verdict)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(cropMode, viewSize) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                val w = viewSize.width.toFloat().coerceAtLeast(1f)
+                                val h = viewSize.height.toFloat().coerceAtLeast(1f)
+                                if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+                                    var bestIdx: Int? = null
+                                    var bestDist = 76f
+                                    corners.forEachIndexed { idx, c ->
+                                        val d = hypot(c.x * w - start.x, c.y * h - start.y)
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = idx
                                         }
-                                    } else {
-                                        isScanning = false
+                                    }
+                                    activeHandleIndex = bestIdx
+                                    if (bestIdx != null) {
+                                        autoTrack = false
+                                        autoLocked = false
+                                        autoTrackRef.set(false)
                                     }
                                 }
-
-                                override fun onError(exception: ImageCaptureException) {
-                                    isScanning = false
+                            },
+                            onDragEnd = { activeHandleIndex = null },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val w = viewSize.width.toFloat().coerceAtLeast(1f)
+                                val h = viewSize.height.toFloat().coerceAtLeast(1f)
+                                if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+                                    val idx = activeHandleIndex ?: return@detectDragGestures
+                                    val prev = corners[idx]
+                                    corners[idx] = Offset(
+                                        (prev.x + dragAmount.x / w).coerceIn(0.03f, 0.97f),
+                                        (prev.y + dragAmount.y / h).coerceIn(0.03f, 0.97f),
+                                    )
+                                } else {
+                                    circleCenter = Offset(
+                                        (circleCenter.x + dragAmount.x / w).coerceIn(0.12f, 0.88f),
+                                        (circleCenter.y + dragAmount.y / h).coerceIn(0.12f, 0.88f),
+                                    )
                                 }
                             },
                         )
                     },
-                ) {
-                    Text(if (isScanning) "Checking…" else "Capture")
+            ) {
+                if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+                    val pts = corners.map { Offset(it.x * size.width, it.y * size.height) }
+                    val path = Path().apply {
+                        moveTo(pts[0].x, pts[0].y)
+                        lineTo(pts[1].x, pts[1].y)
+                        lineTo(pts[2].x, pts[2].y)
+                        lineTo(pts[3].x, pts[3].y)
+                        close()
+                    }
+                    val strokeColor = if (autoTrack && autoLocked) {
+                        ImaCheckPalette.SwitchActiveGreen
+                    } else {
+                        ImaCheckPalette.ViewfinderLine
+                    }
+                    val dotColor = if (autoTrack && autoLocked) {
+                        ImaCheckPalette.SwitchActiveGreen
+                    } else {
+                        ImaCheckPalette.ViewfinderAccent
+                    }
+                    drawPath(path, color = strokeColor, style = Stroke(width = 4f))
+                    pts.forEach { pt ->
+                        drawCircle(color = ImaCheckPalette.ViewfinderHandleFill, radius = 16f, center = pt)
+                        drawCircle(color = strokeColor, radius = 10f, center = pt)
+                        drawCircle(color = dotColor, radius = 3.5f, center = pt)
+                    }
+                } else {
+                    val c = Offset(circleCenter.x * size.width, circleCenter.y * size.height)
+                    val r = circleRadiusNorm * minOf(size.width, size.height)
+                    drawCircle(color = ImaCheckPalette.ViewfinderLine, radius = r, center = c, style = Stroke(width = 3.5f))
+                    drawCircle(color = ImaCheckPalette.ViewfinderAccent, radius = 6f, center = c)
                 }
+            }
+        }
 
-                FilledTonalButton(
-                    shape = CircleShape,
-                    modifier = Modifier.height(actionHeight),
-                    onClick = {
-                        if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
-                            corners[0] = Offset(0.14f, 0.18f)
-                            corners[1] = Offset(0.86f, 0.18f)
-                            corners[2] = Offset(0.86f, 0.72f)
-                            corners[3] = Offset(0.14f, 0.72f)
-                            quadSmoother.reset()
+        // Controls overlay: adaptive Portrait vs Landscape (NEVER floating over center subject!)
+        if (isLandscape) {
+            // Top-edge slim glass mode pill (offset slightly left to stay centered over viewfinder)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 10.dp, end = 88.dp),
+            ) {
+                CameraModeGlassPill(
+                    cropMode = cropMode,
+                    autoTrack = autoTrack,
+                    autoLocked = autoLocked,
+                    compactHeight = 32.dp,
+                    onToggleAuto = {
+                        if (cropMode != CropShapeMode.QUAD_RECTANGLE) {
+                            cropMode = CropShapeMode.QUAD_RECTANGLE
                             autoTrack = true
-                            autoTrackRef.set(true)
+                            quadSmoother.reset()
                         } else {
-                            circleRadiusNorm = if (circleRadiusNorm > 0.32f) 0.18f else circleRadiusNorm + 0.08f
+                            autoTrack = !autoTrack
+                            if (autoTrack) quadSmoother.reset() else autoLocked = false
                         }
                     },
-                ) {
-                    Text(if (cropMode == CropShapeMode.QUAD_RECTANGLE) "Reset" else "Size")
-                }
+                    onSelectQuad = { cropMode = CropShapeMode.QUAD_RECTANGLE },
+                    onSelectCircle = {
+                        cropMode = CropShapeMode.CIRCLE_LASSO
+                        autoLocked = false
+                    },
+                )
+            }
+
+            // Right-side translucent vertical shutter rail (under right thumb!)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(92.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x9909090B))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                CameraCircleIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onClose,
+                )
+                CameraShutterButton(
+                    size = 64.dp,
+                    isScanning = isScanning,
+                    onClick = { triggerCapture() },
+                )
+                CameraCircleIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = if (cropMode == CropShapeMode.QUAD_RECTANGLE) "Reset" else "Resize circle",
+                    onClick = { resetSelection() },
+                )
+            }
+        } else {
+            // Portrait Top Bar: Back | Compact Mode Glass Pill | Reset
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CameraCircleIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onClose,
+                )
+                CameraModeGlassPill(
+                    cropMode = cropMode,
+                    autoTrack = autoTrack,
+                    autoLocked = autoLocked,
+                    compactHeight = 34.dp,
+                    onToggleAuto = {
+                        if (cropMode != CropShapeMode.QUAD_RECTANGLE) {
+                            cropMode = CropShapeMode.QUAD_RECTANGLE
+                            autoTrack = true
+                            quadSmoother.reset()
+                        } else {
+                            autoTrack = !autoTrack
+                            if (autoTrack) quadSmoother.reset() else autoLocked = false
+                        }
+                    },
+                    onSelectQuad = { cropMode = CropShapeMode.QUAD_RECTANGLE },
+                    onSelectCircle = {
+                        cropMode = CropShapeMode.CIRCLE_LASSO
+                        autoLocked = false
+                    },
+                )
+                CameraCircleIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = if (cropMode == CropShapeMode.QUAD_RECTANGLE) "Reset" else "Resize circle",
+                    onClick = { resetSelection() },
+                )
+            }
+
+            // Portrait Bottom Shutter Bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0x8809090B))
+                    .navigationBarsPadding()
+                    .padding(top = 14.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CameraShutterButton(
+                    size = 68.dp,
+                    isScanning = isScanning,
+                    onClick = { triggerCapture() },
+                )
+                Text(
+                    text = if (isScanning) {
+                        "Analyzing capture…"
+                    } else if (cropMode == CropShapeMode.QUAD_RECTANGLE) {
+                        "Tap shutter · Drag corners to adjust"
+                    } else {
+                        "Tap shutter · Drag circle to aim"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFD4D4D8),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = Color(0xAA111113),
+        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraShutterButton(
+    size: Dp,
+    isScanning: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .border(width = 3.dp, color = Color.White, shape = CircleShape)
+            .clickable(enabled = !isScanning, onClick = onClick)
+            .padding(5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(if (isScanning) Color(0xCCF4F4F5) else Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isScanning) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.5.dp,
+                    color = Color(0xFF09090B),
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraModeGlassPill(
+    cropMode: CropShapeMode,
+    autoTrack: Boolean,
+    autoLocked: Boolean,
+    compactHeight: Dp,
+    onToggleAuto: () -> Unit,
+    onSelectQuad: () -> Unit,
+    onSelectCircle: () -> Unit,
+) {
+    val isQuad = cropMode == CropShapeMode.QUAD_RECTANGLE
+    val autoOn = isQuad && autoTrack
+
+    Surface(
+        shape = CircleShape,
+        color = Color(0xB8111113),
+        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+    ) {
+        Row(
+            modifier = Modifier
+                .height(compactHeight)
+                .padding(horizontal = 3.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Auto pill segment
+            val autoBg = when {
+                autoOn && autoLocked -> ImaCheckPalette.SwitchActiveGreen
+                autoOn -> Color(0xFFF4F4F5)
+                else -> Color.Transparent
+            }
+            val autoInk = when {
+                autoOn && autoLocked -> Color.White
+                autoOn -> Color(0xFF09090B)
+                else -> Color(0xFFD4D4D8)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(autoBg)
+                    .clickable(onClick = onToggleAuto)
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Auto",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (autoOn) FontWeight.Bold else FontWeight.Medium,
+                    color = autoInk,
+                    maxLines = 1,
+                )
+            }
+
+            // Subtle divider dot
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .size(3.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x55FFFFFF)),
+            )
+
+            // Quad segment
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(if (isQuad) Color(0xFFF4F4F5) else Color.Transparent)
+                    .clickable(onClick = onSelectQuad)
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Quad",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isQuad) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isQuad) Color(0xFF09090B) else Color(0xFFD4D4D8),
+                    maxLines = 1,
+                )
+            }
+
+            // Circle segment
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(if (!isQuad) Color(0xFFF4F4F5) else Color.Transparent)
+                    .clickable(onClick = onSelectCircle)
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Circle",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (!isQuad) FontWeight.Bold else FontWeight.Medium,
+                    color = if (!isQuad) Color(0xFF09090B) else Color(0xFFD4D4D8),
+                    maxLines = 1,
+                )
             }
         }
     }

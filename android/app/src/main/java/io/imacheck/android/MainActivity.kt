@@ -6,6 +6,7 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
@@ -26,16 +27,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,15 +65,19 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -82,6 +93,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -185,6 +197,13 @@ class MainActivity : ComponentActivity() {
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route ?: Dest.Check.route
 
+                val config = LocalConfiguration.current
+                val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                    (config.screenWidthDp >= 600 && config.screenWidthDp > config.screenHeightDp)
+
+                var showCamera by rememberSaveable { mutableStateOf(false) }
+                val isFullScreenCamera = showCamera && currentRoute == Dest.Check.route
+
                 val showAdminTab = AccountAdminClient.shouldShowAdminTab(prefs.accountRole)
                 val destinations = buildList {
                     add(Dest.Check)
@@ -193,70 +212,132 @@ class MainActivity : ComponentActivity() {
                     if (showAdminTab) add(Dest.Admin)
                 }
 
+                fun navigateTo(route: String) {
+                    if (route != Dest.Check.route) showCamera = false
+                    navController.navigate(route) {
+                        popUpTo(navController.graph.startDestinationId) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+
+                // Single slot-stable adaptive shell: NavHost stays in the EXACT same composition slot
+                // across Portrait <-> Landscape <-> Full-Screen Camera so loaded photos, verdicts,
+                // CameraX PreviewView, and Admin Lightbox NEVER reset!
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = if (isFullScreenCamera) Color.Black else MaterialTheme.colorScheme.background,
+                    contentWindowInsets = if (isFullScreenCamera) {
+                        WindowInsets(0, 0, 0, 0)
+                    } else {
+                        ScaffoldDefaults.contentWindowInsets
+                    },
                     topBar = {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = "ImaCheck",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                titleContentColor = MaterialTheme.colorScheme.onBackground,
-                            ),
-                        )
+                        if (!isFullScreenCamera && !isLandscape) {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = "ImaCheck",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                ),
+                            )
+                        }
                     },
                     bottomBar = {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ) {
-                            destinations.forEach { dest ->
-                                NavigationBarItem(
-                                    selected = currentRoute == dest.route,
-                                    onClick = {
-                                        navController.navigate(dest.route) {
-                                            popUpTo(navController.graph.startDestinationId) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
-                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                    label = { Text(dest.label) },
-                                )
+                        if (!isFullScreenCamera && !isLandscape) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                            ) {
+                                destinations.forEach { dest ->
+                                    NavigationBarItem(
+                                        selected = currentRoute == dest.route,
+                                        onClick = { navigateTo(dest.route) },
+                                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                        label = { Text(dest.label) },
+                                    )
+                                }
                             }
                         }
                     },
                 ) { padding ->
-                    NavHost(
-                        navController = navController,
-                        startDestination = Dest.Check.route,
-                        modifier = Modifier.padding(padding),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding),
                     ) {
-                        composable(Dest.Check.route) {
-                            CheckScreen(app = app, prefs = prefs)
+                        if (!isFullScreenCamera && isLandscape) {
+                            NavigationRail(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                header = {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 12.dp, bottom = 6.dp)
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "I",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                    }
+                                },
+                            ) {
+                                destinations.forEach { dest ->
+                                    NavigationRailItem(
+                                        selected = currentRoute == dest.route,
+                                        onClick = { navigateTo(dest.route) },
+                                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                        label = { Text(dest.label) },
+                                    )
+                                }
+                            }
+                            VerticalDivider(color = MaterialTheme.colorScheme.outline)
                         }
-                        composable(Dest.Overlay.route) {
-                            OverlayControlScreen(
-                                prefs = prefs,
-                                overlayRunning = overlayRunning,
-                                overlayAutoScan = overlayAutoScan,
-                                onUpdatePrefs = { app.prefsRepo.update(it) },
-                            )
-                        }
-                        composable(Dest.SettingsTab.route) {
-                            SettingsScreen(
-                                app = app,
-                                prefs = prefs,
-                                onUpdatePrefs = { app.prefsRepo.update(it) },
-                            )
-                        }
-                        composable(Dest.Admin.route) {
-                            AdminScreen(app = app, prefs = prefs)
+
+                        NavHost(
+                            navController = navController,
+                            startDestination = Dest.Check.route,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        ) {
+                            composable(Dest.Check.route) {
+                                CheckScreen(
+                                    app = app,
+                                    prefs = prefs,
+                                    showCamera = showCamera,
+                                    onOpenCamera = { showCamera = true },
+                                    onCloseCamera = { showCamera = false },
+                                )
+                            }
+                            composable(Dest.Overlay.route) {
+                                OverlayControlScreen(
+                                    prefs = prefs,
+                                    overlayRunning = overlayRunning,
+                                    overlayAutoScan = overlayAutoScan,
+                                    onUpdatePrefs = { app.prefsRepo.update(it) },
+                                )
+                            }
+                            composable(Dest.SettingsTab.route) {
+                                SettingsScreen(
+                                    app = app,
+                                    prefs = prefs,
+                                    onUpdatePrefs = { app.prefsRepo.update(it) },
+                                )
+                            }
+                            composable(Dest.Admin.route) {
+                                AdminScreen(app = app, prefs = prefs)
+                            }
                         }
                     }
                 }
@@ -269,11 +350,14 @@ class MainActivity : ComponentActivity() {
 private fun CheckScreen(
     app: ImaCheckApp,
     prefs: AppPreferences,
+    showCamera: Boolean,
+    onOpenCamera: () -> Unit,
+    onCloseCamera: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    var showCamera by rememberSaveable { mutableStateOf(false) }
     var isAnalyzing by remember { mutableStateOf(false) }
     var analyzingLabel by remember { mutableStateOf("Checking on-device…") }
     var verdict by remember { mutableStateOf<VerdictResult?>(null) }
@@ -401,12 +485,12 @@ private fun CheckScreen(
                 previewBitmap = capturedBitmap
                 verdict = capturedVerdict
                 lastSourceMode = "camera"
-                showCamera = false
+                onCloseCamera()
                 if (DeepCheckClient.shouldAutoDeepCheck(prefs, capturedVerdict.provenance, capturedVerdict)) {
                     triggerCloudUpgrade(capturedVerdict, null, capturedBitmap)
                 }
             },
-            onClose = { showCamera = false },
+            onClose = onCloseCamera,
         )
         return
     }
@@ -417,10 +501,9 @@ private fun CheckScreen(
             (lastImageBytes != null || (previewBitmap != null && !previewBitmap!!.isRecycled)) &&
             videoResult == null
 
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             MinimalVerdictView(
@@ -502,94 +585,166 @@ private fun CheckScreen(
                     null
                 },
                 contributeStatus = contributeStatus,
+                modifier = Modifier.fillMaxSize(),
             )
-            Spacer(Modifier.height(16.dp))
         }
         return
     }
 
-    // Calm centered idle / loading state (scrolls cleanly on short landscape screens)
+    // Calm centered idle / loading state: 2-pane Row in landscape, centered Column in portrait
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 28.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
-        if (isAnalyzing) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                CircularProgressIndicator(strokeWidth = 2.5.dp)
-                Text(
-                    text = analyzingLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "Real or AI?",
-                    style = MaterialTheme.typography.headlineMedium,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-
-                Surface(
+            if (isAnalyzing) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp)
+                    Text(
+                        text = analyzingLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (isLandscape) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = { mediaPicker.launch(arrayOf("image/*", "video/*")) },
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp),
-                        ) {
+                        Text(
+                            text = "Real or AI?",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "Private on-device verification with C2PA provenance and ONNX neural detection.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        errorMsg?.let { err ->
                             Text(
-                                text = "Choose photo / video",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-
-                        FilledTonalButton(
-                            onClick = { showCamera = true },
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp),
-                        ) {
-                            Text(
-                                text = "Camera",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = err,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
-                }
 
-                errorMsg?.let { err ->
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 340.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Button(
+                                    onClick = { mediaPicker.launch(arrayOf("image/*", "video/*")) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                ) {
+                                    Text(
+                                        text = "Choose photo / video",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenCamera,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                ) {
+                                    Text(
+                                        text = "Camera",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        text = err,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Real or AI?",
+                        style = MaterialTheme.typography.headlineMedium,
                         textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Button(
+                                onClick = { mediaPicker.launch(arrayOf("image/*", "video/*")) },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp),
+                            ) {
+                                Text(
+                                    text = "Choose photo / video",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = onOpenCamera,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp),
+                            ) {
+                                Text(
+                                    text = "Camera",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+
+                    errorMsg?.let { err ->
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -693,13 +848,9 @@ private fun OverlayControlScreen(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val leftOverlayColumn: @Composable ColumnScope.() -> Unit = {
         // Single clean toggle card for Floating Corner Badge
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -847,6 +998,27 @@ private fun OverlayControlScreen(
             }
         }
 
+        // Ultra-minimal 1-line battery & Quick Settings hint pill
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Text(
+                text = "Quick Settings “Scan Screen” & lock auto-stop · 0% idle drain",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
+
+    val rightOverlayColumn: @Composable ColumnScope.() -> Unit = {
         // Clean 2-option segmented selector: Continuous vs One-Tap Scan
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -957,24 +1129,39 @@ private fun OverlayControlScreen(
                 }
             }
         }
+    }
 
-        // Ultra-minimal 1-line battery & Quick Settings hint pill
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    if (isLandscape) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Text(
-                text = "Quick Settings “Scan Screen” & lock auto-stop · 0% idle drain",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = leftOverlayColumn,
             )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = rightOverlayColumn,
+            )
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            leftOverlayColumn()
+            rightOverlayColumn()
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -1071,13 +1258,9 @@ private fun SettingsScreen(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val leftSettingsColumn: @Composable ColumnScope.() -> Unit = {
         // 0. Account (1-Tap Google Sign-In via imacheck://connect)
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -1388,7 +1571,9 @@ private fun SettingsScreen(
                 }
             }
         }
+    }
 
+    val rightSettingsColumn: @Composable ColumnScope.() -> Unit = {
         // 3. App Update (GitHub Releases Self-Updater with Stable / Beta Channel)
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -1625,8 +1810,40 @@ private fun SettingsScreen(
                 }
             }
         }
+    }
 
-        Spacer(Modifier.height(8.dp))
+    if (isLandscape) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = leftSettingsColumn,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = rightSettingsColumn,
+            )
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            leftSettingsColumn()
+            rightSettingsColumn()
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }
 
