@@ -60,3 +60,21 @@ Completed the initial **ImaCheck** modular monorepo (`main` branch, remote `http
 - **Live Verification (`imacheck-00005-5mg`)**: Deployed to Cloud Run revision **`imacheck-00005-5mg`** (`https://imacheck-855271205467.europe-west1.run.app`) with **zero console errors**.
 - **GitHub Sync**: `Androtim/ImaCheck` attached for write access and pushing cleanly to `https://github.com/Androtim/ImaCheck.git` on `main`.
 
+---
+
+## Native Multi-Crop, Direct/PlayStore Flavors, Device Tokens & L4 `v2.0.0` Run (2026-12-31)
+
+### Releases & Cloud Run Deployments
+- **GitHub Releases Shipped**:
+  - **`v1.0.0-beta.3`**: Aspect-preserving preprocessing & native-resolution multi-crop tiling (`5`-crop Cloud Deep Check, `3`-crop Web/Android manual checks, `1`-crop fast Overlay/Video), plus automated APK version stamping in `.github/workflows/release.yml`.
+  - **`v1.0.0-beta.4`**: Android Quick Settings Scan Tile (`ImaCheckTileService`), screen-off/idle battery auto-stop, Stable/Beta GitHub Releases in-app updater, `/apps` direct-download page, and cached `GET /api/releases/latest`.
+  - **`v1.0.0-beta.5`**: Android `direct` vs `playStore` product flavors (`ImaCheckAccessibilityService` with `canTakeScreenshot=true, canRetrieveWindowContent=false` + 450 ms shade-dismiss RAM scan + `TYPE_ACCESSIBILITY_OVERLAY` on `direct`; zero `AccessibilityService` on `playStore`), revocable `imk_...` personal device tokens (`device_tokens/{hash}`), 1-tap `?app_connect=android` -> `imacheck://connect?token=...` Google Sign-In handoff, Android in-app Contribute, native Mobile Admin tab (`admin` role only), and Chrome/Firefox 1-click Contribute.
+  - **`v1.0.0-beta.6`**: Deterministic `android/app/imacheck-debug.keystore` for seamless in-place GitHub APK updates (resolving `INSTALL_FAILED_UPDATE_INCOMPATIBLE`) + fixed Lite model size label.
+- **Cloud Run Revisions**: Deployed sequentially through **`imacheck-00009-dkh`** (`europe-west1`, `https://imacheck-855271205467.europe-west1.run.app`) with GCS streaming proxy (`/models/*`) and async Cloud Teacher loader (`/tmp/imacheck-teacher.onnx`).
+
+### Active NVIDIA L4 `v2.0.0` Training Job
+- **Cloud Run GPU Job**: `imacheck-v2-gpu-trainer-jwmvd` (`europe-west1`, NVIDIA L4 GPU, `run.googleapis.com/launch-stage: BETA`) training `Cloud Teacher` (`87.2M` `SwinV2-Base` + merged `textgraphics-lora` `256×256`), `Standard` (`ConvNeXt-Tiny` `224×224` INT8), and `Lite` (`MobileNetV3-Large` + Multi-Scale High-Pass Residual `224×224` INT8) on `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar` (`torch_xla` blocked, `spawn` DataLoader, 6-thread PIL decode).
+- **Preflight & Status**: CUDA + GCS write preflight passed in **`7.88s`**.
+- **Training Result**: **In Progress -> v2.0.0 metrics pending** (update this section once `imacheck-v2-gpu-trainer-jwmvd` completes and publishes v2.0.0 ONNX artifacts to GCS).
+
+

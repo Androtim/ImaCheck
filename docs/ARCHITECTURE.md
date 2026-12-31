@@ -73,18 +73,24 @@ flowchart TD
 
 ### Layer 1 — On-Device ONNX (`Lite` / `Standard`) + Stage-1 Gatekeeper
 - **Stage-1 Gatekeeper**: Ultra-lightweight pre-filter evaluating image quality, aspect/resolution viability, and obvious screenshot/document heuristics to route cleanly and avoid wasted compute on tiny icons/avatars (especially in browser extension passive scanning).
-- **Student Models** (distilled from the Cloud Teacher in Colab):
-  - **`Lite` (~5–12 MB quantized INT8 ONNX)**: Default for mobile web, browser extension passive scanning, and low-RAM Android devices.
-  - **`Standard` (~25–45 MB quantized ONNX)**: Higher-precision on-device model downloadable over Wi-Fi on Android/Web/Extension.
+- **Two-Tier On-Device Student Models** (distilled in `ml/scripts/vertex_train_v2.py` from the v2.0.0 Teacher):
+  - **`Lite` (`MobileNetV3-Large` + Multi-Scale High-Pass Residual, `224×224` INT8 ONNX)**: Default for mobile web, browser extension passive scanning, Android Quick Settings / overlay scans, and low-RAM devices.
+  - **`Standard` (`ConvNeXt-Tiny`, `224×224` INT8 ONNX)**: Higher-precision on-device model selectable in Web, Extension, and Android Settings (Wi-Fi-only download option).
+- **Native-Resolution Multi-Crop Tiling**:
+  - Preserves aspect ratio on the global context view and selects **variance-ranked 1:1 original-pixel patches** (preventing destructive downscale/squash distortion that erases synthetic generation artifacts on high-resolution photos):
+    - **5-crop** on Cloud Deep Check (`backend/forensics.js` + `onnxEngine.js`)
+    - **3-crop** on Web & Android manual scans
+    - **1-crop** on fast Android Overlay / Video keyframe scans
 - Outputs calibrated logit temperature-scaled probability $P(\text{AI})$ plus an **uncertainty margin** (entropy / distance from 0.5 threshold) used to decide whether to recommend or trigger Layer 2 escalation.
 
-### Layer 2 — Optional Cloud Deep Check (Ephemeral)
+### Layer 2 — Optional Cloud Deep Check (Ephemeral) & GCS Teacher Serving
 - Invoked **only** when:
   1. User explicitly clicks **"Deep Check"**, OR
   2. User opted into **Auto Deep Check (`Uncertain` or `Always`)** within configured quota and with online connectivity.
 - Runs on Cloud Run (`europe-west1`) or the user's **Custom Self-Hosted Server URL**.
 - Components:
-  - **Teacher Backbone**: High-capacity vision foundation backbone with multi-head classification.
+  - **Cloud Teacher (`87.2M` `SwinV2-Base` + merged `textgraphics-lora`, `256×256` ONNX)**: Loaded asynchronously on startup from GCS (`IMACHECK_TEACHER_GCS_URI`) into `/tmp/imacheck-teacher.onnx`, keeping container images small while serving high-accuracy 5-crop inference.
+  - **GCS Streaming Proxy (`/models/*`)**: Streams published model artifacts and `manifest.json` cleanly from Cloud Storage without blowing up Cloud Run deployment size.
   - **Analytic Online Head (RLS + k-NN)**: Continuously updated linear projection + normalized embedding similarity index over verified community contributions (without running fragile SGD in production).
   - **Google Cloud Verify AI (SynthID) Hook**: Optional server-side adapter calling Vertex AI / Google Cloud Verify AI watermark detection when allowlisted credentials and project configuration are present; degrades gracefully to `unavailable` when not configured.
 - **Zero Retention**: Uploaded image bytes stay strictly in RAM for the duration of the HTTP request and are never written to Cloud Storage or Firestore unless the user separately submits an explicit, consented contribution.
@@ -160,11 +166,14 @@ sequenceDiagram
   - Contributor queue backlog, acceptance rate, and unlearning audit trail.
 - **Zero PII**: No raw images from inference, no IP addresses, no full page URLs stored in analytics documents.
 
-### Rate Limiting
-- Tiered token-bucket / sliding-window rate limits enforced at the Express middleware layer:
-  - Anonymous / Free Deep Check quota (e.g., per-IP-hash / per-device-token daily cap).
+### Rate Limiting & Revocable Personal Device Tokens (`imk_...`)
+- Tiered token-bucket / sliding-window rate limits enforced at the Express middleware layer (`backend/rateLimit.js`):
+  - Anonymous / Free Deep Check quota (per-IP-hash / per-device-token daily cap).
   - Contributor submission caps per tier.
-  - Admin endpoints protected by Firebase Auth custom claims (`role: 'admin' | 'moderator'`).
+  - Admin endpoints protected by Firebase Auth custom claims or **revocable personal device tokens** linked to an `admin` user.
+- **Revocable Personal Device Tokens (`imk_...`)**:
+  - Generated from authenticated Web sessions (`SettingsView.tsx` or `?app_connect=android`), returned once in plaintext, and persisted **strictly as SHA-256 hashes** in Firestore `device_tokens/{hash}` (`backend/store.js`, `backend/auth.js`).
+  - **1-Tap Android Sign-In Handoff**: Android launches a Chrome Custom Tab to `${serverOrigin}/settings?app_connect=android`, signs in via Google Sign-In, and redirects back via `imacheck://connect?token=...` (`AccountAdminClient.kt`), unlocking **in-app Contribute**, the **native Mobile Admin tab** (visible to `admin` role only), and **1-click Chrome/Firefox Extension Contribute** without brittle SHA-1 APK OAuth coupling.
 
 ---
 
@@ -195,6 +204,18 @@ Every client (`web/`, `extension/`, `android/`) supports three detection modes:
 ### Custom Self-Hosted Server URL
 - All clients store an optional `customServerUrl` (validated `https://` in production, `http://localhost` permitted for dev) and optional bearer/API key header.
 - Switching the endpoint routes all Layer 2 Deep Check and Model Manifest requests to the user's own Docker / Cloud Run instance.
+
+---
+
+## 7b. Android Product Flavors, Distribution & In-App Updater
+
+- **Gradle Product Flavors (`android/app/build.gradle.kts`)**:
+  - **`direct` (GitHub Releases APK)**: Includes privacy-first `ImaCheckAccessibilityService` (`android:canTakeScreenshot="true"`, `android:canRetrieveWindowContent="false"` — hardware screenshot only; never inspects window text, passwords, or keystrokes), `ImaCheckTileService` (Quick Settings tile with 450 ms shade-dismiss RAM-only scan), and `TYPE_ACCESSIBILITY_OVERLAY` floating result pill for zero-popup screen inspection.
+  - **`playStore` (Google Play Build)**: Contains **ZERO `AccessibilityService`**, relying exclusively on `MediaProjection`, CameraX, and Share Target (`ShareReceiveActivity`) to comply strictly with Google Play Accessibility policies.
+- **Deterministic Signing Keystore (`android/app/imacheck-debug.keystore`)**: Committed deterministically for `directDebug` CI builds so GitHub Release APK upgrades install cleanly in place without `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
+- **In-App Stable/Beta Updater & `/apps` Download Portal**:
+  - Web PWA `/apps` route and cached `GET /api/releases/latest` endpoint surface GitHub Release artifacts (`ImaCheck-<tag>-android-debug.apk`, Chrome MV3 `.zip`, Firefox MV3 `.zip`).
+  - Android checks `GET /api/releases/latest` (supporting Stable & Beta channels) and compares against `BuildConfig.VERSION_NAME` / `BuildConfig.VERSION_CODE` stamped by `.github/workflows/release.yml` (`-PimacheckVersionName`, `-PimacheckVersionCode`).
 
 ---
 
