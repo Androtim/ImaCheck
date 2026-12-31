@@ -18,8 +18,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,12 +74,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -89,7 +97,11 @@ import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.model.VideoScanResult
 import io.imacheck.android.overlay.FloatingOverlayService
 import io.imacheck.android.ui.components.MinimalVerdictView
+import io.imacheck.android.ui.theme.ImaCheckPalette
 import io.imacheck.android.ui.theme.ImaCheckTheme
+import io.imacheck.android.ui.theme.imaCheckFilterChipBorder
+import io.imacheck.android.ui.theme.imaCheckFilterChipColors
+import io.imacheck.android.ui.theme.imaCheckSwitchColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -449,8 +461,20 @@ private fun OverlayControlScreen(
         }
     }
 
-    val canOverlay = Settings.canDrawOverlays(context)
-    val hasUsageAccess = hasUsageStatsPermission(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasUsageAccess by remember { mutableStateOf(hasUsageStatsPermission(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canOverlay = Settings.canDrawOverlays(context)
+                hasUsageAccess = hasUsageStatsPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun launchProjectionFlow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -531,6 +555,7 @@ private fun OverlayControlScreen(
                     }
                     Switch(
                         checked = overlayRunning,
+                        colors = imaCheckSwitchColors(),
                         onCheckedChange = { turnOn ->
                             if (turnOn) {
                                 if (!canOverlay) {
@@ -556,40 +581,34 @@ private fun OverlayControlScreen(
                     )
                 }
 
-                if (!canOverlay || !hasUsageAccess) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!canOverlay) {
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                shape = CircleShape,
-                                onClick = {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${context.packageName}"),
-                                        ),
-                                    )
-                                },
-                            ) {
-                                Text("Overlay Access")
-                            }
-                        }
-                        if (!hasUsageAccess) {
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                shape = CircleShape,
-                                onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                                },
-                            ) {
-                                Text("App Filter Access")
-                            }
-                        }
-                    }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                // Always-visible Permission status pills (✓ Granted vs Enable)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PermissionStatusPill(
+                        label = "Overlay",
+                        granted = canOverlay,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ),
+                            )
+                        },
+                    )
+                    PermissionStatusPill(
+                        label = "App Filter",
+                        granted = hasUsageAccess,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        },
+                    )
                 }
 
                 if (overlayRunning) {
@@ -610,7 +629,7 @@ private fun OverlayControlScreen(
             }
         }
 
-        // Clean 2-option segmented selector: Continuous Auto-Scan vs One-Tap Scan
+        // Clean 2-option segmented selector: Continuous vs One-Tap Scan
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -625,7 +644,7 @@ private fun OverlayControlScreen(
                     style = MaterialTheme.typography.titleSmall,
                 )
                 PillSegmentedRow(
-                    options = listOf("Continuous Auto-Scan", "One-Tap Scan"),
+                    options = listOf("Continuous", "One-Tap Scan"),
                     selectedIndex = if (preferredAutoScan) 0 else 1,
                     onSelect = { idx ->
                         val enableAuto = idx == 0
@@ -651,6 +670,7 @@ private fun OverlayControlScreen(
                     )
                     Switch(
                         checked = prefs.skipHomescreenGatekeeper,
+                        colors = imaCheckSwitchColors(),
                         onCheckedChange = { checked ->
                             onUpdatePrefs { it.copy(skipHomescreenGatekeeper = checked) }
                         },
@@ -659,7 +679,7 @@ private fun OverlayControlScreen(
             }
         }
 
-        // Compact selectable app chips
+        // Compact selectable app chips with crisp selected fill + checkmark vs unselected border
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -675,7 +695,7 @@ private fun OverlayControlScreen(
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     CURATED_ALLOWLIST_APPS.forEach { entry ->
                         val selected = entry.packageName in prefs.allowedPackages
@@ -691,7 +711,25 @@ private fun OverlayControlScreen(
                                     current.copy(allowedPackages = updated)
                                 }
                             },
-                            label = { Text(entry.label) },
+                            label = {
+                                Text(
+                                    text = entry.label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            colors = imaCheckFilterChipColors(),
+                            border = imaCheckFilterChipBorder(selected = selected),
                             shape = CircleShape,
                         )
                     }
@@ -866,6 +904,7 @@ private fun SettingsScreen(
                     }
                     Switch(
                         checked = prefs.useHardwareAcceleration,
+                        colors = imaCheckSwitchColors(),
                         onCheckedChange = { checked ->
                             onUpdatePrefs { it.copy(useHardwareAcceleration = checked) }
                         },
@@ -1059,16 +1098,78 @@ private fun SettingsScreen(
 }
 
 @Composable
+private fun PermissionStatusPill(
+    label: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val darkTheme = isSystemInDarkTheme()
+    val greenAccent = if (darkTheme) ImaCheckPalette.VerdictRealDark else ImaCheckPalette.VerdictRealLight
+    val containerColor = if (granted) {
+        ImaCheckPalette.SwitchActiveGreen.copy(alpha = if (darkTheme) 0.16f else 0.12f)
+    } else {
+        Color.Transparent
+    }
+    val borderColor = if (granted) {
+        ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.55f)
+    } else {
+        if (darkTheme) ImaCheckPalette.DarkSwitchOffBorder else ImaCheckPalette.LightSwitchOffBorder
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (granted) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = greenAccent,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .size(15.dp),
+                )
+            }
+            Text(
+                text = if (granted) "$label · Granted" else "Enable $label",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (granted) greenAccent else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PillSegmentedRow(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val darkTheme = isSystemInDarkTheme()
+    val trackColor = if (darkTheme) ImaCheckPalette.DarkSurfaceHigh else ImaCheckPalette.LightSurfaceHigh
+    val activeBg = if (darkTheme) ImaCheckPalette.DarkPillSelectedBg else ImaCheckPalette.LightPillSelectedBg
+    val activeInk = if (darkTheme) ImaCheckPalette.DarkPillSelectedInk else ImaCheckPalette.LightPillSelectedInk
+    val inactiveInk = if (darkTheme) ImaCheckPalette.DarkInkMuted else ImaCheckPalette.LightInkMuted
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .background(trackColor)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1078,10 +1179,7 @@ private fun PillSegmentedRow(
                 modifier = Modifier
                     .weight(1f)
                     .clip(CircleShape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.surface
-                        else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    )
+                    .background(if (selected) activeBg else Color.Transparent)
                     .clickable { onSelect(idx) }
                     .padding(vertical = 10.dp, horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -1089,9 +1187,8 @@ private fun PillSegmentedRow(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) activeInk else inactiveInk,
                     maxLines = 1,
                 )
             }

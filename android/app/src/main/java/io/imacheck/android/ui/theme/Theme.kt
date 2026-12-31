@@ -1,9 +1,14 @@
 package io.imacheck.android.ui.theme
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -38,6 +43,19 @@ object ImaCheckPalette {
     val DarkInkMuted = Color(0xFFA1A1AA)
     val DarkOutline = Color(0xFF27272A)
 
+    // Interactive high-contrast control accents
+    val SwitchActiveGreen = Color(0xFF22C55E)
+    val DarkSwitchOffTrack = Color(0xFF3F3F46)
+    val DarkSwitchOffThumb = Color(0xFFD4D4D8)
+    val DarkSwitchOffBorder = Color(0xFF52525B)
+    val LightSwitchOffTrack = Color(0xFFD4D4D8)
+    val LightSwitchOffBorder = Color(0xFFA1A1AA)
+
+    val DarkPillSelectedBg = Color(0xFFF4F4F5)
+    val DarkPillSelectedInk = Color(0xFF0D0D0F)
+    val LightPillSelectedBg = Color(0xFF111113)
+    val LightPillSelectedInk = Color(0xFFFFFFFF)
+
     // Semantic verdict colors (light / dark)
     val VerdictAiLight = Color(0xFFDC2626)
     val VerdictAiDark = Color(0xFFF87171)
@@ -60,6 +78,43 @@ object ImaCheckPalette {
             if (darkTheme) VerdictRealDark else VerdictRealLight
     }
 }
+
+@Composable
+fun imaCheckSwitchColors(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = ImaCheckPalette.SwitchActiveGreen,
+    checkedBorderColor = ImaCheckPalette.SwitchActiveGreen,
+    uncheckedThumbColor = if (darkTheme) ImaCheckPalette.DarkSwitchOffThumb else Color.White,
+    uncheckedTrackColor = if (darkTheme) ImaCheckPalette.DarkSwitchOffTrack else ImaCheckPalette.LightSwitchOffTrack,
+    uncheckedBorderColor = if (darkTheme) ImaCheckPalette.DarkSwitchOffBorder else ImaCheckPalette.LightSwitchOffBorder,
+)
+
+@Composable
+fun imaCheckFilterChipColors(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+): SelectableChipColors = FilterChipDefaults.filterChipColors(
+    containerColor = Color.Transparent,
+    labelColor = if (darkTheme) ImaCheckPalette.DarkInkMuted else ImaCheckPalette.LightInkMuted,
+    iconColor = if (darkTheme) ImaCheckPalette.DarkInkMuted else ImaCheckPalette.LightInkMuted,
+    selectedContainerColor = if (darkTheme) ImaCheckPalette.DarkPillSelectedBg else ImaCheckPalette.LightPillSelectedBg,
+    selectedLabelColor = if (darkTheme) ImaCheckPalette.DarkPillSelectedInk else ImaCheckPalette.LightPillSelectedInk,
+    selectedLeadingIconColor = if (darkTheme) ImaCheckPalette.DarkPillSelectedInk else ImaCheckPalette.LightPillSelectedInk,
+)
+
+@Composable
+fun imaCheckFilterChipBorder(
+    selected: Boolean,
+    darkTheme: Boolean = isSystemInDarkTheme(),
+): BorderStroke = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = if (darkTheme) ImaCheckPalette.DarkSwitchOffBorder else ImaCheckPalette.LightSwitchOffTrack,
+    selectedBorderColor = Color.Transparent,
+    borderWidth = 1.dp,
+    selectedBorderWidth = 0.dp,
+)
 
 private val MinimalLightColorScheme = lightColorScheme(
     primary = ImaCheckPalette.LightInk,

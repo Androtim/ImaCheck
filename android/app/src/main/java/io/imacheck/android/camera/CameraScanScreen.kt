@@ -27,11 +27,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -63,6 +67,8 @@ import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.ui.theme.ImaCheckPalette
+import io.imacheck.android.ui.theme.imaCheckFilterChipBorder
+import io.imacheck.android.ui.theme.imaCheckFilterChipColors
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
@@ -307,20 +313,32 @@ fun CameraScanScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val quadSelected = cropMode == CropShapeMode.QUAD_RECTANGLE
+                    val circleSelected = cropMode == CropShapeMode.CIRCLE_LASSO
                     FilterChip(
-                        selected = cropMode == CropShapeMode.QUAD_RECTANGLE,
+                        selected = quadSelected,
                         onClick = { cropMode = CropShapeMode.QUAD_RECTANGLE },
                         label = { Text("Quad") },
+                        leadingIcon = if (quadSelected) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        colors = imaCheckFilterChipColors(darkTheme = true),
+                        border = imaCheckFilterChipBorder(selected = quadSelected, darkTheme = true),
                         shape = CircleShape,
                     )
                     FilterChip(
-                        selected = cropMode == CropShapeMode.CIRCLE_LASSO,
+                        selected = circleSelected,
                         onClick = { cropMode = CropShapeMode.CIRCLE_LASSO },
                         label = { Text("Circle") },
+                        leadingIcon = if (circleSelected) {
+                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        colors = imaCheckFilterChipColors(darkTheme = true),
+                        border = imaCheckFilterChipBorder(selected = circleSelected, darkTheme = true),
                         shape = CircleShape,
                     )
                 }
