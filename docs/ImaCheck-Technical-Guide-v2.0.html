@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ImaCheck v2.0 — Technical Architecture &amp; System Guide</title>
+<style>
+  @font-face {
+    font-family: 'Plus Jakarta Sans';
+    src: url('file:///home/antigravity/ImaCheck/web/node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-400-normal.woff2') format('woff2');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Plus Jakarta Sans';
+    src: url('file:///home/antigravity/ImaCheck/web/node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-600-normal.woff2') format('woff2');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Plus Jakarta Sans';
+    src: url('file:///home/antigravity/ImaCheck/web/node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-700-normal.woff2') format('woff2');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    src: url('file:///home/antigravity/ImaCheck/web/node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    src: url('file:///home/antigravity/ImaCheck/web/node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+    font-weight: 500;
+    font-style: normal;
+  }
+
+  @page {
+    size: A4;
+    margin: 18mm 17mm 19mm 17mm;
+    @top-left {
+      content: "ImaCheck v2.0 — Technical System Guide";
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+      font-size: 7.5pt;
+      color: #71717A;
+    }
+    @top-right {
+      content: "github.com/Androtim/ImaCheck";
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 7pt;
+      color: #71717A;
+    }
+    @bottom-left {
+      content: "December 2026 · Production Reference";
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+      font-size: 7.5pt;
+      color: #71717A;
+    }
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 7.5pt;
+      color: #52525B;
+    }
+  }
+
+  @page :first {
+    @top-left { content: none; }
+    @top-right { content: none; }
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #FFFFFF;
+    color: #18181B;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 9.6pt;
+    line-height: 1.56;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Cover header block */
+  .doc-header {
+    border-bottom: 2px solid #18181B;
+    padding-bottom: 14pt;
+    margin-bottom: 16pt;
+  }
+  .doc-kicker {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 7.8pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #52525B;
+    margin-bottom: 6pt;
+  }
+  .doc-title {
+    font-size: 23pt;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+    margin: 0 0 6pt 0;
+    color: #09090B;
+  }
+  .doc-subtitle {
+    font-size: 10.6pt;
+    color: #3F3F46;
+    margin: 0 0 12pt 0;
+    max-width: 92%;
+  }
+  .meta-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8pt;
+    padding-top: 10pt;
+    border-top: 1px solid #E4E4E7;
+  }
+  .meta-cell .meta-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 6.8pt;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #71717A;
+    margin-bottom: 2pt;
+  }
+  .meta-cell .meta-val {
+    font-size: 8.4pt;
+    font-weight: 600;
+    color: #18181B;
+  }
+  .meta-cell .meta-val code {
+    font-size: 7.6pt;
+  }
+
+  /* Typography */
+  h2 {
+    font-size: 13.5pt;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #09090B;
+    margin: 18pt 0 7pt 0;
+    padding-bottom: 4pt;
+    border-bottom: 1px solid #E4E4E7;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  h2 .sec-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10pt;
+    font-weight: 500;
+    color: #71717A;
+    margin-right: 6pt;
+  }
+  h3 {
+    font-size: 10.4pt;
+    font-weight: 700;
+    color: #18181B;
+    margin: 12pt 0 4pt 0;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  p {
+    margin: 0 0 7.5pt 0;
+    color: #27272A;
+  }
+  ul, ol {
+    margin: 0 0 8pt 0;
+    padding-left: 16pt;
+  }
+  li {
+    margin-bottom: 3.5pt;
+    color: #27272A;
+  }
+  li strong {
+    color: #09090B;
+  }
+
+  code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 8.1pt;
+    background: #F4F4F5;
+    border: 0.5pt solid #E4E4E7;
+    border-radius: 3pt;
+    padding: 0.6pt 3pt;
+    color: #18181B;
+  }
+
+  /* Figures & Diagrams */
+  .figure {
+    margin: 10pt 0 12pt 0;
+    padding: 10pt 10pt 8pt 10pt;
+    border: 0.8pt solid #E4E4E7;
+    border-radius: 6pt;
+    background: #FAFAFA;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .figcaption {
+    margin-top: 6pt;
+    font-size: 8pt;
+    color: #52525B;
+    line-height: 1.4;
+  }
+  .figcaption strong {
+    color: #18181B;
+  }
+
+  /* Tables */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0 11pt 0;
+    font-size: 8.2pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  th {
+    text-align: left;
+    font-weight: 600;
+    color: #09090B;
+    background: #F4F4F5;
+    border-top: 1pt solid #D4D4D8;
+    border-bottom: 1pt solid #D4D4D8;
+    padding: 5.5pt 6.5pt;
+    white-space: nowrap;
+  }
+  td {
+    padding: 5pt 6.5pt;
+    border-bottom: 0.6pt solid #E4E4E7;
+    vertical-align: top;
+    color: #27272A;
+  }
+  tr:last-child td {
+    border-bottom: 1pt solid #D4D4D8;
+  }
+  .num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 7.9pt;
+    white-space: nowrap;
+  }
+  .hi {
+    font-weight: 700;
+    color: #09090B;
+  }
+
+  /* Callout boxes */
+  .callout {
+    margin: 9pt 0 11pt 0;
+    padding: 8pt 10pt;
+    border-left: 2.5pt solid #18181B;
+    background: #F8FAFC;
+    border-top: 0.5pt solid #E4E4E7;
+    border-right: 0.5pt solid #E4E4E7;
+    border-bottom: 0.5pt solid #E4E4E7;
+    border-radius: 0 4pt 4pt 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .callout.warn {
+    border-left-color: #D97706;
+    background: #FFFBEB;
+  }
+  .callout.good {
+    border-left-color: #16A34A;
+    background: #F0FDF4;
+  }
+  .callout-title {
+    font-size: 8.4pt;
+    font-weight: 700;
+    color: #09090B;
+    margin-bottom: 3pt;
+  }
+  .callout p {
+    margin: 0;
+    font-size: 8.6pt;
+    line-height: 1.48;
+  }
+
+  /* Two-column utility */
+  .cols-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 11pt;
+    margin: 7pt 0 10pt 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .card {
+    border: 0.75pt solid #E4E4E7;
+    border-radius: 5pt;
+    padding: 8pt 9.5pt;
+    background: #FFFFFF;
+  }
+  .card-title {
+    font-size: 8.8pt;
+    font-weight: 700;
+    color: #09090B;
+    margin-bottom: 4pt;
+  }
+  .card p, .card li {
+    font-size: 8.4pt;
+    line-height: 1.48;
+  }
+
+  /* Formula strip */
+  .formula {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 8.1pt;
+    background: #F4F4F5;
+    border: 0.75pt solid #D4D4D8;
+    border-radius: 4pt;
+    padding: 6.5pt 9pt;
+    margin: 6pt 0 9pt 0;
+    color: #09090B;
+    line-height: 1.55;
+    break-inside: avoid;
+  }
+
+  .page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .pill {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 6.8pt;
+    font-weight: 500;
+    padding: 1pt 4.5pt;
+    border-radius: 3pt;
+    border: 0.6pt solid #D4D4D8;
+    background: #F4F4F5;
+    color: #27272A;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  .pill.green { background: #DCFCE7; border-color: #86EFAC; color: #166534; }
+  .pill.red { background: #FEE2E2; border-color: #FCA5A5; color: #991B1B; }
+  .pill.amber { background: #FEF3C7; border-color: #FCD34D; color: #92400E; }
+  .pill.blue { background: #E0E7FF; border-color: #A5B4FC; color: #3730A3; }
+
+  .small-muted {
+    font-size: 8pt;
+    color: #52525B;
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== PAGE 1: TITLE & OVERVIEW ==================== -->
+<div class="doc-header">
+  <div class="doc-kicker">Technical System Guide · Production v2.0</div>
+  <h1 class="doc-title">ImaCheck: How the Whole System Works</h1>
+  <p class="doc-subtitle">
+    A plain-English engineering guide to ImaCheck's detection models, native-resolution multi-crop pipeline,
+    live continual learning &amp; exact unlearning, cloud infrastructure, and Android / Web / browser extension clients.
+  </p>
+  <div class="meta-strip">
+    <div class="meta-cell">
+      <div class="meta-label">Live Service</div>
+      <div class="meta-val"><code>imacheck-app.cloud.run</code></div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Model Release</div>
+      <div class="meta-val">v2.0.0 (L4 Trained)</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Repository</div>
+      <div class="meta-val"><code>Androtim/ImaCheck</code></div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Region / Stack</div>
+      <div class="meta-val">GCP <code>europe-west1</code> · ONNX</div>
+    </div>
+  </div>
+</div>
+
+<h2><span class="sec-num">01</span>What ImaCheck Actually Does (and Doesn't)</h2>
+<p>
+  ImaCheck checks whether an image or video was likely generated by an AI model. Most detectors force you to upload
+  every photo to a black-box server, squash it into a tiny 224&times;224 square, and spit out a fake-looking "99.9% AI"
+  number. ImaCheck is built around three opposite rules:
+</p>
+<ul>
+  <li><strong>Local-first by default:</strong> Metadata inspection and a real neural network run directly on your phone or browser with zero network requests. Cloud analysis is strictly opt-in (manual button, or automatic only when you pick <code>Uncertain</code> / <code>Always</code> in Settings).</li>
+  <li><strong>Separate hard evidence from statistical guesses:</strong> Cryptographic provenance (C2PA manifests, SynthID watermarks, explicit generator chunks in PNG files) is reported separately from neural network probabilities. An EXIF camera tag like <em>"Leica Q3"</em> is shown for context only—never as proof a photo is real, because anyone can edit EXIF in two seconds.</li>
+  <li><strong>Honest uncertainty and continuous updates:</strong> When a local model isn't sure, it says <em>Inconclusive</em> (and can automatically escalate to the bigger 87.2M Cloud Teacher if you're online). Approved user labels teach the live cloud model in milliseconds, and bad labels can be mathematically erased without retraining.</li>
+</ul>
+
+<div class="figure">
+  <svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#52525B"/>
+      </marker>
+    </defs>
+    <!-- Column 1: Clients -->
+    <rect x="8" y="10" width="185" height="230" rx="6" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1"/>
+    <text x="20" y="29" font-family="JetBrains Mono" font-size="9" font-weight="600" fill="#52525B">ON-DEVICE CLIENTS</text>
+
+    <rect x="18" y="40" width="165" height="54" rx="4" fill="#F4F4F5" stroke="#D4D4D8"/>
+    <text x="27" y="57" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#09090B">Android App (Kotlin)</text>
+    <text x="27" y="71" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">Camera auto-crop · Share Sheet</text>
+    <text x="27" y="84" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">Quick Tile · Silent Overlay · Admin</text>
+
+    <rect x="18" y="103" width="165" height="54" rx="4" fill="#F4F4F5" stroke="#D4D4D8"/>
+    <text x="27" y="120" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#09090B">Web PWA (React + Vite)</text>
+    <text x="27" y="134" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">onnxruntime-web (WASM/WebGPU)</text>
+    <text x="27" y="147" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">Image &amp; Video · /apps · /admin</text>
+
+    <rect x="18" y="166" width="165" height="62" rx="4" fill="#F4F4F5" stroke="#D4D4D8"/>
+    <text x="27" y="183" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#09090B">Chrome &amp; Firefox MV3</text>
+    <text x="27" y="197" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">In-feed image &amp; video overlay</text>
+    <text x="27" y="210" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">Local Lite ONNX · 1-click Contribute</text>
+    <text x="27" y="222" font-family="JetBrains Mono" font-size="7.5" fill="#166534">Runs 100% offline w/ Lite (13.5 MB)</text>
+
+    <!-- Arrows Client -> Cloud Run -->
+    <line x1="193" y1="88" x2="258" y2="88" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr)"/>
+    <text x="200" y="81" font-family="JetBrains Mono" font-size="7" fill="#52525B">HTTPS JSON</text>
+    <line x1="193" y1="168" x2="258" y2="168" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr)"/>
+    <text x="197" y="161" font-family="JetBrains Mono" font-size="6.8" fill="#52525B">JWT / imk_</text>
+
+    <!-- Column 2: Cloud Run -->
+    <rect x="262" y="10" width="222" height="230" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-width="1.3"/>
+    <text x="273" y="29" font-family="JetBrains Mono" font-size="9" font-weight="600" fill="#09090B">CLOUD RUN · europe-west1</text>
+    <text x="273" y="42" font-family="JetBrains Mono" font-size="7.6" fill="#52525B">Node 22 · 4 GiB RAM · 2 vCPU</text>
+
+    <rect x="273" y="52" width="200" height="58" rx="4" fill="#EEF2FF" stroke="#A5B4FC"/>
+    <text x="282" y="68" font-family="Plus Jakarta Sans" font-size="10" font-weight="700" fill="#1E1B4B">87.2M SwinV2-Base Teacher</text>
+    <text x="282" y="82" font-family="Plus Jakarta Sans" font-size="8.2" fill="#3730A3">INT8 ONNX (91.3 MB) · 256×256</text>
+    <text x="282" y="95" font-family="Plus Jakarta Sans" font-size="8.2" fill="#3730A3">5-Crop Native 1:1 · Ephemeral RAM</text>
+
+    <rect x="273" y="118" width="200" height="50" rx="4" fill="#F0FDF4" stroke="#86EFAC"/>
+    <text x="282" y="134" font-family="Plus Jakarta Sans" font-size="10" font-weight="700" fill="#14532D">Analytic Online Head (Live)</text>
+    <text x="282" y="148" font-family="Plus Jakarta Sans" font-size="8.2" fill="#166534">RLS Ridge + Cosine k-NN (64-dim)</text>
+    <text x="282" y="160" font-family="Plus Jakarta Sans" font-size="8.2" fill="#166534">Instant learn &amp; exact unlearn</text>
+
+    <rect x="273" y="176" width="200" height="52" rx="4" fill="#F4F4F5" stroke="#D4D4D8"/>
+    <text x="282" y="192" font-family="Plus Jakarta Sans" font-size="10" font-weight="700" fill="#09090B">API, Auth &amp; Model Proxy</text>
+    <text x="282" y="206" font-family="Plus Jakarta Sans" font-size="8.2" fill="#52525B">Firebase Auth + SHA-256 imk_ tokens</text>
+    <text x="282" y="219" font-family="Plus Jakarta Sans" font-size="8.2" fill="#52525B">GCS /models/* &amp; /submissions proxy</text>
+
+    <!-- Arrows Cloud Run -> Data / GPU -->
+    <line x1="484" y1="68" x2="534" y2="56" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr)"/>
+    <line x1="484" y1="142" x2="534" y2="128" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr)"/>
+    <line x1="646" y1="168" x2="646" y2="152" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr)"/>
+
+    <!-- Column 3: Storage & GPU -->
+    <rect x="538" y="10" width="214" height="72" rx="6" fill="#FFFFFF" stroke="#D4D4D8"/>
+    <text x="549" y="28" font-family="JetBrains Mono" font-size="8.6" font-weight="600" fill="#09090B">CLOUD STORAGE (GCS)</text>
+    <text x="549" y="43" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">• v2.0.0 Teacher, Standard, Lite ONNX</text>
+    <text x="549" y="56" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">• submissions/{id}.jpg (EXIF-stripped)</text>
+    <text x="549" y="69" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">• datasets/openfake_50k_v2.tar (1.2G)</text>
+
+    <rect x="538" y="92" width="214" height="60" rx="6" fill="#FFFFFF" stroke="#D4D4D8"/>
+    <text x="549" y="110" font-family="JetBrains Mono" font-size="8.6" font-weight="600" fill="#09090B">FIRESTORE (imacheck-db)</text>
+    <text x="549" y="125" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">• users, roles, bans, device_tokens</text>
+    <text x="549" y="138" font-family="Plus Jakarta Sans" font-size="8.3" fill="#52525B">• submissions, online_head, auditLogs</text>
+
+    <rect x="538" y="168" width="214" height="72" rx="6" fill="#FFFBEB" stroke="#FCD34D"/>
+    <text x="549" y="186" font-family="JetBrains Mono" font-size="8.6" font-weight="600" fill="#92400E">CLOUD RUN GPU JOB (L4)</text>
+    <text x="549" y="201" font-family="Plus Jakarta Sans" font-size="8.3" fill="#78350F">1× NVIDIA L4 (24 GB VRAM, BF16)</text>
+    <text x="549" y="214" font-family="Plus Jakarta Sans" font-size="8.3" fill="#78350F">Streams OpenFake Parquet shards</text>
+    <text x="549" y="227" font-family="Plus Jakarta Sans" font-size="8.3" fill="#78350F">Trains Teacher → Distills Students</text>
+  </svg>
+  <div class="figcaption">
+    <strong>Figure 1 — End-to-end architecture.</strong> Clients run offline with the bundled 13.5 MB Lite ONNX model and optional 34.5 MB Standard model. Opt-in Deep Checks hit Cloud Run's 87.2M SwinV2-Base Teacher plus the live Analytic Online Head. Training runs on-demand on serverless Cloud Run NVIDIA L4 jobs and writes artifacts directly to GCS.
+  </div>
+</div>
+
+<!-- ==================== SECTION 2: 3-LAYER PIPELINE ==================== -->
+<div class="page-break"></div>
+<h2><span class="sec-num">02</span>The 3-Layer Detection Pipeline</h2>
+<p>
+  Every scan runs through the same ordered funnel, shared across TypeScript (<code>shared/src/</code>), Node.js
+  (<code>backend/</code>), and Kotlin (<code>android/</code>). Cheap, deterministic checks run first; heavier
+  neural models run only when needed.
+</p>
+
+<div class="cols-2">
+  <div class="card">
+    <div class="card-title">Layer 0 — Local Provenance &amp; Metadata (&lt; 2 ms)</div>
+    <p>
+      Reads raw file bytes locally before decoding pixels. Looks for:
+    </p>
+    <ul>
+      <li><strong>C2PA / JUMBF boxes</strong> (<code>jumb</code> / <code>c2pa</code> / <code>caBX</code>) in JPEG APP11, PNG <code>caBX</code>, and WebP chunks, scanning for signed AI assertion URIs (e.g. <code>trainedAlgorithmicMedia</code>).</li>
+      <li><strong>PNG generator chunks</strong> (<code>tEXt</code> / <code>iTXt</code> / <code>zTXt</code>) left by ComfyUI, Automatic1111, InvokeAI, Stable Diffusion, and Midjourney.</li>
+      <li><strong>XMP / IPTC / EXIF tags</strong> for software traces and camera hints.</li>
+    </ul>
+    <p class="small-muted">
+      If verified AI provenance is present, the verdict short-circuits to <strong>AI Verified</strong> immediately without wasting cloud compute.
+    </p>
+  </div>
+  <div class="card">
+    <div class="card-title">Layer 1 — On-Device Neural ONNX (5–35 ms)</div>
+    <p>
+      Runs a real multi-head neural network offline via ONNX Runtime (<code>onnxruntime-android</code> with NNAPI/NPU, or <code>onnxruntime-web</code> WASM/WebGPU):
+    </p>
+    <ul>
+      <li><strong>Lite (default):</strong> <code>imacheck-lite-v2.0.0.onnx</code> (13.55 MB), bundled inside the Android APK and cached in the browser.</li>
+      <li><strong>Standard (opt-in):</strong> <code>imacheck-standard-v2.0.0.onnx</code> (34.48 MB INT8 ConvNeXt-Tiny), downloadable on-demand for higher offline accuracy.</li>
+      <li>Outputs calibrated AI probability, 5-class media type, and a 64-dim forensic embedding.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom: 10pt; break-inside: avoid;">
+  <div class="card-title">Layer 2 — Optional Cloud Deep Check (Ephemeral RAM, 150–600 ms warm)</div>
+  <p style="margin-bottom: 4pt;">
+    Triggered only when the user taps <strong>Deep Check</strong> manually, or sets Scan Mode to <strong>Uncertain</strong>
+    (auto-escalates only when Layer 1 returns <em>Inconclusive</em>) or <strong>Always</strong> (shows instant local preview,
+    then upgrades online; falls back cleanly to local when offline). Every request requires <code>consentConfirmed: true</code>,
+    strips EXIF/GPS before upload, and discards image bytes from RAM immediately after responding.
+  </p>
+  <p style="margin: 0;">
+    Inside Layer 2, the server runs: (1) server-side provenance check, (2) <strong>87.2M SwinV2-Base Cloud Teacher</strong> with
+    <strong>5-crop native-resolution tiling</strong>, (3) <strong>Analytic Online Head</strong> adjustment from approved community labels,
+    and (4) optional Google Verify AI / SynthID hook (with direct <code>synthid.com</code> fallback when no enterprise Verify AI key is configured).
+  </p>
+</div>
+
+<h3>Calibrated 4-State Verdict &amp; Video Scanning</h3>
+<p>
+  Rather than pretending every scan is a binary 100% certitude, <code>shared/src/verdict.ts</code> and
+  <code>OnnxDetectorEngine.kt</code> map evidence into four calibrated bands:
+  <span class="pill red">AI Verified</span> (cryptographic C2PA/SynthID or explicit generator metadata),
+  <span class="pill red">Likely AI</span> (calibrated probability &ge; 0.72),
+  <span class="pill amber">Inconclusive</span> (0.35–0.72, or heavy degradation/moir&eacute; where evidence is ambiguous), and
+  <span class="pill green">Likely Real</span> (&le; 0.35).
+</p>
+<p>
+  For <strong>videos</strong> (MP4/WebM/MOV on Web, Android Gallery/Share Sheet, and browser extension feeds), clients extract
+  evenly spaced keyframes (typically 6–10 frames across the clip), run the detector per frame, and aggregate them via
+  <code>aggregateVideoVerdicts</code> (trimmed mean + peak-AI windowing + per-frame timeline scrub). This catches short AI-spliced
+  clips inside mostly real videos without having to upload giant video files.
+</p>
+
+<!-- ==================== PAGE 2-3: MODEL ARCHITECTURES ==================== -->
+<div class="page-break"></div>
+<h2><span class="sec-num">03</span>The Three Neural Models &amp; Why They Differ</h2>
+<p>
+  A common misconception is that training a small phone model on more pictures makes it slower or bigger. It doesn't.
+  Inference speed and file size depend only on the network architecture. A 13.5 MB model trained on 3,000 images and a
+  13.5 MB model trained on 50,000 images (distilled from a 3-million-image teacher) run in the exact same <code>~5 ms</code>—the
+  weights are simply much better tuned.
+</p>
+<p>
+  All three ImaCheck v2.0.0 models share one identical <strong>3-head ONNX output contract</strong> so Android, Web, Extensions,
+  and Cloud Run speak the exact same language:
+</p>
+<div class="formula">
+  Input:   input             [B, 3, H, W]  float32  (ImageNet-normalized RGB; H=W=224 local, 256 teacher)<br/>
+  Output 1: ai_logit          [B, 1]        float32  (Platt-calibrated log-odds -> sigmoid(ai_logit) = P(AI))<br/>
+  Output 2: media_type_logits [B, 5]        float32  ([photo, screenshot_ui, meme_text, art_3d_game, photo_of_screen])<br/>
+  Output 3: embedding         [B, 64]       float32  (L2-normalized unit vector for Online Head &amp; unlearning)
+</div>
+
+<h3>Why the 87.2M Cloud Teacher Catches Things Small Phone Models Miss</h3>
+<ul>
+  <li>
+    <strong>Lite (<code>MobileNetV3-Large</code> + Multi-Scale High-Pass Residual, 3.39M params, 13.55 MB):</strong>
+    Fast depthwise 3&times;3/5&times;5 convolutions paired with a custom fixed <strong>Multi-Scale High-Pass Forensic Residual branch</strong>
+    (3&times;3 and 5&times;5 Laplacian/SRM-style noise filters). That residual branch strips away normal colors and objects to expose
+    microscopic diffusion upsampling grids and noise-floor artifacts. <em>Limit:</em> small receptive field. Heavy Instagram/WhatsApp
+    recompression wipes out high-frequency noise, and top 2026 generators (Flux.2, Midjourney 7, GPT-Image-1.5) have very clean local patches.
+  </li>
+  <li>
+    <strong>Standard (<code>ConvNeXt-Tiny</code> + Multi-Scale High-Pass Residual, 28.2M params, 34.48 MB INT8):</strong>
+    8.3&times; more parameters than Lite with large 7&times;7 depthwise kernels and LayerNorm blocks, dynamically quantized to INT8
+    on <code>MatMul</code>/<code>Gemm</code> ops (shrinking 112.8 MB FP32 down to 34.5 MB with minimal accuracy drop). Much stronger on
+    mid-range structure—hands, teeth, reflections, skin pores, and bokeh—while staying 100% offline on flagship phones like the Galaxy S25.
+  </li>
+  <li>
+    <strong>Cloud Teacher (<code>SwinV2-Base</code> + merged <code>textgraphics-lora</code>, 87.2M params, 91.3 MB INT8):</strong>
+    Initialized from the OpenFake authors' <code>bendavidsteel/openfake-swinv2-base</code> checkpoint (pre-trained on <strong>3+ million OpenFake images</strong>)
+    with <code>bendavidsteel/openfake-swinv2-base-textgraphics-lora</code> merged straight into the weights (<code>W_new = W + B&middot;A</code>,
+    zero runtime LoRA overhead) specifically to stop crisp UI screenshots, Canva graphics, and memes from false-triggering as AI.
+    Its hierarchical shifted-window self-attention at <code>256&times;256</code> compares <em>distant regions across the whole image</em>—catching
+    mismatched shadows, broken perspective, and impossible lighting even after social-media compression erases microscopic noise.
+  </li>
+</ul>
+
+<div class="figure">
+  <svg viewBox="0 0 760 175" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5"/>
+      </marker>
+    </defs>
+    <!-- Teacher box -->
+    <rect x="10" y="14" width="245" height="145" rx="6" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.2"/>
+    <text x="22" y="34" font-family="JetBrains Mono" font-size="8.5" font-weight="600" fill="#3730A3">STAGE 1 · CLOUD TEACHER (FROZEN IN KD)</text>
+    <text x="22" y="53" font-family="Plus Jakarta Sans" font-size="11.5" font-weight="700" fill="#1E1B4B">SwinV2-Base + textgraphics-lora</text>
+    <text x="22" y="69" font-family="Plus Jakarta Sans" font-size="8.5" fill="#3730A3">• 3M OpenFake pretrain + 50k v2 fine-tune</text>
+    <text x="22" y="83" font-family="Plus Jakarta Sans" font-size="8.5" fill="#3730A3">• 87.2M params · 256×256 · Platt T=0.4959</text>
+    <text x="22" y="97" font-family="Plus Jakarta Sans" font-size="8.5" fill="#3730A3">• Core AUROC 0.9994 · Reddit AUROC 0.9917</text>
+    <rect x="22" y="110" width="220" height="36" rx="4" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="30" y="125" font-family="JetBrains Mono" font-size="7.7" fill="#3730A3">Soft targets per training image:</text>
+    <text x="30" y="138" font-family="JetBrains Mono" font-size="7.7" fill="#1E1B4B">ai_logit + media_type + 64-d embedding</text>
+
+    <!-- KD loss box -->
+    <line x1="255" y1="86" x2="296" y2="86" stroke="#4F46E5" stroke-width="1.5" marker-end="url(#arr2)"/>
+    <rect x="300" y="28" width="185" height="118" rx="6" fill="#FAFAFA" stroke="#D4D4D8" stroke-width="1"/>
+    <text x="311" y="47" font-family="JetBrains Mono" font-size="8.3" font-weight="600" fill="#09090B">DISTILLATION LOSS (BF16)</text>
+    <text x="311" y="65" font-family="JetBrains Mono" font-size="7.7" fill="#27272A">0.50 · Hard Label BCE</text>
+    <text x="311" y="80" font-family="JetBrains Mono" font-size="7.7" fill="#3730A3">+ 0.50 · (0.7·KL + 0.3·MSE)</text>
+    <text x="311" y="95" font-family="JetBrains Mono" font-size="7.7" fill="#27272A">+ 0.35 · MediaType CE (5-cls)</text>
+    <text x="311" y="110" font-family="JetBrains Mono" font-size="7.7" fill="#166534">+ 0.20 · CosineAlign(emb64)</text>
+    <text x="311" y="133" font-family="Plus Jakarta Sans" font-size="7.8" fill="#52525B">6 epochs · 50k OpenFake + augs</text>
+
+    <!-- Arrows to students -->
+    <line x1="485" y1="62" x2="524" y2="48" stroke="#4F46E5" stroke-width="1.4" marker-end="url(#arr2)"/>
+    <line x1="485" y1="112" x2="524" y2="124" stroke="#4F46E5" stroke-width="1.4" marker-end="url(#arr2)"/>
+
+    <!-- Standard student -->
+    <rect x="528" y="14" width="222" height="68" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-width="1"/>
+    <text x="539" y="32" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#09090B">Standard · ConvNeXt-Tiny</text>
+    <text x="539" y="47" font-family="JetBrains Mono" font-size="7.8" fill="#52525B">28.2M · 34.5 MB INT8 · 22.2 ms</text>
+    <text x="539" y="62" font-family="Plus Jakarta Sans" font-size="8.3" fill="#166534">Core AUROC 0.9351 · MT 98.7%</text>
+    <text x="539" y="74" font-family="Plus Jakarta Sans" font-size="7.6" fill="#52525B">Served via GCS /models/* proxy</text>
+
+    <!-- Lite student -->
+    <rect x="528" y="92" width="222" height="68" rx="6" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1"/>
+    <text x="539" y="110" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#14532D">Lite · MobileNetV3-Large</text>
+    <text x="539" y="125" font-family="JetBrains Mono" font-size="7.8" fill="#166534">3.39M · 13.5 MB FP32 · 5.33 ms</text>
+    <text x="539" y="140" font-family="Plus Jakarta Sans" font-size="8.3" fill="#166534">Core AUROC 0.9159 · MT 98.9%</text>
+    <text x="539" y="152" font-family="Plus Jakarta Sans" font-size="7.6" fill="#166534">Bundled offline in Android APK &amp; Web</text>
+  </svg>
+  <div class="figcaption">
+    <strong>Figure 2 — Knowledge Distillation pipeline (<code>ml/scripts/vertex_train_v2.py</code>).</strong> Instead of training small models from hard 0/1 labels alone, both students learn from the 87.2M Teacher's calibrated log-odds and 64-dim embedding geometry, transferring knowledge from 3M+ OpenFake images into 13.5 MB and 34.5 MB on-device weights.
+  </div>
+</div>
+
+<div style="break-inside: avoid; page-break-inside: avoid;">
+<h3>Verified NVIDIA L4 Benchmarks (Held-Out Unseen Generators &amp; Reddit)</h3>
+<p>
+  Every number below was measured via <code>onnxruntime</code> on <strong>2,000 strictly held-out images</strong> never seen during
+  training or calibration: 1,000 from OpenFake Core Test (including 2026 generators such as Flux.2, Midjourney 7, GPT-Image-1.5,
+  Veo 3, and Recraft v3) plus 1,000 from real-world Reddit posts. Global SHA-256 deduplication runs test-split-first so zero
+  test images can leak into training.
+</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Model (v2.0.0)</th>
+      <th>Size</th>
+      <th>Core Acc / AUROC</th>
+      <th>Reddit Acc / AUROC</th>
+      <th>Pooled Acc / AUROC</th>
+      <th>Real Spec.</th>
+      <th>5-Cls MT</th>
+      <th>CPU ms</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Teacher FP32</strong> <span class="small-muted">(archive)</span></td>
+      <td class="num">351.4 MB</td>
+      <td class="num hi">98.70% / 0.9995</td>
+      <td class="num hi">96.40% / 0.9951</td>
+      <td class="num hi">97.55% / 0.9978</td>
+      <td class="num hi">99.20%</td>
+      <td class="num">96.20%</td>
+      <td class="num">193.8</td>
+    </tr>
+    <tr>
+      <td><strong>Teacher INT8</strong> <span class="pill blue">Live Cloud</span></td>
+      <td class="num">91.3 MB</td>
+      <td class="num hi">99.10% / 0.9994</td>
+      <td class="num hi">96.20% / 0.9917</td>
+      <td class="num hi">97.65% / 0.9964</td>
+      <td class="num">97.90%</td>
+      <td class="num">94.95%</td>
+      <td class="num">143.2</td>
+    </tr>
+    <tr>
+      <td><strong>Standard INT8</strong> <span class="pill">ConvNeXt</span></td>
+      <td class="num">34.5 MB</td>
+      <td class="num">83.20% / 0.9351</td>
+      <td class="num">78.10% / 0.8785</td>
+      <td class="num">80.65% / 0.9085</td>
+      <td class="num">94.20%</td>
+      <td class="num hi">98.70%</td>
+      <td class="num">22.2</td>
+    </tr>
+    <tr>
+      <td><strong>Lite FP32</strong> <span class="pill green">Local</span></td>
+      <td class="num">13.5 MB</td>
+      <td class="num">79.80% / 0.9159</td>
+      <td class="num">75.40% / 0.8729</td>
+      <td class="num">77.60% / 0.8956</td>
+      <td class="num">93.30%</td>
+      <td class="num hi">98.90%</td>
+      <td class="num hi">5.33</td>
+    </tr>
+    <tr>
+      <td class="small-muted">Previous Lite v1.1.0 (3k)</td>
+      <td class="num small-muted">13.6 MB</td>
+      <td class="num small-muted">81.5% / 0.8698*</td>
+      <td class="num small-muted">—</td>
+      <td class="num small-muted">79.0% / 0.8614*</td>
+      <td class="num small-muted">90.67%</td>
+      <td class="num small-muted">98.33%</td>
+      <td class="num small-muted">7.06</td>
+    </tr>
+  </tbody>
+</table>
+<p class="small-muted" style="margin-top: -6pt;">
+  * v1.1.0 was evaluated on a smaller N=200–300 in-distribution OpenFake split; v2.0.0 Lite also reached <strong>89.85% val accuracy / 0.9580 AUROC</strong> (Standard: <strong>92.45% / 0.9734 AUROC</strong>) on the 2,000-image in-distribution validation split before zero-shot testing on unseen 2026 generators &amp; Reddit.
+</p>
+</div>
+
+<!-- ==================== SECTION 4: MULTI-CROP TILING ==================== -->
+<h2><span class="sec-num">04</span>Native-Resolution Multi-Crop Tiling</h2>
+<p>
+  Neural networks need fixed-size input tensors (<code>224&times;224</code> or <code>256&times;256</code>) for two reasons:
+  SwinV2's shifted attention windows are built on a fixed 256&times;256 grid, and feeding a raw 12 MP phone photo
+  (<code>4000&times;3000</code>) straight through a Vision Transformer would blow past 24 GB of VRAM and take seconds on a phone.
+</p>
+<p>
+  The catch is that blindly squashing a 12 MP photo or a vertical <code>9:16</code> screenshot into one tiny 224&times;224 square
+  destroys microscopic diffusion artifacts, erases camera sensor grain, and warps aspect ratios. ImaCheck avoids that by combining
+  an <strong>aspect-preserving global view</strong> with <strong>un-resized 1:1 original-pixel patches</strong>:
+</p>
+
+<div class="figure">
+  <svg viewBox="0 0 760 178" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#52525B"/>
+      </marker>
+    </defs>
+    <!-- Original photo -->
+    <rect x="12" y="10" width="204" height="142" rx="4" fill="#F4F4F5" stroke="#18181B" stroke-width="1.2"/>
+    <text x="20" y="25" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#18181B">ORIGINAL (e.g. 4000×3000)</text>
+    <!-- Blank sky region -->
+    <rect x="20" y="32" width="188" height="22" rx="2" fill="#E4E4E7" stroke="#D4D4D8" stroke-dasharray="3,2"/>
+    <text x="28" y="46" font-family="Plus Jakarta Sans" font-size="7.5" fill="#71717A">Low-energy sky/border (skipped)</text>
+    <!-- Global square dashed -->
+    <rect x="34" y="58" width="160" height="86" fill="none" stroke="#4F46E5" stroke-width="1.3" stroke-dasharray="4,2"/>
+    <text x="40" y="138" font-family="JetBrains Mono" font-size="7" fill="#4F46E5">View 0: Aspect-preserved center</text>
+    <!-- Native 1:1 crops -->
+    <rect x="24" y="74" width="38" height="38" fill="#DCFCE7" fill-opacity="0.75" stroke="#16A34A" stroke-width="1.3"/>
+    <text x="35" y="96" font-family="JetBrains Mono" font-size="7.5" font-weight="700" fill="#14532D">1:1</text>
+    <rect x="92" y="70" width="38" height="38" fill="#DCFCE7" fill-opacity="0.75" stroke="#16A34A" stroke-width="1.3"/>
+    <text x="103" y="92" font-family="JetBrains Mono" font-size="7.5" font-weight="700" fill="#14532D">1:1</text>
+    <rect x="158" y="78" width="38" height="38" fill="#DCFCE7" fill-opacity="0.75" stroke="#16A34A" stroke-width="1.3"/>
+    <text x="169" y="100" font-family="JetBrains Mono" font-size="7.5" font-weight="700" fill="#14532D">1:1</text>
+    <text x="14" y="167" font-family="Plus Jakarta Sans" font-size="7.8" fill="#52525B">Ranked by pixel gradient + variance; IoU ≤ 0.25</text>
+
+    <!-- Arrows -->
+    <line x1="216" y1="54" x2="262" y2="54" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr3)"/>
+    <line x1="216" y1="110" x2="262" y2="110" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr3)"/>
+
+    <!-- Views -->
+    <rect x="266" y="20" width="184" height="58" rx="5" fill="#EEF2FF" stroke="#A5B4FC"/>
+    <text x="276" y="37" font-family="Plus Jakarta Sans" font-size="9.5" font-weight="700" fill="#1E1B4B">View 0 — Global Context</text>
+    <text x="276" y="51" font-family="Plus Jakarta Sans" font-size="8" fill="#3730A3">Center square (no stretching).</text>
+    <text x="276" y="64" font-family="Plus Jakarta Sans" font-size="8" fill="#3730A3">Sees shadows, layout, UI frames.</text>
+
+    <rect x="266" y="88" width="184" height="62" rx="5" fill="#F0FDF4" stroke="#86EFAC"/>
+    <text x="276" y="105" font-family="Plus Jakarta Sans" font-size="9.5" font-weight="700" fill="#14532D">Views 1..N — Native 1:1 Patches</text>
+    <text x="276" y="119" font-family="Plus Jakarta Sans" font-size="8" fill="#166534">Zero downscaling (exact raw pixels).</text>
+    <text x="276" y="132" font-family="Plus Jakarta Sans" font-size="8" fill="#166534">Preserves diffusion &amp; sensor grain.</text>
+    <text x="276" y="144" font-family="JetBrains Mono" font-size="7.3" fill="#166534">Cloud: up to 4 · Local manual: 2</text>
+
+    <!-- Arrows to fusion -->
+    <line x1="450" y1="54" x2="496" y2="76" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr3)"/>
+    <line x1="450" y1="118" x2="496" y2="96" stroke="#52525B" stroke-width="1.2" marker-end="url(#arr3)"/>
+
+    <!-- Fusion -->
+    <rect x="500" y="24" width="248" height="124" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-width="1.2"/>
+    <text x="512" y="44" font-family="JetBrains Mono" font-size="8.5" font-weight="600" fill="#09090B">MULTI-CROP FUSION</text>
+    <text x="512" y="64" font-family="JetBrains Mono" font-size="7.8" fill="#18181B">ai_logit = 0.45·global</text>
+    <text x="512" y="77" font-family="JetBrains Mono" font-size="7.8" fill="#166534">         + 0.55·mean(native_i)</text>
+    <text x="512" y="97" font-family="JetBrains Mono" font-size="7.8" fill="#18181B">mt_logit = 0.60·global</text>
+    <text x="512" y="110" font-family="JetBrains Mono" font-size="7.8" fill="#3730A3">         + 0.40·mean(native_i)</text>
+    <text x="512" y="130" font-family="JetBrains Mono" font-size="7.8" fill="#52525B">emb64    = L2Norm(mean(emb_i))</text>
+  </svg>
+  <div class="figcaption">
+    <strong>Figure 3 — Native-Resolution Multi-Crop Tiling.</strong> Images larger than <code>1.15 × inputSize</code> are scored on a tiny grayscale proxy to skip flat sky/margins, then sliced at true 1:1 resolution with non-overlapping spacing (IoU &le; 0.25).
+  </div>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Surface &amp; Mode</th>
+      <th>Crops Run</th>
+      <th>Why This Budget</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Cloud Deep Check</strong> (<code>POST /api/deep-check</code>)</td>
+      <td class="num">5 crops (1 global + 4 native 1:1)</td>
+      <td>Maximum accuracy on arbitrary 9:16, 16:9, or 12 MP uploads via 256&times;256 SwinV2-Base.</td>
+    </tr>
+    <tr>
+      <td><strong>Android &amp; Web Manual Checks</strong> (Gallery, Camera, Share, Quick Tile)</td>
+      <td class="num">3 crops (1 global + 2 native 1:1)</td>
+      <td>Keeps scans under ~30 ms on Galaxy S25 while still inspecting true un-resized pixels.</td>
+    </tr>
+    <tr>
+      <td><strong>Live Continuous Overlay &amp; Video Keyframes</strong></td>
+      <td class="num">1–2 crops (aspect-preserved)</td>
+      <td>Protects phone battery while scrolling and keeps multi-frame video checks snappy.</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- ==================== SECTION 5: CONTINUAL LEARNING ==================== -->
+<h2><span class="sec-num">05</span>Continuous Learning, Exact Unlearning &amp; Trust Tiers</h2>
+<p>
+  New AI image generators appear every few weeks, so a static model goes stale fast. On the other hand, blindly retraining a
+  neural network on unvetted user uploads is a disaster: a troll can poison it, and once a bad photo is baked into weights,
+  GDPR "right to erasure" becomes painful. ImaCheck splits learning into a <strong>3-stage loop</strong> guarded by explicit user trust tiers.
+</p>
+
+<div class="figure">
+  <svg viewBox="0 0 760 165" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#52525B"/>
+      </marker>
+    </defs>
+    <!-- Stage 1 -->
+    <rect x="8" y="14" width="232" height="138" rx="6" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1.2"/>
+    <text x="19" y="33" font-family="JetBrains Mono" font-size="8.2" font-weight="600" fill="#166534">STAGE 1 · LIVE NOW (MILLISECONDS)</text>
+    <text x="19" y="51" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#14532D">Analytic Online Head</text>
+    <text x="19" y="67" font-family="Plus Jakarta Sans" font-size="8.1" fill="#166534">• RLS Ridge + Cosine k-NN on 64-d emb</text>
+    <text x="19" y="80" font-family="Plus Jakarta Sans" font-size="8.1" fill="#166534">• Persisted in Firestore (imacheck-db)</text>
+    <text x="19" y="93" font-family="Plus Jakarta Sans" font-size="8.1" fill="#166534">• Zero GPU cost per new label</text>
+    <rect x="19" y="106" width="210" height="36" rx="4" fill="#FFFFFF" stroke="#BBF7D0"/>
+    <text x="27" y="121" font-family="Plus Jakarta Sans" font-size="8" font-weight="700" fill="#991B1B">Exact Unlearning (Sherman-Morrison)</text>
+    <text x="27" y="134" font-family="Plus Jakarta Sans" font-size="7.6" fill="#52525B">"Deny &amp; Unlearn" subtracts sample in &lt;1ms</text>
+
+    <line x1="240" y1="83" x2="266" y2="83" stroke="#52525B" stroke-width="1.3" marker-end="url(#arr4)"/>
+
+    <!-- Stage 2 -->
+    <rect x="270" y="14" width="232" height="138" rx="6" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.2"/>
+    <text x="281" y="33" font-family="JetBrains Mono" font-size="8.2" font-weight="600" fill="#3730A3">STAGE 2 · EVERY 250–500 PICS</text>
+    <text x="281" y="51" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#1E1B4B">Teacher LoRA Consolidation</text>
+    <text x="281" y="67" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3730A3">• Mix GCS submissions + 50k replay tar</text>
+    <text x="281" y="80" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3730A3">• Train LoRA → merge W_new = W + B·A</text>
+    <text x="281" y="93" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3730A3">• Zero adapter stacking bloat</text>
+    <rect x="281" y="106" width="210" height="36" rx="4" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="289" y="121" font-family="Plus Jakarta Sans" font-size="8" font-weight="700" fill="#1E1B4B">6-Metric RegressionGate + Checkpoints</text>
+    <text x="289" y="134" font-family="Plus Jakarta Sans" font-size="7.6" fill="#52525B">Blocks deploy if AUROC or Real Spec drops</text>
+
+    <line x1="502" y1="83" x2="528" y2="83" stroke="#52525B" stroke-width="1.3" marker-end="url(#arr4)"/>
+
+    <!-- Stage 3 -->
+    <rect x="532" y="14" width="220" height="138" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-width="1.2"/>
+    <text x="543" y="33" font-family="JetBrains Mono" font-size="8.2" font-weight="600" fill="#52525B">STAGE 3 · WARM-START KD</text>
+    <text x="543" y="51" font-family="Plus Jakarta Sans" font-size="10.5" font-weight="700" fill="#09090B">Student Re-Distillation</text>
+    <text x="543" y="67" font-family="Plus Jakarta Sans" font-size="8.1" fill="#27272A">• Warm-start Lite &amp; Standard from v2.0</text>
+    <text x="543" y="80" font-family="Plus Jakarta Sans" font-size="8.1" fill="#27272A">• 2–3 fast L4 epochs (~15–20 min)</text>
+    <text x="543" y="93" font-family="Plus Jakarta Sans" font-size="8.1" fill="#27272A">• Publish v2.x to GCS + manifest.json</text>
+    <rect x="543" y="106" width="198" height="36" rx="4" fill="#F4F4F5" stroke="#D4D4D8"/>
+    <text x="551" y="121" font-family="Plus Jakarta Sans" font-size="8" font-weight="700" fill="#09090B">Anti-Spam Client Update Policy</text>
+    <text x="551" y="134" font-family="Plus Jakarta Sans" font-size="7.6" fill="#52525B">Prompts only after ≥5 updates or ≥12h</text>
+  </svg>
+  <div class="figcaption">
+    <strong>Figure 4 — Three-stage continual learning lifecycle.</strong> Stage 1 is live in production today on Cloud Run (persisted across redeploys in Firestore). Stages 2–3 consolidate approved batches into permanent weights with immutable checkpoint manifests so GDPR erasure can always rebuild cleanly from the last uncontaminated checkpoint.
+  </div>
+</div>
+
+<h3>User Trust Tiers &amp; Full-Resolution Admin Moderation</h3>
+<p>
+  Every signed-in user belongs to one of four roles controlled from both <strong>Web <code>/admin</code></strong> and the
+  <strong>Native Android Admin tab</strong> (which unlocks automatically only when signed in with an admin account):
+</p>
+<table>
+  <thead>
+    <tr>
+      <th>Tier Label</th>
+      <th>Stored Role</th>
+      <th>What Happens When They Contribute a Labeled Image</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Standard</strong></td>
+      <td><code>user</code></td>
+      <td>Can scan images &amp; videos; cannot submit training labels until approved by an admin.</td>
+    </tr>
+    <tr>
+      <td><strong>Needs Review</strong></td>
+      <td><code>contributor</code></td>
+      <td>Submissions go to the <code>pending</code> moderation queue. Nothing touches the live model until an admin clicks <strong>Approve</strong>.</td>
+    </tr>
+    <tr>
+      <td><strong>Auto-Approve</strong></td>
+      <td><code>core_trusted</code></td>
+      <td>Submissions apply to the live Analytic Online Head immediately, and appear in the Admin audit feed so you can retroactively <strong>Deny &amp; Unlearn</strong>.</td>
+    </tr>
+    <tr>
+      <td><strong>Admin</strong></td>
+      <td><code>admin</code></td>
+      <td>Auto-approved submissions + full analytics (daily/monthly rates, AI/Real split), user tier switching, rate-limiting, banning, and full-res image inspection.</td>
+    </tr>
+  </tbody>
+</table>
+<p>
+  When a photo is contributed, the backend strips EXIF/GPS metadata, saves a clean full-resolution JPEG (&le; 2048px, quality 92)
+  to GCS (<code>submissions/{id}.jpg</code>), and stores a 160px thumbnail in Firestore. Tapping any thumbnail in Android or Web Admin
+  opens a full-screen <strong>pinch-to-zoom Lightbox</strong> backed by Admin-only <code>GET /api/admin/submissions/:id/image</code>, so you
+  can zoom in on hands, text, and lighting before hitting <strong>Approve</strong> or <strong>Deny &amp; Unlearn</strong>.
+</p>
+
+<!-- ==================== SECTION 6: INFRASTRUCTURE & TRAINING ==================== -->
+<div class="page-break"></div>
+<h2><span class="sec-num">06</span>Training Pipeline &amp; Cloud Infrastructure</h2>
+<p>
+  The whole point of the storage design was handling a <strong>3 TB dataset</strong> (<code>ComplexDataLab/OpenFake</code>,
+  608 Parquet shards on Hugging Face) without owning 3 TB of local disk.
+</p>
+
+<h3>How the L4 GPU Training Job Works (<code>ml/scripts/vertex_train_v2.py</code>)</h3>
+<ol>
+  <li><strong>Why Cloud Run Jobs NVIDIA L4:</strong> Standard Compute Engine VMs hit a project-level <code>GPUS_ALL_REGIONS = 0</code> quota cap, and Vertex AI custom-job GPU quotas were similarly capped at zero. Cloud Run Jobs (with <code>run.googleapis.com/launch-stage: BETA</code> in <code>ml/scripts/cloudrun_job_v2.yaml</code>) provides serverless <strong>1&times; NVIDIA L4 (24 GB VRAM, BF16), 8 vCPU, 32 GiB RAM</strong> with up to 6-hour timeout and automatic shutdown at <code>exit(0)</code>—zero idle billing.</li>
+  <li><strong>Streaming 3 TB in &lt; 15 GB of scratch space:</strong> The trainer lists Parquet shards via the Hugging Face Tree API, downloads <em>one</em> ~5 GB shard at a time, decodes batches across 6 threads (Pillow releases Python's GIL, cutting shard time from 7.4 min to 3.0 min), deduplicates globally by SHA-256 test-split-first, saves 256&times;256 JPEGs, and deletes the raw shard inside a <code>finally:</code> block before pulling the next one.</li>
+  <li><strong>Permanent GCS dataset cache:</strong> Once the 54,000 images (50k train, 2k val, 2k core+reddit test) finish streaming, they are packed into an uncompressed <code>1.18 GiB</code> tarball at <code>gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_50k_v2.tar</code>. Future consolidation or ablation runs restore all 54,000 images in ~10 seconds instead of re-streaming.</li>
+  <li><strong>Fail-fast preflight:</strong> Before downloading a single shard, the script blocks the preinstalled Vertex container's <code>torch_xla</code> module (which otherwise aborts spawned CUDA workers with <code>$PJRT_DEVICE is not set</code>), switches DataLoaders to <code>spawn</code>, executes a dummy BF16 CUDA forward/backward step, and writes <code>preflight.json</code> to GCS—catching container or IAM issues in 7.8 seconds instead of 2 hours.</li>
+</ol>
+
+<h3>Production Cloud Run Engineering (<code>imacheck</code> in <code>europe-west1</code>)</h3>
+<div class="cols-2">
+  <div class="card">
+    <div class="card-title">Staying Under the 250 MiB Source Upload Limit</div>
+    <p>
+      Cloud Run source deploys (<code>--no-build --base-image=nodejs22 --run-upload</code>) cap uploads at 250 MiB.
+      <code>.gcloudignore</code> excludes non-Linux-x64 ONNX Runtime binaries and dev tooling, and the 91.3 MB Cloud Teacher
+      plus 34.5 MB Standard model live in GCS rather than inside the source archive:
+    </p>
+    <ul>
+      <li>Cloud Teacher downloads atomically into <code>/tmp/imacheck-teacher.onnx</code> via ADC on cold start.</li>
+      <li><code>GET /models/:file</code> serves local files first, then streams large models like <code>imacheck-standard-v2.0.0.onnx</code> directly from GCS with immutable cache headers.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title">Avoiding Cold-Start CPU Starvation</div>
+    <p>
+      Cloud Run throttles CPU to near-zero between HTTP requests. An un-awaited background GCS download stalls as soon as
+      <code>app.listen(8080)</code> finishes.
+    </p>
+    <p>
+      Fix in <code>backend/onnxEngine.js</code>: the server starts accepting traffic immediately (&lt; 2s), and the first
+      <code>POST /api/deep-check</code> (or <code>GET /api/health?warmup=1</code>) awaits <code>waitForTeacherReady(25s)</code>.
+      That keeps both vCPUs 100% active for ~4 seconds while the 91 MB Teacher loads, and every request afterward hits hot RAM.
+    </p>
+  </div>
+</div>
+
+<!-- ==================== SECTION 7: CLIENTS & ANDROID ENGINEERING ==================== -->
+<div class="page-break"></div>
+<h2><span class="sec-num">07</span>Android, Web PWA &amp; Browser Extensions</h2>
+
+<h3>Android App Engineering (Kotlin + Jetpack Compose, Tested on Galaxy S25)</h3>
+<p>
+  Android 14/15 imposes strict OS rules on screen capture, camera sensor rotation, and APK upgrades. Most of our real-world
+  device iterations went into solving those cleanly:
+</p>
+<ul>
+  <li>
+    <strong>Two Gradle Product Flavors (<code>direct</code> vs. <code>playStore</code>):</strong>
+    Android 14/15's <code>MediaProjection</code> refuses to save consent—forcing a <em>"Share your screen?"</em> popup every single time
+    and pinning a sharing pill in the status bar. Our <code>direct</code> GitHub APK flavor solves this with a privacy-restricted
+    <code>ImaCheckAccessibilityService</code> (<code>canTakeScreenshot="true"</code>, <code>canRetrieveWindowContent="false"</code>—it
+    never reads passwords or text fields) plus <code>TYPE_ACCESSIBILITY_OVERLAY</code>. Enable it once and you get zero popups, zero
+    status-bar sharing pill, and instant RAM-only screen capture. Meanwhile, the <code>playStore</code> flavor compiles with
+    <strong>zero</strong> <code>AccessibilityService</code> declarations (verified via <code>aapt2</code>).
+  </li>
+  <li>
+    <strong>Quick Settings "Scan Screen" Tile:</strong> Pulling down Samsung Quick Settings and tapping <em>Scan Screen</em> collapses
+    the shade, waits <code>450 ms</code> so it never photographs the notification panel, grabs one frame straight into RAM (nothing saved
+    to your Gallery), runs 3-crop ONNX, recycles the bitmap immediately, and shows a 6-second floating verdict pill—0% idle battery.
+  </li>
+  <li>
+    <strong>Camera Auto-Frame Tracking &amp; Exact Cropping:</strong> Phone camera sensors output raw landscape frames with
+    <code>rotationDegrees = 90</code>, and CameraX's <code>PreviewView</code> center-crops 4:3 sensors onto tall 20:9 displays.
+    <code>CameraScanScreen.kt</code> now rotates captured frames upright, maps viewport coordinates accurately through the
+    <code>FILL_CENTER</code> inverse transform, and runs a pure-Kotlin CameraX <code>ImageAnalysis</code> tracker
+    (<code>AutoRectDetector.kt</code>) at ~10 Hz directly on the Y-luminance plane (Sobel edges + trimmed line-fit + EMA smoothing)
+    so the 4 corners glide onto posters, screens, and frames in real time and immediately yield the instant your finger drags a handle.
+  </li>
+  <li>
+    <strong>1-Tap Google Sign-In &amp; Seamless In-Place Updates:</strong> Tapping <em>Sign in with Google</em> opens
+    <code>/settings?app_connect=android</code>, which mints a SHA-256-hashed revocable <code>imk_...</code> device token and redirects
+    back to <code>imacheck://connect?token=...</code>—no manual copying, and no Firebase SHA-1 keystore crashes across CI builds.
+    Every GitHub Actions release signs with a deterministic debug keystore (<code>android/app/imacheck-debug.keystore</code>) so the
+    in-app <strong>Stable / Beta</strong> updater upgrades cleanly in place without uninstalling.
+  </li>
+</ul>
+
+<div class="cols-2">
+  <div class="card">
+    <div class="card-title">Web PWA (<code>web/</code>)</div>
+    <ul>
+      <li>Radically minimal Squoosh/Apple-style UI (idle landing page kept under 25 words; technical details collapsed by default).</li>
+      <li>Self-hosted <code>Plus Jakarta Sans</code> &amp; <code>JetBrains Mono</code> (zero external Google Fonts CDN requests for EU GDPR/CNIL compliance).</li>
+      <li><code>onnxruntime-web</code> with Cache API storage for both Lite &amp; Standard tiers, 3-crop native-res scanning, video keyframe scrubber, and dynamic <code>/apps</code> direct downloads via cached <code>/api/releases/latest</code>.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title">Chrome &amp; Firefox MV3 Extensions (<code>extension/</code>)</div>
+    <ul>
+      <li>Single TypeScript codebase producing deterministic <code>dist/chrome/</code> and <code>dist/firefox/</code> MV3 bundles.</li>
+      <li>Hover/in-feed scanning for images and <code>&lt;video&gt;</code> elements with aspect-preserving center crops and dynamic manifest <code>inputSize</code>.</li>
+      <li>Connects via personal <code>imk_...</code> token for 1-click <strong>Contribute: Real | AI</strong> tagging with automatic domain metadata.</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ==================== SECTION 8: SECURITY, PRIVACY & REPO ==================== -->
+<div class="page-break"></div>
+<h2><span class="sec-num">08</span>Security, Privacy &amp; Real Bugs We Hit</h2>
+<p>
+  Building a detector that touches user photos requires strict privacy boundaries, not just nice copy on a legal page:
+</p>
+<ul>
+  <li><strong>Ephemeral RAM Deep Checks:</strong> Images sent to <code>/api/deep-check</code> are never written to disk or GCS; they exist only in memory during the request. Explicit <code>consentConfirmed: true</code> is enforced server-side (HTTP 400 otherwise).</li>
+  <li><strong>EXIF &amp; GPS Stripping:</strong> Every contributed image passes through <code>stripSensitiveMetadata()</code> (removing GPS coordinates, device serials, and camera EXIF) before hashing, saving to GCS, or creating thumbnails.</li>
+  <li><strong>Token &amp; Firestore Hardening:</strong> Personal device tokens (<code>imk_&lt;32-byte random&gt;</code>) are never stored raw—only <code>sha256(token)</code> is persisted in <code>device_tokens/{hash}</code>. <code>firestore.rules</code> is default-deny on all server-managed collections and passed an independent security audit (5/5, zero findings).</li>
+  <li><strong>GDPR Export &amp; Art. 17 Deletion:</strong> <code>GET /api/gdpr/export</code> returns a user's full JSON record; <code>DELETE /api/gdpr/account</code> deletes their profile, device tokens, Firestore submissions, GCS full-res submission JPEGs, and immediately unlearns every applied sample from the live Online Head.</li>
+  <li><strong>Licensing &amp; Attribution:</strong> Models trained on <code>ComplexDataLab/OpenFake</code> carry OpenFake's <code>CC-BY-NC-4.0</code> non-commercial dataset attribution on <code>/legal</code>, in Android Settings, and in <code>LICENSE</code>.</li>
+</ul>
+
+<div class="callout warn">
+  <div class="callout-title">Real Engineering Failure Modes Caught &amp; Fixed During Build</div>
+  <p>
+    <strong>1. <code>transformers 5.x</code> vs. PyTorch 2.3:</strong> Unpinned <code>pip install transformers</code> silently disabled PyTorch on the CUDA 2.3 container, which would have skipped the 3M-image OpenFake Teacher checkpoint. Fixed by pinning <code>transformers&lt;4.50</code> &amp; <code>peft&lt;0.15</code> and asserting GPU import at boot.<br/>
+    <strong>2. <code>torch_xla</code> SIGSEGV after 2.5h:</strong> Preinstalled <code>torch_xla</code> aborted spawned DataLoader workers with <code>$PJRT_DEVICE is not set</code>. Fixed with a module-top <code>sys.meta_path</code> blocker, <code>spawn</code> context, and a 7.8s fail-fast preflight.<br/>
+    <strong>3. Android <code>multipart/form-data</code> vs. JSON:</strong> <code>DeepCheckClient</code> originally sent multipart bodies to a JSON endpoint, causing HTTP 400 silent fallbacks. Fixed to exact JSON + auto-downscale &gt;3.5 MB photos + live status spinner.<br/>
+    <strong>4. Ephemeral CI debug keystores:</strong> Each GitHub Actions run generated a random signing key, breaking in-place Android upgrades (<em>"App not installed"</em>). Fixed by pinning <code>android/app/imacheck-debug.keystore</code>.
+  </p>
+</div>
+
+<div class="page-break"></div>
+<h2><span class="sec-num">09</span>Repository Map, Tests &amp; Self-Hosting</h2>
+<p>
+  Everything lives in one clean monorepo (<code>github.com/Androtim/ImaCheck</code>) designed to be split into separate repos later
+  if needed, plus a full Docker Compose self-hosting stack so anyone can run their own private instance.
+</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Directory</th>
+      <th>Responsibility</th>
+      <th>Verified Test Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>shared/</code></td>
+      <td><code>@imacheck/core</code>: binary C2PA/PNG/XMP/EXIF parser, EXIF stripper, 4-state verdict engine, video aggregation, pure-TS Analytic RLS/k-NN head.</td>
+      <td class="num hi">19 / 19 passed (bun)</td>
+    </tr>
+    <tr>
+      <td><code>backend/</code> &amp; <code>server.js</code></td>
+      <td>Express API, Firebase Admin + <code>imk_</code> auth, 5-crop ONNX Teacher/Lite engine, GCS model &amp; submission proxy, GDPR &amp; Admin routes, Docker self-host.</td>
+      <td class="num hi">12 / 12 passed (node)</td>
+    </tr>
+    <tr>
+      <td><code>ml/</code></td>
+      <td>PyTorch multi-head architectures, LoRA continual merge &amp; 6-metric <code>RegressionGate</code>, Colab notebooks, Cloud Run L4 training script (<code>vertex_train_v2.py</code>).</td>
+      <td class="num hi">26 / 26 passed (pytest)</td>
+    </tr>
+    <tr>
+      <td><code>web/</code></td>
+      <td>Minimal React + Vite PWA, <code>onnxruntime-web</code> 3-crop scanner, Video timeline, Camera cropper, <code>/apps</code>, <code>/contribute</code>, <code>/admin</code> lightbox, <code>/legal</code>.</td>
+      <td class="num hi">tsc + vite build OK</td>
+    </tr>
+    <tr>
+      <td><code>extension/</code></td>
+      <td>Universal Chrome &amp; Firefox MV3 extension with feed overlay, aspect-preserving crop, video sampler, and 1-click Contribute.</td>
+      <td class="num hi">Chrome + Firefox OK</td>
+    </tr>
+    <tr>
+      <td><code>android/</code></td>
+      <td>Native Kotlin/Compose app (<code>direct</code> &amp; <code>playStore</code> flavors), CameraX auto-frame tracker, Quick Settings tile, silent capture, Mobile Admin, in-app updater.</td>
+      <td class="num hi">35 / 35 × 2 flavors</td>
+    </tr>
+    <tr>
+      <td><code>docs/</code></td>
+      <td>Portable agent &amp; engineer handoff logs: <code>ARCHITECTURE.md</code>, <code>DECISIONS.md</code> (ADRs 001–015), <code>PROGRESS_LOG.md</code>, <code>HANDOFF.md</code>, and this guide.</td>
+      <td class="num">Synced to main</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout good">
+  <div class="callout-title">Quick Self-Hosting &amp; Local Resume</div>
+  <p>
+    To run your own private server with Docker: <code>cd backend/self-host &amp;&amp; cp ../../.env.example .env &amp;&amp; docker compose up --build</code>.
+    To resume development on a local machine later, clone <code>https://github.com/Androtim/ImaCheck</code> and point your local agent at
+    <code>docs/HANDOFF.md</code>—it carries the full live GCP project state, GCS paths, test commands, and architectural decisions.
+  </p>
+</div>
+
+</body>
+</html>
