@@ -27,8 +27,8 @@ function renderSiteRules(settings: ImaCheckSettings): void {
 
   if (entries.length === 0) {
     const empty = document.createElement('li');
-    empty.className = 'hint';
-    empty.textContent = 'No per-site overrides configured yet.';
+    empty.className = 'site-item-empty';
+    empty.textContent = 'No per-site overrides';
     list.append(empty);
     return;
   }
@@ -38,11 +38,11 @@ function renderSiteRules(settings: ImaCheckSettings): void {
     li.className = 'site-item';
 
     const label = document.createElement('span');
-    label.textContent = `${host} — ${enabled ? 'Enabled' : 'Disabled'}`;
+    label.textContent = `${host} · ${enabled ? 'On' : 'Off'}`;
 
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
-    removeBtn.className = 'btn-outline';
+    removeBtn.className = 'pill-btn secondary';
     removeBtn.textContent = 'Remove';
     removeBtn.addEventListener('click', async () => {
       const latest = await getSettings();
@@ -93,12 +93,12 @@ async function initOptions(): Promise<void> {
   if (tierRadio) tierRadio.checked = true;
 
   modelStatus.textContent = settings.installedModelVersion
-    ? `Installed: ${settings.installedModelFilename ?? `ONNX ${settings.installedModelTier ?? settings.modelTier}`} v${settings.installedModelVersion}${settings.installedModelSha256 ? ` (${settings.installedModelSha256.slice(0, 10)}…)` : ''}`
-    : 'Using built-in zero-dependency Canvas 2D forensic + C2PA/PNG checker.';
+    ? `${settings.installedModelFilename ?? settings.modelTier} v${settings.installedModelVersion}`
+    : 'Built-in forensic + C2PA';
 
   if (shouldShowSmartUpdateBanner(settings) && settings.latestManifest) {
     smartBanner.hidden = false;
-    smartBannerMsg.textContent = `Version ${settings.latestManifest.latestVersion} (${settings.latestManifest.updatesBehind} updates behind). ${settings.latestManifest.releaseNotes}`;
+    smartBannerMsg.textContent = `Model v${settings.latestManifest.latestVersion} available`;
   }
 
   renderSiteRules(settings);
@@ -118,10 +118,10 @@ async function initOptions(): Promise<void> {
       deepCheckServerUrl: serverUrl.value.trim(),
       contributeUrl: contributeUrl.value.trim(),
     });
-    saveStatus.textContent = 'Settings saved.';
+    saveStatus.textContent = 'Saved';
     window.setTimeout(() => {
       saveStatus.textContent = '';
-    }, 2500);
+    }, 2000);
   });
 
   const handleModelUpdate = async () => {
@@ -137,7 +137,7 @@ async function initOptions(): Promise<void> {
 
     checkDownloadBtn.disabled = true;
     bannerDownloadBtn.disabled = true;
-    modelStatus.textContent = 'Checking model manifest…';
+    modelStatus.textContent = 'Checking…';
 
     const manifestResp = await sendRuntimeMessage<ModelManifestInfo | null>({
       type: 'CHECK_MODEL_MANIFEST',
@@ -145,14 +145,13 @@ async function initOptions(): Promise<void> {
     });
 
     if (!manifestResp.ok || !manifestResp.data) {
-      modelStatus.textContent =
-        'Manifest unreachable offline. Built-in Canvas 2D forensic + C2PA engine remains active.';
+      modelStatus.textContent = 'Offline — built-in scorer active';
       checkDownloadBtn.disabled = false;
       bannerDownloadBtn.disabled = false;
       return;
     }
 
-    modelStatus.textContent = `Downloading ${selectedTier} ONNX v${manifestResp.data.latestVersion}…`;
+    modelStatus.textContent = `Downloading v${manifestResp.data.latestVersion}…`;
     const dlResp = await sendRuntimeMessage<{
       version: string;
       tier: ModelTier;
@@ -161,7 +160,7 @@ async function initOptions(): Promise<void> {
     }>({ type: 'DOWNLOAD_MODEL', tier: selectedTier });
 
     if (dlResp.ok) {
-      modelStatus.textContent = `Installed: ${dlResp.data.filename} v${dlResp.data.version} (sha256:${dlResp.data.sha256.slice(0, 10)}…)`;
+      modelStatus.textContent = `${dlResp.data.filename} v${dlResp.data.version}`;
       smartBanner.hidden = true;
     } else {
       modelStatus.textContent = dlResp.error;
@@ -190,8 +189,7 @@ async function initOptions(): Promise<void> {
       installedModelFilename: null,
       installedModelSha256: null,
     });
-    modelStatus.textContent =
-      'Cleared cached ONNX weights. Reverted to built-in forensic scorer.';
+    modelStatus.textContent = 'Built-in forensic + C2PA';
   });
 
   siteRuleForm.addEventListener('submit', async (e) => {

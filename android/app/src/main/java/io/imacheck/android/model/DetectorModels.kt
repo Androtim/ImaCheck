@@ -21,7 +21,7 @@ enum class ModelTier(
     val fileName: String,
     val approxSizeMb: Int,
 ) {
-    LITE("lite", "Lite (4.2 MB)", "imacheck_lite.onnx", 4),
+    LITE("lite", "Lite (12.9 MB)", "imacheck_lite.onnx", 13),
     STANDARD("standard", "Standard (~32 MB)", "imacheck_standard.onnx", 32),
 }
 
@@ -125,11 +125,11 @@ data class AppPreferences(
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
 ) {
     companion object {
-        const val BUNDLED_MODEL_VERSION = "1.0.0"
+        const val BUNDLED_MODEL_VERSION = "1.1.0"
         const val DEFAULT_DEEP_CHECK_URL =
-            "https://imacheck-855271205467.europe-west1.run.app/api/deep-check"
+            "https://imacheck-app.cloud.run/api/deep-check"
         const val DEFAULT_MODEL_MANIFEST_URL =
-            "https://imacheck-855271205467.europe-west1.run.app/api/models/manifest"
+            "https://imacheck-app.cloud.run/api/models/manifest"
 
         val DEFAULT_ALLOWED_PACKAGES = setOf(
             "com.instagram.android",

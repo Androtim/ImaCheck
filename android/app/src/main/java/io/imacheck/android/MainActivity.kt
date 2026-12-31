@@ -6,6 +6,7 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -17,9 +18,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,32 +32,35 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +69,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
@@ -71,8 +81,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.imacheck.android.camera.CameraScanScreen
-import io.imacheck.android.camera.VerdictSummaryCard
-import io.imacheck.android.camera.VideoScanResultCard
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.model.ModelManifestInfo
 import io.imacheck.android.model.ModelTier
@@ -80,18 +88,29 @@ import io.imacheck.android.model.ScanMode
 import io.imacheck.android.model.VerdictResult
 import io.imacheck.android.model.VideoScanResult
 import io.imacheck.android.overlay.FloatingOverlayService
+import io.imacheck.android.ui.components.MinimalVerdictView
 import io.imacheck.android.ui.theme.ImaCheckTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-sealed class Dest(val route: String, val label: String, val icon: ImageVector) {
-    data object Scan : Dest("scan", "Scan", Icons.Outlined.CameraAlt)
+private sealed class Dest(val route: String, val label: String, val icon: ImageVector) {
+    data object Check : Dest("check", "Check", Icons.Outlined.Search)
     data object Overlay : Dest("overlay", "Overlay", Icons.Outlined.Layers)
-    data object Models : Dest("models", "Models", Icons.Outlined.Memory)
-    data object SettingsTab : Dest("settings", "Privacy", Icons.Outlined.Settings)
-    data object Contribute : Dest("contribute", "Contribute", Icons.Outlined.VolunteerActivism)
+    data object SettingsTab : Dest("settings", "Settings", Icons.Outlined.Settings)
 }
+
+private data class AllowlistApp(val label: String, val packageName: String)
+
+private val CURATED_ALLOWLIST_APPS = listOf(
+    AllowlistApp("Instagram", "com.instagram.android"),
+    AllowlistApp("TikTok", "com.zhiliaoapp.musically"),
+    AllowlistApp("X", "com.twitter.android"),
+    AllowlistApp("YouTube", "com.google.android.youtube"),
+    AllowlistApp("Reddit", "com.reddit.frontpage"),
+    AllowlistApp("Chrome", "com.android.chrome"),
+    AllowlistApp("WhatsApp", "com.whatsapp"),
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -105,15 +124,14 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val prefs by app.prefsRepo.state.collectAsState()
                 val overlayRunning by FloatingOverlayService.isRunning.collectAsState()
+                val overlayAutoScan by FloatingOverlayService.isAutoScan.collectAsState()
                 val backStack by navController.currentBackStackEntryAsState()
-                val currentRoute = backStack?.destination?.route ?: Dest.Scan.route
+                val currentRoute = backStack?.destination?.route ?: Dest.Check.route
 
                 val destinations = listOf(
-                    Dest.Scan,
+                    Dest.Check,
                     Dest.Overlay,
-                    Dest.Models,
                     Dest.SettingsTab,
-                    Dest.Contribute,
                 )
 
                 Scaffold(
@@ -122,13 +140,13 @@ class MainActivity : ComponentActivity() {
                         TopAppBar(
                             title = {
                                 Text(
-                                    text = "ImaCheck · On-Device Verifier",
+                                    text = "ImaCheck",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                                containerColor = MaterialTheme.colorScheme.background,
+                                titleContentColor = MaterialTheme.colorScheme.onBackground,
                             ),
                         )
                     },
@@ -157,34 +175,26 @@ class MainActivity : ComponentActivity() {
                 ) { padding ->
                     NavHost(
                         navController = navController,
-                        startDestination = Dest.Scan.route,
+                        startDestination = Dest.Check.route,
                         modifier = Modifier.padding(padding),
                     ) {
-                        composable(Dest.Scan.route) {
-                            CameraScanScreen(prefs = prefs)
+                        composable(Dest.Check.route) {
+                            CheckScreen(app = app, prefs = prefs)
                         }
                         composable(Dest.Overlay.route) {
                             OverlayControlScreen(
                                 prefs = prefs,
                                 overlayRunning = overlayRunning,
-                                onUpdatePrefs = { app.prefsRepo.update(it) },
-                            )
-                        }
-                        composable(Dest.Models.route) {
-                            ModelManagerScreen(
-                                app = app,
-                                prefs = prefs,
+                                overlayAutoScan = overlayAutoScan,
                                 onUpdatePrefs = { app.prefsRepo.update(it) },
                             )
                         }
                         composable(Dest.SettingsTab.route) {
-                            SettingsPrivacyScreen(
+                            SettingsScreen(
+                                app = app,
                                 prefs = prefs,
                                 onUpdatePrefs = { app.prefsRepo.update(it) },
                             )
-                        }
-                        composable(Dest.Contribute.route) {
-                            ContributeScreen(app = app, prefs = prefs)
                         }
                     }
                 }
@@ -194,13 +204,233 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun CheckScreen(
+    app: ImaCheckApp,
+    prefs: AppPreferences,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showCamera by remember { mutableStateOf(false) }
+    var isAnalyzing by remember { mutableStateOf(false) }
+    var analyzingLabel by remember { mutableStateOf("Checking on-device…") }
+    var verdict by remember { mutableStateOf<VerdictResult?>(null) }
+    var videoResult by remember { mutableStateOf<VideoScanResult?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lastImageBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var contributeStatus by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun resetResult() {
+        previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        previewBitmap = null
+        verdict = null
+        videoResult = null
+        lastImageBytes = null
+        contributeStatus = null
+        errorMsg = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            resetResult()
+            isAnalyzing = true
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val isVideo = mime.startsWith("video/")
+            analyzingLabel = if (isVideo) "Scanning video keyframes…" else "Checking on-device…"
+
+            if (isVideo) {
+                val thumb = app.videoFrameScanner.extractThumbnail(uri)
+                val scanRes = app.videoFrameScanner.scanVideoUri(uri, prefs)
+                scanRes.fold(
+                    onSuccess = { result ->
+                        previewBitmap = thumb
+                        videoResult = result
+                        verdict = result.verdict
+                    },
+                    onFailure = { err ->
+                        thumb?.recycle()
+                        errorMsg = err.message ?: "Unable to check selected video."
+                    },
+                )
+            } else {
+                withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes == null) {
+                        errorMsg = "Unable to read selected image."
+                        return@withContext
+                    }
+                    val provenance = app.provenanceReader.inspectBytes(bytes)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp == null) {
+                        errorMsg = "Unsupported image format."
+                        return@withContext
+                    }
+                    val res = app.detectorEngine.analyzeBitmap(bmp, provenance, prefs)
+                    lastImageBytes = bytes
+                    previewBitmap = bmp
+                    verdict = res
+                }
+            }
+            isAnalyzing = false
+        }
+    }
+
+    if (showCamera) {
+        CameraScanScreen(
+            prefs = prefs,
+            onResult = { capturedBitmap, capturedVerdict ->
+                resetResult()
+                previewBitmap = capturedBitmap
+                verdict = capturedVerdict
+                showCamera = false
+            },
+            onClose = { showCamera = false },
+        )
+        return
+    }
+
+    val currentVerdict = verdict
+    if (currentVerdict != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            MinimalVerdictView(
+                verdict = currentVerdict,
+                previewBitmap = previewBitmap,
+                videoResult = videoResult,
+                primaryActionLabel = "Check another",
+                onPrimaryAction = { resetResult() },
+                onContribute = if (lastImageBytes != null || previewBitmap != null) {
+                    {
+                        scope.launch {
+                            val stripped = withContext(Dispatchers.IO) {
+                                lastImageBytes?.let { app.provenanceReader.stripMetadataForContribution(it) }
+                                    ?: previewBitmap?.takeIf { !it.isRecycled }
+                                        ?.let { app.provenanceReader.stripBitmapForContribution(it) }
+                            }
+                            contributeStatus = if (stripped != null) {
+                                "EXIF & GPS stripped (${stripped.size / 1024} KB clean payload ready)."
+                            } else {
+                                "Unable to prepare stripped payload."
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
+                contributeStatus = contributeStatus,
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+        return
+    }
+
+    // Calm centered idle / loading state
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isAnalyzing) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.5.dp)
+                Text(
+                    text = analyzingLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Real or AI?",
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Button(
+                            onClick = { mediaPicker.launch(arrayOf("image/*", "video/*")) },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text(
+                                text = "Choose photo / video",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = { showCamera = true },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text(
+                                text = "Camera",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+
+                errorMsg?.let { err ->
+                    Text(
+                        text = err,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun OverlayControlScreen(
     prefs: AppPreferences,
     overlayRunning: Boolean,
+    overlayAutoScan: Boolean,
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
 ) {
     val context = LocalContext.current
     var showDisclosureDialog by remember { mutableStateOf(false) }
+    var preferredAutoScan by remember(overlayAutoScan) { mutableStateOf(overlayAutoScan) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -213,6 +443,7 @@ private fun OverlayControlScreen(
             val svcIntent = Intent(context, FloatingOverlayService::class.java).apply {
                 putExtra(FloatingOverlayService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(FloatingOverlayService.EXTRA_PROJECTION_DATA, result.data)
+                putExtra(FloatingOverlayService.EXTRA_AUTO_SCAN, preferredAutoScan)
             }
             ContextCompat.startForegroundService(context, svcIntent)
         }
@@ -221,33 +452,40 @@ private fun OverlayControlScreen(
     val canOverlay = Settings.canDrawOverlays(context)
     val hasUsageAccess = hasUsageStatsPermission(context)
 
+    fun launchProjectionFlow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
     if (showDisclosureDialog) {
         AlertDialog(
             onDismissRequest = { showDisclosureDialog = false },
-            title = { Text("Screen Capture & Overlay Disclosure") },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Screen Badge Permission") },
             text = {
                 Text(
-                    "ImaCheck uses Android MediaProjection screen capture and a floating pill overlay " +
-                        "strictly to verify images visible in your allowlisted apps on-device. " +
-                        "Usage Access is used only to check which app is in the foreground so scanning pauses " +
-                        "outside your allowlist. ImaCheck NEVER uses AccessibilityService and NEVER uploads " +
-                        "screen frames unless you explicitly tap Deep Check.",
+                    "ImaCheck uses Android screen capture (MediaProjection) to check visible images " +
+                        "on-device inside your selected apps. Everything stays on your phone — " +
+                        "zero AccessibilityService and zero automatic uploads.",
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    showDisclosureDialog = false
-                    onUpdatePrefs { it.copy(disclosureAccepted = true) }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                        PackageManager.PERMISSION_GRANTED
-                    ) {
-                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    projectionLauncher.launch(mpm.createScreenCaptureIntent())
-                }) {
-                    Text("I Understand & Continue")
+                Button(
+                    shape = CircleShape,
+                    onClick = {
+                        showDisclosureDialog = false
+                        onUpdatePrefs { it.copy(disclosureAccepted = true) }
+                        launchProjectionFlow()
+                    },
+                ) {
+                    Text("Continue")
                 }
             },
             dismissButton = {
@@ -262,99 +500,155 @@ private fun OverlayControlScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Floating Verification Pill", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Play Store compliant: uses MediaProjection + System Overlay + UsageStats allowlist (zero AccessibilityService).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-
-                if (!canOverlay) {
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                ),
-                            )
-                        },
-                    ) {
-                        Text("1. Grant Display Over Other Apps")
-                    }
-                }
-
-                if (!hasUsageAccess) {
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                        },
-                    ) {
-                        Text("2. Grant Usage Access (App Allowlist)")
-                    }
-                }
-
-                if (!overlayRunning) {
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = canOverlay,
-                        onClick = {
-                            if (!prefs.disclosureAccepted) {
-                                showDisclosureDialog = true
-                            } else {
-                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                projectionLauncher.launch(mpm.createScreenCaptureIntent())
-                            }
-                        },
-                    ) {
-                        Text("Start Floating Pill (Prominent Disclosure)")
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                context.startService(
-                                    Intent(context, FloatingOverlayService::class.java).apply {
-                                        action = FloatingOverlayService.ACTION_INSTANT_SCAN
-                                    },
-                                )
-                            },
-                        ) {
-                            Text("One-Tap Instant Scan")
-                        }
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                context.startService(
-                                    Intent(context, FloatingOverlayService::class.java).apply {
-                                        action = FloatingOverlayService.ACTION_STOP
-                                    },
-                                )
-                            },
-                        ) {
-                            Text("Stop Overlay")
-                        }
-                    }
-                }
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Stage-1 Homescreen Gatekeeper & Allowlist", style = MaterialTheme.typography.titleSmall)
+        // Single clean toggle card for Floating Corner Badge
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Skip Homescreen / Launcher UI", modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Floating Corner Badge",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (overlayRunning) "Active on screen" else "Off · On-device only",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = overlayRunning,
+                        onCheckedChange = { turnOn ->
+                            if (turnOn) {
+                                if (!canOverlay) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ),
+                                    )
+                                } else if (!prefs.disclosureAccepted) {
+                                    showDisclosureDialog = true
+                                } else {
+                                    launchProjectionFlow()
+                                }
+                            } else {
+                                context.startService(
+                                    Intent(context, FloatingOverlayService::class.java).apply {
+                                        action = FloatingOverlayService.ACTION_STOP
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+
+                if (!canOverlay || !hasUsageAccess) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!canOverlay) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                shape = CircleShape,
+                                onClick = {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ),
+                                    )
+                                },
+                            ) {
+                                Text("Overlay Access")
+                            }
+                        }
+                        if (!hasUsageAccess) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                                shape = CircleShape,
+                                onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                },
+                            ) {
+                                Text("App Filter Access")
+                            }
+                        }
+                    }
+                }
+
+                if (overlayRunning) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        onClick = {
+                            context.startService(
+                                Intent(context, FloatingOverlayService::class.java).apply {
+                                    action = FloatingOverlayService.ACTION_INSTANT_SCAN
+                                },
+                            )
+                        },
+                    ) {
+                        Text("Scan Screen Now")
+                    }
+                }
+            }
+        }
+
+        // Clean 2-option segmented selector: Continuous Auto-Scan vs One-Tap Scan
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Trigger Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                PillSegmentedRow(
+                    options = listOf("Continuous Auto-Scan", "One-Tap Scan"),
+                    selectedIndex = if (preferredAutoScan) 0 else 1,
+                    onSelect = { idx ->
+                        val enableAuto = idx == 0
+                        preferredAutoScan = enableAuto
+                        if (overlayRunning) {
+                            context.startService(
+                                Intent(context, FloatingOverlayService::class.java).apply {
+                                    action = FloatingOverlayService.ACTION_SET_AUTO_MODE
+                                    putExtra(FloatingOverlayService.EXTRA_AUTO_SCAN, enableAuto)
+                                },
+                            )
+                        }
+                    },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Skip Homescreen UI",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     Switch(
                         checked = prefs.skipHomescreenGatekeeper,
                         onCheckedChange = { checked ->
@@ -362,101 +656,200 @@ private fun OverlayControlScreen(
                         },
                     )
                 }
+            }
+        }
+
+        // Compact selectable app chips
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    "Allowlisted packages (${prefs.allowedPackages.size}): " +
-                        prefs.allowedPackages.sorted().joinToString(", "),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Active Apps",
+                    style = MaterialTheme.typography.titleSmall,
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CURATED_ALLOWLIST_APPS.forEach { entry ->
+                        val selected = entry.packageName in prefs.allowedPackages
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                onUpdatePrefs { current ->
+                                    val updated = if (selected) {
+                                        current.allowedPackages - entry.packageName
+                                    } else {
+                                        current.allowedPackages + entry.packageName
+                                    }
+                                    current.copy(allowedPackages = updated)
+                                }
+                            },
+                            label = { Text(entry.label) },
+                            shape = CircleShape,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ModelManagerScreen(
+private fun SettingsScreen(
     app: ImaCheckApp,
     prefs: AppPreferences,
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var manifest by remember { mutableStateOf<ModelManifestInfo?>(null) }
-    var statusMsg by remember { mutableStateOf("Bundled ONNX Lite v1.0.0 + C2PA/PNG checker ready offline.") }
-    var busy by remember { mutableStateOf(false) }
 
-    val showBanner = app.detectorEngine.shouldShowSmartUpdateBanner(prefs, manifest)
+    var serverUrl by remember(prefs.deepCheckServerUrl) { mutableStateOf(prefs.deepCheckServerUrl) }
+    var serverSavedMsg by remember { mutableStateOf<String?>(null) }
+
+    var manifest by remember { mutableStateOf<ModelManifestInfo?>(null) }
+    var modelStatus by remember { mutableStateOf<String?>(null) }
+    var checkingModel by remember { mutableStateOf(false) }
+
+    var contributeStatus by remember { mutableStateOf<String?>(null) }
+    var showPrivacyModal by remember { mutableStateOf(false) }
+
+    val showUpdateBanner = app.detectorEngine.shouldShowSmartUpdateBanner(prefs, manifest)
+
+    val contributePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val stripped = withContext(Dispatchers.IO) {
+                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                raw?.let { app.provenanceReader.stripMetadataForContribution(it) }
+            }
+            contributeStatus = if (stripped != null) {
+                "EXIF & GPS stripped cleanly (${stripped.size / 1024} KB ready)."
+            } else {
+                "Unable to strip selected file."
+            }
+        }
+    }
+
+    if (showPrivacyModal) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyModal = false },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Privacy & Legal") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "GDPR & Local-First Processing: All C2PA/PNG/EXIF checks and ONNX inference " +
+                            "run offline on your device. No screen captures or gallery items leave your phone " +
+                            "unless you explicitly opt into Deep Check.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "EU AI Act Transparency: Probabilistic scores are assistive indicators, not legal proof. " +
+                            "Cryptographic provenance (C2PA) is reported separately from neural scores.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "OpenFake Attribution: Bundled Lite v1.0.0 checkpoint trained with ComplexDataLab/OpenFake " +
+                            "(CC-BY-NC-4.0) plus ImaCheck domain augmentations.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Google Play Compliance: ImaCheck uses MediaProjection + Usage Access allowlist and " +
+                            "NEVER uses AccessibilityService.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    onClick = { showPrivacyModal = false },
+                ) {
+                    Text("Close")
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (showBanner && manifest != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                modifier = Modifier.fillMaxWidth(),
+        // 1. Scan Mode
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Model Update Available (v${manifest!!.latestVersion})", fontWeight = FontWeight.Bold)
-                    Text("${manifest!!.updatesBehind} updates behind · ${manifest!!.releaseNotes}")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            scope.launch {
-                                busy = true
-                                val res = app.detectorEngine.downloadAndVerifyModel(prefs.modelTier, manifest!!)
-                                statusMsg = res.fold(
-                                    onSuccess = {
-                                        onUpdatePrefs { p ->
-                                            p.copy(
-                                                installedModelVersion = manifest!!.latestVersion,
-                                                lastUpdatePromptAtMs = System.currentTimeMillis(),
-                                                dismissedUpdateVersion = manifest!!.latestVersion,
-                                            )
-                                        }
-                                        "Installed ${prefs.modelTier.displayName} v${manifest!!.latestVersion}"
-                                    },
-                                    onFailure = { err -> err.message ?: "Download failed." },
-                                )
-                                busy = false
-                            }
-                        }) { Text("Update Now") }
-                        OutlinedButton(onClick = {
-                            onUpdatePrefs {
-                                it.copy(
-                                    lastUpdatePromptAtMs = System.currentTimeMillis(),
-                                    dismissedUpdateVersion = manifest!!.latestVersion,
-                                )
-                            }
-                        }) { Text("Dismiss") }
-                    }
-                }
+                Text("Scan Mode", style = MaterialTheme.typography.titleMedium)
+                PillSegmentedRow(
+                    options = listOf("Local only", "Ask", "Auto"),
+                    selectedIndex = when (prefs.scanMode) {
+                        ScanMode.LOCAL_FIRST -> 0
+                        ScanMode.AUTO_UNCERTAIN -> 1
+                        ScanMode.AUTO_ALWAYS -> 2
+                    },
+                    onSelect = { idx ->
+                        val nextMode = when (idx) {
+                            0 -> ScanMode.LOCAL_FIRST
+                            1 -> ScanMode.AUTO_UNCERTAIN
+                            else -> ScanMode.AUTO_ALWAYS
+                        }
+                        onUpdatePrefs { it.copy(scanMode = nextMode) }
+                    },
+                )
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("ONNX Model Tier", style = MaterialTheme.typography.titleMedium)
-                ModelTier.entries.forEach { tier ->
-                    val onDisk = app.detectorEngine.hasLocalOnnxModel(tier)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = prefs.modelTier == tier,
-                            onClick = { onUpdatePrefs { it.copy(modelTier = tier) } },
+        // 2. Local Model
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Local Model", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "${prefs.modelTier.displayName} · v${prefs.installedModelVersion ?: "1.0.0"} · Bundled offline",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(tier.displayName, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (onDisk) "Model file present (${tier.fileName})"
-                                else "Place ${tier.fileName} in assets/models/ or download OTA",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
                     }
                 }
+
+                PillSegmentedRow(
+                    options = listOf("Lite (4.2 MB)", "Standard"),
+                    selectedIndex = if (prefs.modelTier == ModelTier.LITE) 0 else 1,
+                    onSelect = { idx ->
+                        val nextTier = if (idx == 0) ModelTier.LITE else ModelTier.STANDARD
+                        onUpdatePrefs { it.copy(modelTier = nextTier) }
+                    },
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -464,8 +857,12 @@ private fun ModelManagerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("NNAPI / NPU Acceleration", fontWeight = FontWeight.SemiBold)
-                        Text("Recommended for Galaxy S25 (Snapdragon 8 Elite)", style = MaterialTheme.typography.bodySmall)
+                        Text("Hardware NPU / NNAPI", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Snapdragon NPU acceleration",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Switch(
                         checked = prefs.useHardwareAcceleration,
@@ -475,199 +872,85 @@ private fun ModelManagerScreen(
                     )
                 }
 
-                Button(
+                if (showUpdateBanner && manifest != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Text(
+                        text = "Update v${manifest!!.latestVersion} available",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            shape = CircleShape,
+                            enabled = !checkingModel,
+                            onClick = {
+                                scope.launch {
+                                    checkingModel = true
+                                    val res = app.detectorEngine.downloadAndVerifyModel(prefs.modelTier, manifest!!)
+                                    modelStatus = res.fold(
+                                        onSuccess = {
+                                            onUpdatePrefs { p ->
+                                                p.copy(
+                                                    installedModelVersion = manifest!!.latestVersion,
+                                                    lastUpdatePromptAtMs = System.currentTimeMillis(),
+                                                    dismissedUpdateVersion = manifest!!.latestVersion,
+                                                )
+                                            }
+                                            "Updated to v${manifest!!.latestVersion}"
+                                        },
+                                        onFailure = { err -> err.message ?: "Update failed." },
+                                    )
+                                    checkingModel = false
+                                }
+                            },
+                        ) {
+                            Text("Install")
+                        }
+                        TextButton(onClick = {
+                            onUpdatePrefs {
+                                it.copy(
+                                    lastUpdatePromptAtMs = System.currentTimeMillis(),
+                                    dismissedUpdateVersion = manifest!!.latestVersion,
+                                )
+                            }
+                        }) {
+                            Text("Later")
+                        }
+                    }
+                }
+
+                FilledTonalButton(
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
+                    shape = CircleShape,
+                    enabled = !checkingModel,
                     onClick = {
                         scope.launch {
-                            busy = true
-                            statusMsg = "Checking OTA manifest…"
+                            checkingModel = true
+                            modelStatus = "Checking for updates…"
                             val res = app.detectorEngine.fetchModelManifest(prefs.modelManifestUrl)
                             res.fold(
                                 onSuccess = { m ->
                                     manifest = m
                                     onUpdatePrefs { it.copy(lastModelCheckAtMs = System.currentTimeMillis()) }
-                                    statusMsg = "Latest manifest: v${m.latestVersion} (${m.updatesBehind} behind)"
+                                    modelStatus = if (m.latestVersion == prefs.installedModelVersion) {
+                                        "Up to date (v${m.latestVersion})"
+                                    } else {
+                                        "Latest available: v${m.latestVersion}"
+                                    }
                                 },
                                 onFailure = {
-                                    statusMsg = "Manifest unreachable offline — built-in scorer remains active."
+                                    modelStatus = "Offline — bundled Lite v1.0.0 active."
                                 },
                             )
-                            busy = false
+                            checkingModel = false
                         }
                     },
                 ) {
-                    Text(if (busy) "Checking…" else "Check / Download Latest Model")
+                    Text(if (checkingModel) "Checking…" else "Check Update")
                 }
-                Text(statusMsg, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-}
 
-@Composable
-private fun SettingsPrivacyScreen(
-    prefs: AppPreferences,
-    onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
-) {
-    var serverUrl by remember(prefs.deepCheckServerUrl) { mutableStateOf(prefs.deepCheckServerUrl) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Default Verification Mode", style = MaterialTheme.typography.titleMedium)
-                ScanMode.entries.forEach { mode ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = prefs.scanMode == mode,
-                            onClick = { onUpdatePrefs { it.copy(scanMode = mode) } },
-                        )
-                        Text(mode.label)
-                    }
-                }
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Self-Hosted Deep Check Server", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Deep Check Endpoint URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(onClick = {
-                    onUpdatePrefs { it.copy(deepCheckServerUrl = serverUrl.trim()) }
-                }) {
-                    Text("Save Server URL")
-                }
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("GDPR & Privacy Guarantee", fontWeight = FontWeight.Bold)
-                Text(
-                    "On-device mode never sends screen captures or gallery images to any server. " +
-                        "All C2PA/PNG/XMP checks and ONNX inference execute locally on your phone.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContributeScreen(app: ImaCheckApp, prefs: AppPreferences) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var verdict by remember { mutableStateOf<VerdictResult?>(null) }
-    var videoScanResult by remember { mutableStateOf<VideoScanResult?>(null) }
-    var strippedMessage by remember { mutableStateOf<String?>(null) }
-    var scanStatus by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            videoScanResult = null
-            scanStatus = "Inspecting provenance & image pixels…"
-            withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: return@withContext
-                val prov = app.provenanceReader.inspectBytes(bytes)
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext
-                try {
-                    val v = app.detectorEngine.analyzeBitmap(bmp, prov, prefs)
-                    val cleanBytes = app.provenanceReader.stripMetadataForContribution(bytes)
-                    verdict = v
-                    strippedMessage = cleanBytes?.let {
-                        "EXIF, GPS, and XMP stripped cleanly (${it.size / 1024} KB safe payload ready)."
-                    }
-                    scanStatus = null
-                } finally {
-                    bmp.recycle()
-                }
-            }
-            busy = false
-        }
-    }
-
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            verdict = null
-            strippedMessage = null
-            scanStatus = "Extracting up to 8 evenly spaced keyframes…"
-            val res = app.videoFrameScanner.scanVideoUri(uri, prefs)
-            res.fold(
-                onSuccess = {
-                    videoScanResult = it
-                    scanStatus = null
-                },
-                onFailure = { err ->
-                    scanStatus = err.message ?: "Unable to scan selected video."
-                },
-            )
-            busy = false
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Verify Media or Contribute Safely", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Pick any image to inspect local provenance (C2PA / PNG / EXIF) with automatic EXIF/GPS stripping, " +
-                        "or pick a video to run 8-keyframe temporal analysis completely on-device.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        onClick = { imagePicker.launch("image/*") },
-                    ) {
-                        Text("Pick Image")
-                    }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        onClick = { videoPicker.launch("video/*") },
-                    ) {
-                        Text("Scan Video")
-                    }
-                }
-                scanStatus?.let { status ->
+                modelStatus?.let { msg ->
                     Text(
-                        text = status,
+                        text = msg,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -675,15 +958,142 @@ private fun ContributeScreen(app: ImaCheckApp, prefs: AppPreferences) {
             }
         }
 
-        videoScanResult?.let { v -> VideoScanResultCard(result = v) }
-        verdict?.let { v -> VerdictSummaryCard(verdict = v) }
-        strippedMessage?.let { msg ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        // 3. Custom Server URL
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(msg, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                Text("Custom Server URL", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = {
+                        serverUrl = it
+                        serverSavedMsg = null
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = serverSavedMsg.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        shape = CircleShape,
+                        onClick = {
+                            onUpdatePrefs { it.copy(deepCheckServerUrl = serverUrl.trim()) }
+                            serverSavedMsg = "Saved"
+                        },
+                    ) {
+                        Text("Save")
+                    }
+                }
+            }
+        }
+
+        // 4. Contribute & Privacy/Legal grouped card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { contributePicker.launch("image/*") }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Contribute", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = contributeStatus ?: "Strip EXIF/GPS & prepare sample",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleMedium)
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    color = MaterialTheme.colorScheme.outline,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showPrivacyModal = true }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Privacy & Legal", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "GDPR · EU AI Act · OpenFake CC-BY-NC-4.0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun PillSegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.surface
+                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                    .clickable { onSelect(idx) }
+                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
         }
     }

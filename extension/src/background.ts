@@ -393,7 +393,7 @@ async function updateTabBadge(tabId: number, stats: TabScanStats): Promise<void>
     });
     await ext.action.setBadgeBackgroundColor({
       tabId,
-      color: flagged > 0 ? '#C23B22' : '#1D6A46',
+      color: flagged > 0 ? '#DC2626' : '#16A34A',
     });
   } catch {
     // Tab may have closed

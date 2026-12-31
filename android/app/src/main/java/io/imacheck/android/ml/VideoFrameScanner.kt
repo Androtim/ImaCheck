@@ -244,6 +244,24 @@ class VideoFrameScanner(
     private val context: Context,
     private val detectorEngine: OnnxDetectorEngine,
 ) {
+    suspend fun extractThumbnail(uri: Uri): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L) ?: 0L
+            val targetUs = if (durationMs > 1_000L) (durationMs * 150L) else 0L
+            retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     suspend fun scanVideoUri(
         uri: Uri,
         prefs: AppPreferences,

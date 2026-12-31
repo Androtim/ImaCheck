@@ -186,19 +186,19 @@ test('ImaCheck full end-to-end backend API, 2-tier approval, retroactive unlearn
     assert.equal(json.verifyAiEnabled, false);
     assert.equal(json.firestoreConnected, true);
     assert.equal(json.onnxLoaded, true);
-    assert.equal(json.onnxModelVersion, '1.0.0');
+    assert.equal(json.onnxModelVersion, '1.1.0');
   }
 
-  // 2. Models manifest returns real trained v1.0.0 OpenFake ONNX artifact metadata
+  // 2. Models manifest returns real trained v1.1.0 OpenFake ONNX artifact metadata
   {
     const { status, json } = await api(baseUrl, '/api/models/manifest');
     assert.equal(status, 200);
     assert.equal(json.ok, true);
     assert.equal(json.serverVersion, '0.1.0');
     assert.equal(json.lite.tier, 'lite');
-    assert.equal(json.lite.version, '1.0.0');
+    assert.equal(json.lite.version, '1.1.0');
     assert.match(json.lite.architecture, /mobilenet/i);
-    assert.equal(json.lite.downloadUrl, '/models/imacheck-lite-v1.0.0.onnx');
+    assert.equal(json.lite.downloadUrl, '/models/imacheck-lite-v1.1.0.onnx');
     assert.equal(json.standard.tier, 'standard');
     assert.ok(Array.isArray(json.history) && json.history.length >= 2);
   }

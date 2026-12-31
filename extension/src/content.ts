@@ -38,26 +38,42 @@ const SHADOW_CSS = `
   position: fixed;
   z-index: 2147483640;
   pointer-events: none;
-  font-family: 'Inter', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
   color-scheme: light dark;
-  --ic-bg: light-dark(#F7F6F2, #111110);
-  --ic-surface: light-dark(#FFFFFF, #191917);
-  --ic-hairline: light-dark(#DFDCD3, #2B2A26);
-  --ic-ink: light-dark(#161614, #F2F0EA);
-  --ic-muted: light-dark(#5C5A54, #9E9B92);
-  --ic-ai: #C23B22;
-  --ic-uncertain: #A86A14;
-  --ic-real: #1D6A46;
-  --ic-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ic-bg: #F4F4F5;
+  --ic-surface: #FFFFFF;
+  --ic-border: #E4E4E7;
+  --ic-ink: #09090B;
+  --ic-muted: #71717A;
+  --ic-ai: #DC2626;
+  --ic-uncertain: #D97706;
+  --ic-real: #16A34A;
+  --ic-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :host {
-    --ic-bg: #111110;
-    --ic-surface: #191917;
-    --ic-hairline: #2B2A26;
-    --ic-ink: #F2F0EA;
-    --ic-muted: #9E9B92;
+    --ic-bg: #0D0D0F;
+    --ic-surface: #18181B;
+    --ic-border: #27272A;
+    --ic-ink: #FAFAFA;
+    --ic-muted: #A1A1AA;
+    --ic-ai: #F87171;
+    --ic-uncertain: #FBBF24;
+    --ic-real: #4ADE80;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :host {
+    --ic-bg: light-dark(#F4F4F5, #0D0D0F);
+    --ic-surface: light-dark(#FFFFFF, #18181B);
+    --ic-border: light-dark(#E4E4E7, #27272A);
+    --ic-ink: light-dark(#09090B, #FAFAFA);
+    --ic-muted: light-dark(#71717A, #A1A1AA);
+    --ic-ai: light-dark(#DC2626, #F87171);
+    --ic-uncertain: light-dark(#D97706, #FBBF24);
+    --ic-real: light-dark(#16A34A, #4ADE80);
   }
 }
 
@@ -77,23 +93,25 @@ const SHADOW_CSS = `
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--ic-hairline);
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ic-border);
   background: var(--ic-surface);
   color: var(--ic-ink);
-  font-family: var(--ic-mono);
-  font-size: 11px;
+  font-family: inherit;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.01em;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   cursor: pointer;
   user-select: none;
+  transition: transform 120ms ease;
 }
 
 .ic-pill:hover {
-  background: var(--ic-bg);
+  transform: translateY(-1px);
 }
 
 .ic-pill:focus-visible {
@@ -104,13 +122,8 @@ const SHADOW_CSS = `
 .ic-dot {
   width: 7px;
   height: 7px;
-  border-radius: 2px;
+  border-radius: 999px;
   flex-shrink: 0;
-}
-
-.ic-pill[data-state="verified_ai"],
-.ic-pill[data-state="likely_ai"] {
-  border-color: var(--ic-ai);
 }
 
 .ic-pill[data-state="verified_ai"] .ic-dot,
@@ -118,16 +131,8 @@ const SHADOW_CSS = `
   background: var(--ic-ai);
 }
 
-.ic-pill[data-state="uncertain"] {
-  border-color: var(--ic-uncertain);
-}
-
 .ic-pill[data-state="uncertain"] .ic-dot {
   background: var(--ic-uncertain);
-}
-
-.ic-pill[data-state="likely_real"] {
-  border-color: var(--ic-real);
 }
 
 .ic-pill[data-state="likely_real"] .ic-dot {
@@ -135,16 +140,19 @@ const SHADOW_CSS = `
 }
 
 .ic-card {
-  margin-top: 4px;
-  width: 304px;
-  padding: 12px;
-  border-radius: 6px;
+  margin-top: 6px;
+  width: 264px;
+  padding: 12px 14px;
+  border-radius: 14px;
   background: var(--ic-surface);
   color: var(--ic-ink);
-  border: 1px solid var(--ic-hairline);
-  font-size: 12px;
-  line-height: 1.45;
+  border: 1px solid var(--ic-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  font-size: 12.5px;
+  line-height: 1.4;
   text-align: left;
+  display: grid;
+  gap: 8px;
 }
 
 .ic-card[hidden] {
@@ -156,181 +164,62 @@ const SHADOW_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--ic-hairline);
 }
 
-.ic-head-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.ic-verdict-tag {
-  font-family: var(--ic-mono);
+.ic-verdict {
   font-weight: 700;
-  font-size: 12px;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
 }
 
-.ic-verdict-tag[data-state="verified_ai"],
-.ic-verdict-tag[data-state="likely_ai"] {
+.ic-verdict[data-state="verified_ai"],
+.ic-verdict[data-state="likely_ai"] {
   color: var(--ic-ai);
 }
 
-.ic-verdict-tag[data-state="uncertain"] {
+.ic-verdict[data-state="uncertain"] {
   color: var(--ic-uncertain);
 }
 
-.ic-verdict-tag[data-state="likely_real"] {
+.ic-verdict[data-state="likely_real"] {
   color: var(--ic-real);
-}
-
-.ic-head-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ic-media-label {
-  font-family: var(--ic-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--ic-hairline);
-  background: var(--ic-bg);
-  color: var(--ic-muted);
 }
 
 .ic-close {
   appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
+  border: none;
+  background: var(--ic-bg);
   color: var(--ic-muted);
   cursor: pointer;
-  font-family: var(--ic-mono);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
   font-size: 14px;
   line-height: 1;
-  padding: 2px 5px;
-  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
 }
 
 .ic-close:hover {
-  border-color: var(--ic-hairline);
   color: var(--ic-ink);
 }
 
-.ic-table {
-  display: grid;
-  margin: 8px 0;
-}
-
-.ic-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  padding: 5px 0;
-  border-bottom: 1px solid var(--ic-hairline);
-}
-
-.ic-row:last-child {
-  border-bottom: none;
-}
-
-.ic-row-k {
+.ic-reason {
+  margin: 0;
   color: var(--ic-muted);
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  flex-shrink: 0;
-}
-
-.ic-row-v {
-  font-family: var(--ic-mono);
-  font-size: 11px;
-  font-weight: 600;
-  text-align: right;
-  word-break: break-word;
-}
-
-.ic-frames {
-  margin: 6px 0 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--ic-hairline);
-  display: grid;
-  gap: 4px;
-}
-
-.ic-frames-title {
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ic-muted);
-}
-
-.ic-frame-bar {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
-}
-
-.ic-frame-cell {
-  display: grid;
-  gap: 2px;
-}
-
-.ic-frame-meter {
-  height: 5px;
-  border-radius: 2px;
-  background: var(--ic-hairline);
-  overflow: hidden;
-}
-
-.ic-frame-fill {
-  height: 100%;
-}
-
-.ic-frame-meta {
-  font-family: var(--ic-mono);
-  font-size: 9.5px;
-  color: var(--ic-muted);
-  display: flex;
-  justify-content: space-between;
-}
-
-.ic-explain {
-  margin: 6px 0;
-  color: var(--ic-muted);
-  font-size: 11.5px;
-}
-
-.ic-consent {
-  margin: 6px 0 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--ic-hairline);
-  font-size: 10.5px;
-  color: var(--ic-muted);
-}
-
-.ic-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  font-size: 12px;
 }
 
 .ic-btn {
   appearance: none;
-  border: 1px solid var(--ic-ink);
+  width: 100%;
+  border: none;
   background: var(--ic-ink);
-  color: var(--ic-bg);
-  border-radius: 4px;
-  padding: 5px 10px;
+  color: var(--ic-surface);
+  border-radius: 999px;
+  padding: 7px 12px;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -344,12 +233,106 @@ const SHADOW_CSS = `
   cursor: wait;
 }
 
-.ic-link {
-  color: var(--ic-ink);
-  font-weight: 600;
+.ic-details {
+  border-top: 1px solid var(--ic-border);
+  padding-top: 6px;
+}
+
+.ic-details summary {
+  cursor: pointer;
   font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ic-muted);
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ic-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.ic-details summary::after {
+  content: "›";
+  font-size: 14px;
+  transition: transform 140ms ease;
+}
+
+.ic-details[open] summary::after {
+  transform: rotate(90deg);
+}
+
+.ic-details-body {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.ic-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.ic-row-k {
+  color: var(--ic-muted);
+}
+
+.ic-row-v {
+  font-family: var(--ic-mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: right;
+  word-break: break-word;
+}
+
+.ic-frame-bar {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  margin: 4px 0;
+}
+
+.ic-frame-cell {
+  display: grid;
+  gap: 2px;
+}
+
+.ic-frame-meter {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ic-bg);
+  overflow: hidden;
+}
+
+.ic-frame-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.ic-frame-meta {
+  font-family: var(--ic-mono);
+  font-size: 9.5px;
+  color: var(--ic-muted);
+  text-align: center;
+}
+
+.ic-report {
+  display: inline-block;
+  margin-top: 2px;
+  color: var(--ic-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ic-report:hover {
+  color: var(--ic-ink);
   text-decoration: underline;
-  text-underline-offset: 2px;
 }
 `;
 
@@ -428,10 +411,7 @@ function emptyProvenance(format: ProvenanceResult['format'] = 'unknown'): Proven
     aiVerified: false,
     aiHint: false,
     findings: [],
-    summary:
-      format === 'video'
-        ? 'Keyframe canvas sampling (stream metadata not exposed in DOM)'
-        : 'Unavailable (inline or protected stream)',
+    summary: format === 'video' ? 'Frame stream' : 'None',
   };
 }
 
@@ -602,17 +582,10 @@ function scheduleStatsReport(): void {
   }, 400);
 }
 
-function formatTimestamp(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${String(rem).padStart(2, '0')}`;
-}
-
 function colorForProb(prob: number): string {
-  if (prob >= 0.68) return '#C23B22';
-  if (prob <= 0.34) return '#1D6A46';
-  return '#A86A14';
+  if (prob >= 0.68) return '#DC2626';
+  if (prob <= 0.34) return '#16A34A';
+  return '#D97706';
 }
 
 function renderCardContent(rec: OverlayRecord, settings: ImaCheckSettings): void {
@@ -622,29 +595,15 @@ function renderCardContent(rec: OverlayRecord, settings: ImaCheckSettings): void
   const head = document.createElement('div');
   head.className = 'ic-head';
 
-  const headLeft = document.createElement('div');
-  headLeft.className = 'ic-head-left';
-
-  const verdictTag = document.createElement('span');
-  verdictTag.className = 'ic-verdict-tag';
-  verdictTag.setAttribute('data-state', verdict.state);
-  verdictTag.textContent = verdict.pillLabel;
-  headLeft.append(verdictTag);
-
-  const headRight = document.createElement('div');
-  headRight.className = 'ic-head-right';
-
-  const mediaLabel = document.createElement('span');
-  mediaLabel.className = 'ic-media-label';
-  mediaLabel.textContent =
-    verdict.targetKind === 'video'
-      ? `Video · ${verdict.forensic.mediaType}`
-      : verdict.forensic.mediaType;
+  const verdictLabel = document.createElement('span');
+  verdictLabel.className = 'ic-verdict';
+  verdictLabel.setAttribute('data-state', verdict.state);
+  verdictLabel.textContent = verdict.pillLabel;
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'ic-close';
-  closeBtn.setAttribute('aria-label', 'Close ImaCheck details');
+  closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.textContent = '×';
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -653,104 +612,11 @@ function renderCardContent(rec: OverlayRecord, settings: ImaCheckSettings): void
     rec.pill.setAttribute('aria-expanded', 'false');
   });
 
-  headRight.append(mediaLabel, closeBtn);
-  head.append(headLeft, headRight);
+  head.append(verdictLabel, closeBtn);
 
-  const table = document.createElement('div');
-  table.className = 'ic-table';
-
-  const addRow = (k: string, v: string) => {
-    const r = document.createElement('div');
-    r.className = 'ic-row';
-    const ks = document.createElement('span');
-    ks.className = 'ic-row-k';
-    ks.textContent = k;
-    const vs = document.createElement('span');
-    vs.className = 'ic-row-v';
-    vs.textContent = v;
-    r.append(ks, vs);
-    table.append(r);
-  };
-
-  addRow(
-    'Provenance',
-    verdict.provenance.aiVerified
-      ? verdict.provenance.generatorName ?? 'C2PA / Gen Chunk'
-      : verdict.provenance.hasC2pa
-        ? 'C2PA Present'
-        : verdict.provenance.digitalSourceType ?? 'None detected',
-  );
-
-  const engineTag =
-    verdict.forensic.engine === 'onnx'
-      ? `ONNX ${verdict.forensic.modelTier}`
-      : 'Local Forensic';
-  addRow(
-    'Neural / ML',
-    `${Math.round(verdict.forensic.aiProbability * 100)}% AI (${engineTag})`,
-  );
-  addRow('Mode', verdict.modeUsed);
-  if (verdict.deepCheck) {
-    addRow(
-      'Deep Check',
-      verdict.deepCheck.offlineFallback
-        ? 'Offline fallback'
-        : `${Math.round((verdict.deepCheck.aiProbability ?? 0) * 100)}% AI`,
-    );
-  }
-
-  card.append(head, table);
-
-  if (verdict.videoFrames && verdict.videoFrames.length > 0) {
-    const framesBox = document.createElement('div');
-    framesBox.className = 'ic-frames';
-
-    const title = document.createElement('div');
-    title.className = 'ic-frames-title';
-    title.textContent = `Keyframes (${verdict.videoFrames.length}/${MAX_VIDEO_FRAMES} · Trimmed Mean + Peak)`;
-
-    const bar = document.createElement('div');
-    bar.className = 'ic-frame-bar';
-
-    for (const f of verdict.videoFrames) {
-      const cell = document.createElement('div');
-      cell.className = 'ic-frame-cell';
-
-      const meter = document.createElement('div');
-      meter.className = 'ic-frame-meter';
-      const fill = document.createElement('div');
-      fill.className = 'ic-frame-fill';
-      fill.style.width = `${Math.max(8, Math.round(f.aiProbability * 100))}%`;
-      fill.style.background = colorForProb(f.aiProbability);
-      meter.append(fill);
-
-      const meta = document.createElement('div');
-      meta.className = 'ic-frame-meta';
-      const ts = document.createElement('span');
-      ts.textContent = formatTimestamp(f.timestampSec);
-      const pct = document.createElement('span');
-      pct.textContent = `${Math.round(f.aiProbability * 100)}%`;
-      meta.append(ts, pct);
-
-      cell.append(meter, meta);
-      bar.append(cell);
-    }
-
-    framesBox.append(title, bar);
-    card.append(framesBox);
-  }
-
-  const explain = document.createElement('p');
-  explain.className = 'ic-explain';
-  explain.textContent = verdict.explanation;
-
-  const consent = document.createElement('div');
-  consent.className = 'ic-consent';
-  consent.textContent =
-    'On-device analysis stays in your browser. Deep Check sends only this hash & resized JPEG crop to your configured server.';
-
-  const actions = document.createElement('div');
-  actions.className = 'ic-actions';
+  const reason = document.createElement('p');
+  reason.className = 'ic-reason';
+  reason.textContent = verdict.explanation;
 
   const deepBtn = document.createElement('button');
   deepBtn.type = 'button';
@@ -793,19 +659,81 @@ function renderCardContent(rec: OverlayRecord, settings: ImaCheckSettings): void
     scheduleStatsReport();
   });
 
-  const contribLink = document.createElement('a');
-  contribLink.className = 'ic-link';
+  const details = document.createElement('details');
+  details.className = 'ic-details';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Details';
+
+  const body = document.createElement('div');
+  body.className = 'ic-details-body';
+
+  const addRow = (k: string, v: string) => {
+    const r = document.createElement('div');
+    r.className = 'ic-row';
+    const ks = document.createElement('span');
+    ks.className = 'ic-row-k';
+    ks.textContent = k;
+    const vs = document.createElement('span');
+    vs.className = 'ic-row-v';
+    vs.textContent = v;
+    r.append(ks, vs);
+    body.append(r);
+  };
+
+  addRow(
+    'Provenance',
+    verdict.provenance.aiVerified
+      ? verdict.provenance.generatorName ?? 'C2PA AI'
+      : verdict.provenance.hasC2pa
+        ? 'C2PA'
+        : verdict.provenance.digitalSourceType ?? 'None',
+  );
+  addRow(
+    'Model',
+    verdict.forensic.engine === 'onnx'
+      ? `ONNX ${verdict.forensic.modelTier}`
+      : 'Local Forensic',
+  );
+  addRow('Media Type', verdict.forensic.mediaType);
+
+  if (verdict.videoFrames && verdict.videoFrames.length > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'ic-frame-bar';
+    for (const f of verdict.videoFrames) {
+      const cell = document.createElement('div');
+      cell.className = 'ic-frame-cell';
+      const meter = document.createElement('div');
+      meter.className = 'ic-frame-meter';
+      const fill = document.createElement('div');
+      fill.className = 'ic-frame-fill';
+      fill.style.width = `${Math.max(10, Math.round(f.aiProbability * 100))}%`;
+      fill.style.background = colorForProb(f.aiProbability);
+      meter.append(fill);
+
+      const meta = document.createElement('div');
+      meta.className = 'ic-frame-meta';
+      meta.textContent = `${Math.round(f.aiProbability * 100)}%`;
+
+      cell.append(meter, meta);
+      bar.append(cell);
+    }
+    body.append(bar);
+  }
+
+  const reportLink = document.createElement('a');
+  reportLink.className = 'ic-report';
   const baseContrib = settings.contributeUrl || DEFAULT_CONTRIBUTE_URL;
   const urlObj = new URL(baseContrib);
   urlObj.searchParams.set('verdict', verdict.state);
   urlObj.searchParams.set('media', verdict.forensic.mediaType);
-  contribLink.href = urlObj.toString();
-  contribLink.target = '_blank';
-  contribLink.rel = 'noopener noreferrer';
-  contribLink.textContent = 'Report';
+  reportLink.href = urlObj.toString();
+  reportLink.target = '_blank';
+  reportLink.rel = 'noopener noreferrer';
+  reportLink.textContent = 'Report wrong';
 
-  actions.append(deepBtn, contribLink);
-  card.append(explain, consent, actions);
+  body.append(reportLink);
+  details.append(summary, body);
+  card.append(head, reason, deepBtn, details);
 }
 
 function updateOverlayVisuals(
@@ -858,7 +786,6 @@ function mountOverlay(
   pill.className = 'ic-pill';
   pill.setAttribute('data-state', verdict.state);
   pill.setAttribute('aria-expanded', 'false');
-  pill.title = 'ImaCheck Verification — click for breakdown';
 
   const dot = document.createElement('span');
   dot.className = 'ic-dot';
@@ -871,7 +798,7 @@ function mountOverlay(
   card.className = 'ic-card';
   card.hidden = true;
   card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-label', 'ImaCheck verification breakdown');
+  card.setAttribute('aria-label', 'ImaCheck result');
 
   const rec: OverlayRecord = {
     el,

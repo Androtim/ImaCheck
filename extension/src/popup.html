@@ -11,94 +11,44 @@
     <main class="popup">
       <header class="header">
         <div class="brand">
-          <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" />
-            <circle cx="12" cy="12" r="3.25" stroke="currentColor" stroke-width="1.75" />
+          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="2" />
           </svg>
-          <div>
-            <h1>ImaCheck</h1>
-            <p class="subtitle">On-device provenance &amp; forensic check</p>
-          </div>
+          <h1>ImaCheck</h1>
         </div>
-        <button id="open-options" type="button" class="btn-outline btn-sm" title="Open full settings">
-          Settings
-        </button>
+        <label class="ios-switch" aria-label="Enable ImaCheck">
+          <input id="master-toggle" name="masterEnabled" type="checkbox" role="switch" />
+          <span class="slider" aria-hidden="true"></span>
+        </label>
       </header>
 
-      <section id="update-banner" class="banner" hidden role="status" aria-live="polite">
-        <div class="banner-body">
-          <strong>Model update available</strong>
-          <p id="update-banner-text" class="mono-sm"></p>
-        </div>
-        <div class="banner-actions">
-          <button id="banner-update-btn" type="button" class="btn-ink btn-sm">Update</button>
-          <button id="banner-dismiss-btn" type="button" class="btn-outline btn-sm">Dismiss</button>
-        </div>
+      <section id="update-banner" class="update-pill" hidden role="status" aria-live="polite">
+        <button id="banner-update-btn" type="button" class="update-action">Update model</button>
+        <button id="banner-dismiss-btn" type="button" class="dismiss-x" aria-label="Dismiss">&times;</button>
       </section>
 
-      <section class="panel" aria-label="Current page scan summary">
-        <div class="stats-head">
-          <span id="current-host" class="host-pill">Current Tab</span>
-          <span id="total-scanned" class="mono-muted">0 scanned</span>
-        </div>
-        <div class="stats-grid">
-          <div class="stat"><span class="stat-val verified" id="stat-verified">0</span><span class="stat-lbl">Verified AI</span></div>
-          <div class="stat"><span class="stat-val likely" id="stat-likely">0</span><span class="stat-lbl">Likely AI</span></div>
-          <div class="stat"><span class="stat-val uncertain" id="stat-uncertain">0</span><span class="stat-lbl">Uncertain</span></div>
-          <div class="stat"><span class="stat-val real" id="stat-real">0</span><span class="stat-lbl">Likely Real</span></div>
-        </div>
-      </section>
-
-      <form id="popup-form" class="panel controls">
-        <div class="toggle-row">
-          <label for="master-toggle" class="toggle-label">
-            <span class="label-title">Enable ImaCheck globally</span>
-            <span class="label-hint">Images (&ge;140px) &amp; videos (&ge;200&times;160px)</span>
+      <section class="group">
+        <div class="row">
+          <span id="site-toggle-host" class="row-title">This site</span>
+          <label class="ios-switch" aria-label="Enable on this site">
+            <input id="site-toggle" name="siteEnabled" type="checkbox" role="switch" />
+            <span class="slider" aria-hidden="true"></span>
           </label>
-          <input id="master-toggle" name="masterEnabled" type="checkbox" role="switch" />
         </div>
 
-        <div class="toggle-row">
-          <label for="site-toggle" class="toggle-label">
-            <span class="label-title">Enable on this site</span>
-            <span id="site-toggle-host" class="label-hint mono-sm">Current domain</span>
-          </label>
-          <input id="site-toggle" name="siteEnabled" type="checkbox" role="switch" />
-        </div>
-
-        <div class="field-row">
-          <label for="mode-select" class="field-label">Default Scan Mode</label>
-          <select id="mode-select" name="defaultMode">
-            <option value="local-first">Local-first (100% On-device)</option>
-            <option value="auto-uncertain">Auto Deep Check (Uncertain only)</option>
-            <option value="auto-always">Auto Deep Check (Always)</option>
-          </select>
-        </div>
-
-        <fieldset class="tier-group">
-          <legend>On-device Model Tier</legend>
-          <div class="radio-pair">
-            <label class="radio-chip">
-              <input type="radio" name="modelTier" value="lite" />
-              <span>Lite (~12 MB)</span>
-            </label>
-            <label class="radio-chip">
-              <input type="radio" name="modelTier" value="standard" />
-              <span>Standard (~32 MB)</span>
-            </label>
+        <div class="row row-col">
+          <div class="segmented" role="radiogroup" aria-label="Scan mode">
+            <button type="button" class="seg-btn" data-mode="local-first" role="radio" aria-checked="true">Local</button>
+            <button type="button" class="seg-btn" data-mode="auto-uncertain" role="radio" aria-checked="false">Ask</button>
+            <button type="button" class="seg-btn" data-mode="auto-always" role="radio" aria-checked="false">Auto</button>
           </div>
-        </fieldset>
-      </form>
-
-      <section class="model-row">
-        <button id="check-model-btn" type="button" class="btn-outline">
-          Check / Download Latest Model
-        </button>
-        <p id="model-status" class="mono-muted status-line" role="status" aria-live="polite"></p>
+        </div>
       </section>
 
-      <footer class="privacy-line">
-        <strong>GDPR &amp; Privacy:</strong> On-device mode never sends page images or video frames to any server.
+      <footer class="footer">
+        <span id="stats-line" class="stats-line">0 checked</span>
+        <button id="open-options" type="button" class="link-btn">Settings</button>
       </footer>
     </main>
     <script src="popup.js"></script>

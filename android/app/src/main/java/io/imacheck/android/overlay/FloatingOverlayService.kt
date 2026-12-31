@@ -1,5 +1,6 @@
 package io.imacheck.android.overlay
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.PendingIntent
@@ -19,13 +20,15 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -43,37 +46,47 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Play Store compliant screen-verification overlay service:
- * - Uses FOREGROUND_SERVICE_MEDIA_PROJECTION + SYSTEM_ALERT_WINDOW + PACKAGE_USAGE_STATS (allowlist)
- * - Explicitly uses ZERO AccessibilityService APIs
- * - Supports BOTH Toggle-On Continuous Auto-Scan (with Stage-1 homescreen gatekeeper)
- *   AND One-Tap Instant Scan when paused.
+ * Play Store compliant screen-verification overlay service hardened for Android 14/15/16
+ * (Samsung Galaxy S25):
+ * - Calls `startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)` strictly BEFORE
+ *   `MediaProjectionManager.getMediaProjection(...)`.
+ * - Calls `MediaProjection.registerCallback(callback, mainHandler)` strictly BEFORE
+ *   `createVirtualDisplay(...)`.
+ * - Uses ZERO AccessibilityService APIs.
+ * - Renders an ultra-minimal, flicker-free, draggable floating corner pill that never blocks
+ *   touches outside its compact bounds.
  */
 class FloatingOverlayService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var autoScanJob: Job? = null
 
     private lateinit var windowManager: WindowManager
     private var overlayRoot: LinearLayout? = null
-    private var pillTextView: TextView? = null
-    private var actionButton: Button? = null
-    private var breakdownContainer: LinearLayout? = null
-    private var breakdownDetailView: TextView? = null
-    private var isBreakdownExpanded = false
+    private var pillContainer: LinearLayout? = null
+    private var pillLabelView: TextView? = null
+    private var expandedPanel: LinearLayout? = null
+    private var detailView: TextView? = null
+    private var modeChipView: TextView? = null
+    private var isExpanded = false
 
     private var mediaProjection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var captureWidth = 720
-    private var captureHeight = 1280
+    private var captureWidth = 540
+    private var captureHeight = 1170
+    private var isCaptureVisible = true
 
     private var isContinuousAutoScan = true
+    private var isScanningFrame = false
     private var lastVerdict: VerdictResult? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -81,7 +94,6 @@ class FloatingOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        _isRunning.value = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -94,10 +106,13 @@ class FloatingOverlayService : Service() {
                 serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
                 return START_STICKY
             }
+            ACTION_SET_AUTO_MODE -> {
+                val enableAuto = intent.getBooleanExtra(EXTRA_AUTO_SCAN, !isContinuousAutoScan)
+                setAutoScanMode(enableAuto)
+                return START_STICKY
+            }
             ACTION_TOGGLE_AUTO -> {
-                isContinuousAutoScan = !isContinuousAutoScan
-                updateOverlayUi()
-                if (isContinuousAutoScan) startAutoScanLoop() else autoScanJob?.cancel()
+                setAutoScanMode(!isContinuousAutoScan)
                 return START_STICKY
             }
         }
@@ -116,23 +131,57 @@ class FloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        if (intent?.hasExtra(EXTRA_AUTO_SCAN) == true) {
+            isContinuousAutoScan = intent.getBooleanExtra(EXTRA_AUTO_SCAN, true)
+            _isAutoScan.value = isContinuousAutoScan
         }
 
-        setupMediaProjection(resultCode, projectionData)
+        // CRITICAL (Android 14/15/16): startForeground with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        // MUST execute BEFORE MediaProjectionManager.getMediaProjection().
+        val notification = buildNotification()
+        val foregroundStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!foregroundStarted) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val projectionReady = setupMediaProjection(resultCode, projectionData)
+        if (!projectionReady) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        _isRunning.value = true
+        _isAutoScan.value = isContinuousAutoScan
         mountFloatingPill()
         if (isContinuousAutoScan) {
             startAutoScanLoop()
         }
         return START_STICKY
+    }
+
+    private fun setAutoScanMode(enableAuto: Boolean) {
+        isContinuousAutoScan = enableAuto
+        _isAutoScan.value = enableAuto
+        if (enableAuto) {
+            startAutoScanLoop()
+        } else {
+            autoScanJob?.cancel()
+            autoScanJob = null
+        }
+        updateOverlayUi()
     }
 
     private fun buildNotification(): Notification {
@@ -150,10 +199,10 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, ImaCheckApp.OVERLAY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("ImaCheck Overlay Active")
+            .setContentTitle("ImaCheck Badge Active")
             .setContentText(
-                if (isContinuousAutoScan) "Continuous Auto-Scan active on allowlisted apps"
-                else "Paused — tap floating pill for One-Tap Instant Scan",
+                if (isContinuousAutoScan) "Auto-scanning allowlisted apps on-device"
+                else "Tap corner badge for one-tap scan",
             )
             .setContentIntent(openAppIntent)
             .addAction(0, "Stop", stopIntent)
@@ -161,47 +210,136 @@ class FloatingOverlayService : Service() {
             .build()
     }
 
-    private fun setupMediaProjection(resultCode: Int, data: Intent) {
-        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = mpm.getMediaProjection(resultCode, data) ?: run {
-            stopSelf()
-            return
+    private fun resolveDisplaySizeAndDensity(): Triple<Int, Int, Int> {
+        val densityDpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            Triple(
+                (bounds.width() / 2).coerceAtLeast(360),
+                (bounds.height() / 2).coerceAtLeast(640),
+                densityDpi,
+            )
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            Triple(
+                (metrics.widthPixels / 2).coerceAtLeast(360),
+                (metrics.heightPixels / 2).coerceAtLeast(640),
+                metrics.densityDpi.coerceAtLeast(160),
+            )
         }
-        mediaProjection = projection
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                stopSelf()
-            }
-        }, null)
-
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-        // Downscale 2x for fast, battery-friendly ONNX inference
-        captureWidth = (metrics.widthPixels / 2).coerceAtLeast(360)
-        captureHeight = (metrics.heightPixels / 2).coerceAtLeast(640)
-
-        val reader = ImageReader.newInstance(
-            captureWidth,
-            captureHeight,
-            PixelFormat.RGBA_8888,
-            2,
-        )
-        imageReader = reader
-        virtualDisplay = projection.createVirtualDisplay(
-            "ImaCheckCapture",
-            captureWidth,
-            captureHeight,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            null,
-        )
     }
 
+    private fun setupMediaProjection(resultCode: Int, data: Intent): Boolean {
+        teardownMediaProjection()
+
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return false
+        val projection = runCatching {
+            mpm.getMediaProjection(resultCode, data)
+        }.getOrNull() ?: return false
+
+        mediaProjection = projection
+
+        // CRITICAL (Android 14/15/16): registerCallback MUST be invoked BEFORE createVirtualDisplay().
+        val callback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                mainHandler.post {
+                    autoScanJob?.cancel()
+                    autoScanJob = null
+                    releaseVirtualDisplayAndReader()
+                    _isRunning.value = false
+                    stopSelf()
+                }
+            }
+
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (width <= 0 || height <= 0) return
+                mainHandler.post {
+                    val targetW = (width / 2).coerceIn(320, 1080)
+                    val targetH = (height / 2).coerceIn(320, 2160)
+                    if (targetW != captureWidth || targetH != captureHeight) {
+                        recreateCaptureSurface(targetW, targetH)
+                    }
+                }
+            }
+
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                isCaptureVisible = isVisible
+            }
+        }
+        projectionCallback = callback
+        projection.registerCallback(callback, mainHandler)
+
+        val (w, h, densityDpi) = resolveDisplaySizeAndDensity()
+        captureWidth = w
+        captureHeight = h
+
+        return runCatching {
+            val reader = ImageReader.newInstance(
+                captureWidth,
+                captureHeight,
+                PixelFormat.RGBA_8888,
+                2,
+            )
+            imageReader = reader
+            virtualDisplay = projection.createVirtualDisplay(
+                "ImaCheckCapture",
+                captureWidth,
+                captureHeight,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                mainHandler,
+            )
+            virtualDisplay != null
+        }.getOrElse {
+            teardownMediaProjection()
+            false
+        }
+    }
+
+    private fun recreateCaptureSurface(newW: Int, newH: Int) {
+        val display = virtualDisplay ?: return
+        runCatching {
+            val oldReader = imageReader
+            val newReader = ImageReader.newInstance(newW, newH, PixelFormat.RGBA_8888, 2)
+            captureWidth = newW
+            captureHeight = newH
+            imageReader = newReader
+            display.resize(newW, newH, resources.displayMetrics.densityDpi.coerceAtLeast(160))
+            display.surface = newReader.surface
+            oldReader?.close()
+        }
+    }
+
+    private fun releaseVirtualDisplayAndReader() {
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+    }
+
+    private fun teardownMediaProjection() {
+        releaseVirtualDisplayAndReader()
+        val projection = mediaProjection
+        val callback = projectionCallback
+        if (projection != null && callback != null) {
+            runCatching { projection.unregisterCallback(callback) }
+        }
+        projectionCallback = null
+        runCatching { projection?.stop() }
+        mediaProjection = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun mountFloatingPill() {
         if (overlayRoot != null) return
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -214,139 +352,171 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = 24
-            y = 220
+            x = dp(14)
+            y = dp(110)
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
         }
 
-        val pillRow = LinearLayout(this).apply {
+        val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 14, 24, 14)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            elevation = dp(4).toFloat()
             background = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(Color.parseColor("#EB181816"))
-                setStroke(2, Color.parseColor("#55DDD9CE"))
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#EB18181B"))
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
             }
         }
 
-        val pillLabel = TextView(this).apply {
-            text = "ImaCheck · Ready"
-            setTextColor(Color.parseColor("#F2F0EA"))
+        val label = TextView(this).apply {
+            text = "Idle"
+            setTextColor(Color.WHITE)
             textSize = 12.5f
-            setOnClickListener {
-                isBreakdownExpanded = !isBreakdownExpanded
-                updateOverlayUi()
-            }
+            paint.isFakeBoldText = true
         }
+        pill.addView(label)
 
-        val scanOrToggleBtn = Button(this).apply {
-            text = if (isContinuousAutoScan) "Auto" else "Scan"
-            textSize = 11f
-            setPadding(16, 4, 16, 4)
-            setOnClickListener {
-                if (!isContinuousAutoScan) {
-                    serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
-                } else {
-                    isContinuousAutoScan = false
-                    autoScanJob?.cancel()
-                    updateOverlayUi()
-                }
-            }
-        }
-
-        pillRow.addView(pillLabel)
-        pillRow.addView(scanOrToggleBtn)
-
-        val breakdown = LinearLayout(this).apply {
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(24, 18, 24, 18)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                cornerRadius = 20f
-                setColor(Color.parseColor("#F2181816"))
-                setStroke(2, Color.parseColor("#2E2D29"))
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#F518181B"))
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(6)
             }
         }
 
-        val detailTv = TextView(this).apply {
-            text = "Tap Scan or enable Continuous Auto-Scan on allowlisted apps."
-            setTextColor(Color.parseColor("#F2F0EA"))
+        val detail = TextView(this).apply {
+            text = "Tap Scan or enable Auto-Scan."
+            setTextColor(Color.parseColor("#E4E4E7"))
             textSize = 12f
+            maxWidth = dp(220)
         }
 
-        val controlsRow = LinearLayout(this).apply {
+        val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 12, 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
 
-        val toggleModeBtn = Button(this).apply {
-            text = "Toggle Auto/Manual"
-            textSize = 11f
-            setOnClickListener {
-                isContinuousAutoScan = !isContinuousAutoScan
-                if (isContinuousAutoScan) startAutoScanLoop() else autoScanJob?.cancel()
-                updateOverlayUi()
+        fun makeChip(text: String, bgHex: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                this.text = text
+                setTextColor(Color.WHITE)
+                textSize = 11.5f
+                paint.isFakeBoldText = true
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(999).toFloat()
+                    setColor(Color.parseColor(bgHex))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener { onClick() }
             }
         }
-        val closeBtn = Button(this).apply {
-            text = "Close"
-            textSize = 11f
-            setOnClickListener { stopSelf() }
+
+        val scanNowChip = makeChip("Scan", "#27272A") {
+            isExpanded = false
+            updateOverlayUi()
+            serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
         }
-        controlsRow.addView(toggleModeBtn)
-        controlsRow.addView(closeBtn)
+        val modeChip = makeChip(if (isContinuousAutoScan) "Auto: On" else "Auto: Off", "#27272A") {
+            setAutoScanMode(!isContinuousAutoScan)
+        }
+        val closeChip = makeChip("Close", "#3F3F46") {
+            stopSelf()
+        }
 
-        breakdown.addView(detailTv)
-        breakdown.addView(controlsRow)
+        actionsRow.addView(scanNowChip)
+        actionsRow.addView(modeChip)
+        actionsRow.addView(closeChip)
 
-        root.addView(pillRow)
-        root.addView(breakdown)
+        panel.addView(detail)
+        panel.addView(actionsRow)
 
-        // Draggable pill touch handling
+        root.addView(pill)
+        root.addView(panel)
+
+        // Flicker-free drag & clean tap detection
         var initialX = 0
         var initialY = 0
-        var touchStartX = 0f
-        var touchStartY = 0f
-        pillRow.setOnTouchListener { _, event ->
-            when (event.action) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var isDragging = false
+
+        pill.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
-                    touchStartX = event.rawX
-                    touchStartY = event.rawY
-                    false
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    isDragging = false
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (touchStartX - event.rawX).toInt()
-                    val dy = (event.rawY - touchStartY).toInt()
-                    if (abs(dx) > 6 || abs(dy) > 6) {
-                        params.x = initialX + dx
-                        params.y = initialY + dy
-                        windowManager.updateViewLayout(root, params)
-                        true
-                    } else {
-                        false
+                    val dx = (downRawX - event.rawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
                     }
+                    if (isDragging) {
+                        params.x = (initialX + dx).coerceAtLeast(0)
+                        params.y = (initialY + dy).coerceAtLeast(0)
+                        runCatching { windowManager.updateViewLayout(root, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging) {
+                        if (!isContinuousAutoScan && !isExpanded) {
+                            serviceScope.launch { performSingleScreenScan(manualTrigger = true) }
+                        } else {
+                            isExpanded = !isExpanded
+                            updateOverlayUi()
+                        }
+                    }
+                    true
                 }
                 else -> false
             }
         }
 
-        overlayRoot = root
-        pillTextView = pillLabel
-        actionButton = scanOrToggleBtn
-        breakdownContainer = breakdown
-        breakdownDetailView = detailTv
+        pill.setOnLongClickListener {
+            isExpanded = !isExpanded
+            updateOverlayUi()
+            true
+        }
 
-        windowManager.addView(root, params)
+        overlayRoot = root
+        pillContainer = pill
+        pillLabelView = label
+        expandedPanel = panel
+        detailView = detail
+        modeChipView = modeChip
+
+        runCatching { windowManager.addView(root, params) }
         updateOverlayUi()
     }
 
@@ -361,18 +531,20 @@ class FloatingOverlayService : Service() {
     }
 
     private suspend fun performSingleScreenScan(manualTrigger: Boolean) {
+        if (isScanningFrame || !isCaptureVisible) return
         val app = applicationContext as ImaCheckApp
         val prefs = app.prefsRepo.state.value
 
         if (!manualTrigger) {
             val fgPkg = queryForegroundPackageName()
             if (fgPkg != null && fgPkg !in prefs.allowedPackages && fgPkg != packageName) {
-                pillTextView?.text = "Paused (Non-allowlisted app)"
+                setIdlePillText("Idle")
                 return
             }
         }
 
         val bitmap = captureCurrentFrameBitmap() ?: return
+        isScanningFrame = true
         try {
             val verdict = app.detectorEngine.analyzeBitmap(
                 bitmap = bitmap,
@@ -380,87 +552,105 @@ class FloatingOverlayService : Service() {
                 prefs = prefs,
             )
             if (verdict.mlScore.skippedAsHomescreenUi && !manualTrigger) {
-                pillTextView?.text = "Skipped (Homescreen UI)"
+                setIdlePillText("Idle")
             } else {
                 lastVerdict = verdict
                 updateOverlayUi()
             }
         } finally {
+            isScanningFrame = false
             bitmap.recycle()
         }
     }
 
+    private fun setIdlePillText(text: String) {
+        val pill = pillLabelView ?: return
+        val bg = pillContainer?.background as? GradientDrawable
+        pill.text = text
+        bg?.setColor(Color.parseColor("#EB18181B"))
+    }
+
     private fun captureCurrentFrameBitmap(): Bitmap? {
-        val image = imageReader?.acquireLatestImage() ?: return null
+        val image = runCatching { imageReader?.acquireLatestImage() }.getOrNull() ?: return null
         return try {
-            val plane = image.planes[0]
+            val plane = image.planes.firstOrNull() ?: return null
             val buffer = plane.buffer
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
+            if (pixelStride <= 0) return null
             val rowPadding = rowStride - pixelStride * captureWidth
-            val full = Bitmap.createBitmap(
-                captureWidth + rowPadding / pixelStride,
-                captureHeight,
-                Bitmap.Config.ARGB_8888,
-            )
+            val fullWidth = captureWidth + rowPadding / pixelStride
+            if (fullWidth <= 0 || captureHeight <= 0) return null
+
+            val full = Bitmap.createBitmap(fullWidth, captureHeight, Bitmap.Config.ARGB_8888)
             full.copyPixelsFromBuffer(buffer)
             val cropped = Bitmap.createBitmap(full, 0, 0, captureWidth, captureHeight)
             if (cropped !== full) full.recycle()
             cropped
+        } catch (_: Throwable) {
+            null
         } finally {
-            image.close()
+            runCatching { image.close() }
         }
     }
 
     private fun queryForegroundPackageName(): String? {
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
-        val end = System.currentTimeMillis()
-        val events = usm.queryEvents(end - 15_000L, end)
-        val event = UsageEvents.Event()
-        var lastPkg: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                lastPkg = event.packageName
+        return runCatching {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+            val end = System.currentTimeMillis()
+            val events = usm.queryEvents(end - 15_000L, end)
+            val event = UsageEvents.Event()
+            var lastPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    lastPkg = event.packageName
+                }
             }
-        }
-        return lastPkg
+            lastPkg
+        }.getOrNull()
     }
 
     private fun updateOverlayUi() {
         val v = lastVerdict
-        val pill = pillTextView ?: return
-        val parentRow = pill.parent as? LinearLayout
-        val bg = parentRow?.background as? GradientDrawable
+        val pill = pillLabelView ?: return
+        val bg = pillContainer?.background as? GradientDrawable
 
         if (v == null) {
-            pill.text = if (isContinuousAutoScan) "ImaCheck · Watching" else "ImaCheck · Paused"
-            bg?.setColor(Color.parseColor("#EB181816"))
+            pill.text = if (isContinuousAutoScan) "Idle" else "Tap"
+            bg?.setColor(Color.parseColor("#EB18181B"))
         } else {
-            pill.text = v.pillLabel
+            pill.text = when (v.state) {
+                CalibratedState.VERIFIED_AI -> "Verified AI"
+                CalibratedState.LIKELY_AI -> "AI ${v.aiPercent}%"
+                CalibratedState.UNCERTAIN -> "Uncertain"
+                CalibratedState.LIKELY_REAL -> "Real"
+            }
             val colorHex = when (v.state) {
-                CalibratedState.VERIFIED_AI -> "#EE992616"
-                CalibratedState.LIKELY_AI -> "#EEB83320"
-                CalibratedState.UNCERTAIN -> "#EEA16207"
-                CalibratedState.LIKELY_REAL -> "#EE1B6B46"
+                CalibratedState.VERIFIED_AI, CalibratedState.LIKELY_AI -> "#EEDC2626"
+                CalibratedState.UNCERTAIN -> "#EED97706"
+                CalibratedState.LIKELY_REAL -> "#EE16A34A"
             }
             bg?.setColor(Color.parseColor(colorHex))
-            breakdownDetailView?.text =
-                "${v.pillLabel} (${v.mlScore.mediaType.label})\n${v.explanation}\nProvenance: ${v.provenance.summary}"
+            detailView?.text = "${v.pillLabel} · ${v.mlScore.mediaType.label}\n${v.mlScore.delegateUsed} (${v.mlScore.elapsedMs}ms)"
         }
 
-        actionButton?.text = if (isContinuousAutoScan) "Pause" else "Scan"
-        breakdownContainer?.visibility = if (isBreakdownExpanded) View.VISIBLE else View.GONE
+        modeChipView?.text = if (isContinuousAutoScan) "Auto: On" else "Auto: Off"
+        expandedPanel?.visibility = if (isExpanded) View.VISIBLE else View.GONE
     }
 
     override fun onDestroy() {
         autoScanJob?.cancel()
+        autoScanJob = null
         serviceScope.cancel()
         overlayRoot?.let { runCatching { windowManager.removeView(it) } }
         overlayRoot = null
-        runCatching { virtualDisplay?.release() }
-        runCatching { imageReader?.close() }
-        runCatching { mediaProjection?.stop() }
+        pillContainer = null
+        pillLabelView = null
+        expandedPanel = null
+        detailView = null
+        modeChipView = null
+        teardownMediaProjection()
         _isRunning.value = false
         super.onDestroy()
     }
@@ -468,12 +658,17 @@ class FloatingOverlayService : Service() {
     companion object {
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
+        const val EXTRA_AUTO_SCAN = "extra_auto_scan"
         const val ACTION_STOP = "io.imacheck.android.ACTION_STOP_OVERLAY"
         const val ACTION_INSTANT_SCAN = "io.imacheck.android.ACTION_INSTANT_SCAN"
         const val ACTION_TOGGLE_AUTO = "io.imacheck.android.ACTION_TOGGLE_AUTO"
+        const val ACTION_SET_AUTO_MODE = "io.imacheck.android.ACTION_SET_AUTO_MODE"
         private const val NOTIFICATION_ID = 4107
 
         private val _isRunning = MutableStateFlow(false)
-        val isRunning: StateFlow<Boolean> = _isRunning
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isAutoScan = MutableStateFlow(true)
+        val isAutoScan: StateFlow<Boolean> = _isAutoScan.asStateFlow()
     }
 }

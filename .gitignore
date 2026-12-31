@@ -49,6 +49,7 @@ wandb/
 !**/tests/fixtures/**
 !**/fixtures/*.onnx
 !public/models/imacheck-lite-v1.0.0.onnx
+!public/models/imacheck-lite-v1.1.0.onnx
 
 # Android / Gradle / Kotlin
 android/.gradle/

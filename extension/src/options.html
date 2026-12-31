@@ -4,179 +4,181 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>ImaCheck Settings &amp; Privacy</title>
+    <title>ImaCheck Settings</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
     <main class="container">
       <header class="page-head">
         <div class="brand">
-          <svg class="brand-mark" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" />
-            <circle cx="12" cy="12" r="3.25" stroke="currentColor" stroke-width="1.75" />
+          <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="2" />
           </svg>
-          <div>
-            <h1>ImaCheck Settings</h1>
-            <p class="subtitle">
-              Local-first C2PA / PNG provenance, live video sampling &amp; on-device forensic verification
-            </p>
-          </div>
+          <h1>ImaCheck</h1>
         </div>
-        <span class="version-badge">MV3 · CHROME &amp; FIREFOX</span>
       </header>
 
-      <section id="smart-update-banner" class="banner" hidden role="status" aria-live="polite">
-        <div>
-          <strong>Model update available</strong>
-          <p id="smart-update-msg" class="mono-sm"></p>
-        </div>
+      <section id="smart-update-banner" class="update-banner" hidden role="status" aria-live="polite">
+        <span id="smart-update-msg" class="banner-text">Model update ready</span>
         <div class="row-actions">
-          <button id="banner-download-btn" type="button" class="btn-ink">Update Now</button>
-          <button id="banner-dismiss-btn" type="button" class="btn-outline">Dismiss</button>
+          <button id="banner-download-btn" type="button" class="pill-btn primary">Update</button>
+          <button id="banner-dismiss-btn" type="button" class="pill-btn secondary">Dismiss</button>
         </div>
       </section>
 
-      <form id="settings-form" class="grid">
-        <section class="panel">
-          <h2>Detection &amp; Scan Mode</h2>
+      <form id="settings-form" class="sections">
+        <section class="section">
+          <h2 class="section-label">Scan Mode</h2>
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title">Enable ImaCheck</span>
+                <span class="row-sub">Images &ge;140px and videos &ge;200&times;160px</span>
+              </div>
+              <label class="ios-switch">
+                <input id="opt-master" name="masterEnabled" type="checkbox" role="switch" />
+                <span class="slider" aria-hidden="true"></span>
+              </label>
+            </div>
 
-          <div class="switch-row">
-            <label for="opt-master">
-              <span class="lbl">Master Extension Toggle</span>
-              <span class="hint">Scan visible images (&ge;140&times;140px) and videos (&ge;200&times;160px)</span>
-            </label>
-            <input id="opt-master" name="masterEnabled" type="checkbox" role="switch" />
-          </div>
+            <div class="row">
+              <label class="row-title" for="opt-mode">Default Mode</label>
+              <select id="opt-mode" name="defaultMode">
+                <option value="local-first">Local</option>
+                <option value="auto-uncertain">Ask (Uncertain)</option>
+                <option value="auto-always">Auto Deep Check</option>
+              </select>
+            </div>
 
-          <div class="field">
-            <label for="opt-mode">Default Scan Mode</label>
-            <select id="opt-mode" name="defaultMode">
-              <option value="local-first">Local-first (Zero server calls unless you click Deep Check)</option>
-              <option value="auto-uncertain">Auto Deep Check (Uncertain items only, offline fallback)</option>
-              <option value="auto-always">Auto Deep Check (Always, offline fallback)</option>
-            </select>
-          </div>
-
-          <div class="switch-row no-border">
-            <label for="opt-auto-consent">
-              <span class="lbl">Consent to Automatic Deep Check</span>
-              <span class="hint">Required for Auto Uncertain / Always Deep Check to transmit image crops</span>
-            </label>
-            <input id="opt-auto-consent" name="deepCheckAutoConsent" type="checkbox" role="switch" />
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title">Auto Deep Check Consent</span>
+                <span class="row-sub">Allow automatic crop upload in Ask / Auto modes</span>
+              </div>
+              <label class="ios-switch">
+                <input id="opt-auto-consent" name="deepCheckAutoConsent" type="checkbox" role="switch" />
+                <span class="slider" aria-hidden="true"></span>
+              </label>
+            </div>
           </div>
         </section>
 
-        <section class="panel">
-          <h2>On-Device Model Tier &amp; OTA Weights</h2>
+        <section class="section">
+          <h2 class="section-label">Local Model</h2>
+          <div class="group">
+            <div class="row">
+              <span class="row-title">Model Tier</span>
+              <div class="segmented" role="radiogroup" aria-label="Model tier">
+                <label class="seg-opt">
+                  <input type="radio" name="modelTier" value="lite" />
+                  <span>Lite · 12 MB</span>
+                </label>
+                <label class="seg-opt">
+                  <input type="radio" name="modelTier" value="standard" />
+                  <span>Standard · 32 MB</span>
+                </label>
+              </div>
+            </div>
 
-          <fieldset class="fieldset">
-            <legend>Model Tier</legend>
-            <label class="radio-row">
-              <input type="radio" name="modelTier" value="lite" />
-              <span><strong>Lite (~12 MB)</strong> — Fast feed scrolling &amp; low memory footprint</span>
-            </label>
-            <label class="radio-row">
-              <input type="radio" name="modelTier" value="standard" />
-              <span><strong>Standard (~32 MB)</strong> — Higher accuracy on re-compressed social media</span>
-            </label>
-          </fieldset>
-
-          <div class="field">
-            <label for="opt-manifest-url">Model Manifest URL</label>
-            <input
-              id="opt-manifest-url"
-              name="modelManifestUrl"
-              type="url"
-              class="mono-input"
-              autocorrect="off"
-              autocapitalize="none"
-              spellcheck="false"
-            />
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title">Model Weights</span>
+                <span id="model-status" class="row-sub" role="status" aria-live="polite">Built-in forensic + C2PA</span>
+              </div>
+              <div class="row-actions">
+                <button id="check-download-btn" type="button" class="pill-btn primary">
+                  Check &amp; Download Update
+                </button>
+                <button id="clear-cache-btn" type="button" class="pill-btn secondary">
+                  Clear
+                </button>
+              </div>
+            </div>
           </div>
-
-          <div class="row-actions">
-            <button id="check-download-btn" type="button" class="btn-ink">
-              Check / Download Latest Model
-            </button>
-            <button id="clear-cache-btn" type="button" class="btn-outline">
-              Clear Cached Model
-            </button>
-          </div>
-          <p id="model-status" class="mono-muted" role="status" aria-live="polite"></p>
         </section>
 
-        <section class="panel">
-          <h2>Deep Check Server &amp; Contribution</h2>
+        <section class="section">
+          <h2 class="section-label">Custom Server URL</h2>
+          <div class="group">
+            <div class="row row-stack">
+              <label class="row-title" for="opt-server-url">Deep Check Server</label>
+              <input
+                id="opt-server-url"
+                name="deepCheckServerUrl"
+                type="url"
+                placeholder="https://imacheck-855271205467.europe-west1.run.app"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
 
-          <div class="field">
-            <label for="opt-server-url">Deep Check Server URL</label>
-            <input
-              id="opt-server-url"
-              name="deepCheckServerUrl"
-              type="url"
-              class="mono-input"
-              placeholder="https://imacheck-855271205467.europe-west1.run.app"
-              autocorrect="off"
-              autocapitalize="none"
-              spellcheck="false"
-            />
-            <span class="hint">Defaults to the ImaCheck Cloud Run service; replace with your self-hosted URL anytime.</span>
-          </div>
+            <div class="row row-stack">
+              <label class="row-title" for="opt-manifest-url">Model Manifest</label>
+              <input
+                id="opt-manifest-url"
+                name="modelManifestUrl"
+                type="url"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
 
-          <div class="field">
-            <label for="opt-contribute-url">Report / Contribute Portal URL</label>
-            <input
-              id="opt-contribute-url"
-              name="contributeUrl"
-              type="url"
-              class="mono-input"
-              autocorrect="off"
-              autocapitalize="none"
-              spellcheck="false"
-            />
-          </div>
+            <div class="row row-stack">
+              <label class="row-title" for="opt-contribute-url">Report URL</label>
+              <input
+                id="opt-contribute-url"
+                name="contributeUrl"
+                type="url"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
 
-          <div class="row-actions">
-            <button type="submit" class="btn-ink">Save Settings</button>
-            <span id="save-status" class="mono-muted" role="status" aria-live="polite"></span>
+            <div class="row">
+              <span id="save-status" class="row-sub" role="status" aria-live="polite"></span>
+              <button type="submit" class="pill-btn primary">Save</button>
+            </div>
           </div>
         </section>
       </form>
 
-      <section class="panel">
-        <h2>Per-Site Rules</h2>
-        <p class="hint">Enable or disable ImaCheck scanning for specific domains.</p>
-
-        <form id="site-rule-form" class="site-add">
-          <label for="site-host-input" class="sr-only">Hostname</label>
-          <input
-            id="site-host-input"
-            type="text"
-            class="mono-input"
-            placeholder="e.g. x.com or youtube.com"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-          />
-          <select id="site-rule-state" aria-label="Rule action">
-            <option value="false">Disable on site</option>
-            <option value="true">Enable on site</option>
-          </select>
-          <button type="submit" class="btn-outline">Add Rule</button>
-        </form>
-
-        <ul id="site-rules-list" class="site-list"></ul>
+      <section class="section">
+        <h2 class="section-label">Sites</h2>
+        <div class="group">
+          <form id="site-rule-form" class="row site-add">
+            <label for="site-host-input" class="sr-only">Domain</label>
+            <input
+              id="site-host-input"
+              type="text"
+              placeholder="x.com"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <select id="site-rule-state" aria-label="Rule action">
+              <option value="false">Off</option>
+              <option value="true">On</option>
+            </select>
+            <button type="submit" class="pill-btn secondary">Add</button>
+          </form>
+          <ul id="site-rules-list" class="site-list"></ul>
+        </div>
       </section>
 
-      <footer class="privacy-panel">
-        <h2>GDPR &amp; Privacy Guarantee</h2>
-        <p>
-          <strong>On-device mode never sends page images or video frames to any server.</strong>
-          All C2PA JUMBF, PNG ComfyUI/Stable Diffusion chunk parsing, XMP DigitalSourceType checks,
-          and Canvas 2D / ONNX pixel analysis run strictly inside your browser. Deep Check requests only
-          occur when you explicitly click "Deep Check" or enable automatic consent above.
-        </p>
-      </footer>
+      <section class="section">
+        <h2 class="section-label">Privacy</h2>
+        <div class="group">
+          <div class="row">
+            <span class="row-sub">
+              On-device mode never sends page images or video frames to any server. Deep Check runs only on explicit action or consent.
+            </span>
+          </div>
+        </div>
+      </section>
     </main>
     <script src="options.js"></script>
   </body>

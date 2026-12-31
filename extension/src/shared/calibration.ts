@@ -10,11 +10,11 @@ import type {
 
 /**
  * Combines local provenance, on-device forensic/ML score (or video multi-frame aggregate),
- * and optional Deep Check into the calibrated 4-state verdict:
- *  - `verified_ai` -> "Verified AI"
- *  - `likely_ai`   -> "Likely AI XX%" (or "Likely AI XX% · 5f" for video)
- *  - `uncertain`   -> "Uncertain"
- *  - `likely_real` -> "Likely Real"
+ * and optional Deep Check into ultra-compact calibrated 4-state labels:
+ *  - `verified_ai` -> "C2PA AI" (or "C2PA AI · 5f")
+ *  - `likely_ai`   -> "AI · 84%" (or "AI · 5f")
+ *  - `uncertain`   -> "Uncertain" (or "Uncertain · 5f")
+ *  - `likely_real` -> "Real" (or "Real · 5f")
  */
 export function calibrateVerdict(params: {
   targetKind?: 'image' | 'video';
@@ -33,22 +33,23 @@ export function calibrateVerdict(params: {
     videoFrames,
   } = params;
 
-  const frameSuffix =
-    targetKind === 'video' && videoFrames && videoFrames.length > 0
-      ? ` · ${videoFrames.length}f`
-      : '';
+  const isVideo = targetKind === 'video' && videoFrames && videoFrames.length > 0;
+  const frameTag = isVideo ? ` · ${videoFrames.length}f` : '';
 
   if (provenance.aiVerified) {
+    const reason = provenance.generatorName
+      ? `${provenance.generatorName} metadata`
+      : 'C2PA AI provenance';
     return {
       targetKind,
       state: 'verified_ai',
-      pillLabel: `Verified AI${frameSuffix}`,
+      pillLabel: `C2PA AI${frameTag}`,
       aiPercent: 99,
       provenance,
       forensic,
       deepCheck,
       modeUsed,
-      explanation: provenance.summary,
+      explanation: reason,
       videoFrames,
     };
   }
@@ -74,29 +75,23 @@ export function calibrateVerdict(params: {
 
   if (effectiveProb >= 0.68) {
     state = 'likely_ai';
-    pillLabel = `Likely AI ${aiPercent}%${frameSuffix}`;
+    pillLabel = isVideo ? `AI${frameTag}` : `AI · ${aiPercent}%`;
   } else if (effectiveProb <= 0.34) {
     state = 'likely_real';
-    pillLabel = `Likely Real${frameSuffix}`;
+    pillLabel = `Real${frameTag}`;
   } else {
     state = 'uncertain';
-    pillLabel = `Uncertain${frameSuffix}`;
+    pillLabel = `Uncertain${frameTag}`;
   }
 
-  const engineLabel =
-    forensic.engine === 'onnx'
-      ? `ONNX (${forensic.modelTier})`
-      : 'Local Forensic Scorer';
-
-  let explanation =
-    targetKind === 'video' && videoFrames
-      ? `${engineLabel} across ${videoFrames.length} sampled frame${videoFrames.length === 1 ? '' : 's'}: ${aiPercent}% AI signal (${forensic.mediaType}).`
-      : `${engineLabel}: ${aiPercent}% AI signal (${forensic.mediaType}).`;
+  let explanation = isVideo
+    ? `${aiPercent}% synthetic signal across ${videoFrames.length} frames`
+    : `${aiPercent}% synthetic signal · ${forensic.mediaType}`;
 
   if (deepCheck?.offlineFallback) {
-    explanation += ' Deep Check offline — local fallback active.';
+    explanation += ' (offline fallback)';
   } else if (deepCheck?.ok && typeof deepCheck.aiProbability === 'number') {
-    explanation += ` Deep Check: ${Math.round(deepCheck.aiProbability * 100)}% AI.`;
+    explanation = `Deep Check ${Math.round(deepCheck.aiProbability * 100)}% AI · ${forensic.mediaType}`;
   }
 
   return {
