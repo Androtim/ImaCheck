@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import sharp from 'sharp';
 import { stripSensitiveMetadata } from '@imacheck/core';
 import { ensureUserProfile, generateDeviceToken, hashDeviceToken } from '../auth.js';
 import { utcDateString } from '../config.js';
 import { recordRevocationOnActiveModel } from '../models.js';
+import { uploadGcsObject, deleteGcsObject } from '../gcs.js';
 import {
   ValidationError,
   VALID_LABELS,
@@ -21,7 +23,14 @@ import {
 
 const MAX_ACTIVE_DEVICE_TOKENS = 10;
 
-export function createUserRouter({ store, config, onlineModel, auth }) {
+export function createUserRouter({
+  store,
+  config,
+  onlineModel,
+  auth,
+  gcsFetchFn,
+  gcsGetAccessToken,
+}) {
   const router = Router();
 
   const handleGetProfile = async (req, res, next) => {
@@ -296,12 +305,42 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
         });
       }
 
+      const nowIso = new Date().toISOString();
+      const subId = `sub_${crypto.randomBytes(10).toString('hex')}`;
+
       // GDPR EXIF/GPS stripping: NEVER store unstripped EXIF/GPS bytes
       let imageHash = '';
+      let fullImageJpeg = null;
+      let autoThumbnailDataUrl = '';
       if (typeof body.imageBase64 === 'string' && body.imageBase64.trim().length > 0) {
         const rawBytes = decodeBase64Image(body.imageBase64, config.maxImageBytes);
         const strippedBytes = stripSensitiveMetadata(rawBytes);
         imageHash = sha256Hex(strippedBytes);
+
+        // Produce clean EXIF-free full-resolution JPEG (<=2048px, q92) for admin lightbox inspection
+        try {
+          const strippedBuf = Buffer.from(
+            strippedBytes.buffer,
+            strippedBytes.byteOffset,
+            strippedBytes.byteLength
+          );
+          fullImageJpeg = await sharp(strippedBuf)
+            .rotate()
+            .resize(2048, 2048, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 92 })
+            .toBuffer();
+
+          if (!body.thumbnailDataUrl) {
+            const thumbBuf = await sharp(fullImageJpeg)
+              .resize(160, 160, { fit: 'inside', withoutEnlargement: true })
+              .jpeg({ quality: 78 })
+              .toBuffer();
+            autoThumbnailDataUrl = `data:image/jpeg;base64,${thumbBuf.toString('base64')}`;
+          }
+        } catch {
+          // Synthetic/non-decodable test bytes still preserve SHA-256 hash cleanly without crashing
+          fullImageJpeg = null;
+        }
       } else if (typeof body.imageHash === 'string' && body.imageHash.trim().length > 0) {
         const cleaned = sanitizeString(body.imageHash, 128);
         if (!/^[a-zA-Z0-9:_-]{8,128}$/.test(cleaned)) {
@@ -326,10 +365,37 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
           strippedThumb.byteOffset,
           strippedThumb.byteLength
         ).toString('base64')}`;
+      } else if (autoThumbnailDataUrl) {
+        thumbnailDataUrl = autoThumbnailDataUrl;
       }
 
-      const nowIso = new Date().toISOString();
-      const subId = `sub_${crypto.randomBytes(10).toString('hex')}`;
+      // Persist full-resolution EXIF-stripped JPEG in GCS (production) or MemoryStore (tests/local)
+      let fullImageGcsUri = '';
+      let hasFullImage = false;
+      if (fullImageJpeg) {
+        if (config.submissionsGcsPrefix && store.kind !== 'memory') {
+          const targetUri = `${config.submissionsGcsPrefix}/${subId}.jpg`;
+          try {
+            await uploadGcsObject(targetUri, fullImageJpeg, 'image/jpeg', {
+              fetchFn: gcsFetchFn,
+              getAccessToken: gcsGetAccessToken,
+            });
+            fullImageGcsUri = targetUri;
+            hasFullImage = true;
+          } catch (uploadErr) {
+            console.error(
+              '[ImaCheck] Failed to upload full-res submission image to GCS:',
+              uploadErr?.message || 'upload_error'
+            );
+          }
+        } else if (typeof store.putSubmissionImage === 'function') {
+          const stored = await store.putSubmissionImage(subId, fullImageJpeg);
+          if (stored) {
+            hasFullImage = true;
+          }
+        }
+      }
+
       const isTrusted = profile.role === 'core_trusted' || profile.role === 'admin';
 
       const activeTeacher = await store.getActiveModelVersion('teacher');
@@ -346,6 +412,8 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
         topicTags,
         imageHash,
         thumbnailDataUrl,
+        hasFullImage,
+        ...(fullImageGcsUri ? { fullImageGcsUri } : {}),
         embedding,
         status: isTrusted ? 'auto_approved' : 'pending',
         appliedToOnlineModel: isTrusted,
@@ -529,11 +597,24 @@ export function createUserRouter({ store, config, onlineModel, auth }) {
           await recordRevocationOnActiveModel(store, sub.id);
         }
 
+        // GDPR Art. 17: delete stored full-resolution image from GCS / memory
+        if (sub.fullImageGcsUri) {
+          await deleteGcsObject(sub.fullImageGcsUri, {
+            fetchFn: gcsFetchFn,
+            getAccessToken: gcsGetAccessToken,
+          }).catch(() => {});
+        }
+        if (typeof store.deleteSubmissionImage === 'function') {
+          await store.deleteSubmissionImage(sub.id);
+        }
+
         // Tombstone submission for GDPR Art. 17 + LoRA rebuild exclusion while scrubbing PII/thumbnail/embedding
         await store.updateSubmission(sub.id, {
           status: 'revoked_gdpr',
           appliedToOnlineModel: false,
           thumbnailDataUrl: '',
+          hasFullImage: false,
+          fullImageGcsUri: '',
           embedding: [],
           platformTag: '',
           generatorHint: '',

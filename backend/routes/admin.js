@@ -1,6 +1,8 @@
+import { Readable } from 'node:stream';
 import { Router } from 'express';
 import { utcDateString, utcMonthString } from '../config.js';
 import { normalizeModelManifest, recordRevocationOnActiveModel } from '../models.js';
+import { fetchGcsObject } from '../gcs.js';
 import {
   ValidationError,
   VALID_ROLES,
@@ -106,7 +108,14 @@ function computeContributorAnalytics(users, submissions) {
   return results.sort((a, b) => b.total - a.total);
 }
 
-export function createAdminRouter({ store, config, onlineModel, auth }) {
+export function createAdminRouter({
+  store,
+  config,
+  onlineModel,
+  auth,
+  gcsFetchFn,
+  gcsGetAccessToken,
+}) {
   const router = Router();
   router.use(auth.requireAdmin);
 
@@ -125,7 +134,10 @@ export function createAdminRouter({ store, config, onlineModel, auth }) {
       return res.json({
         ok: true,
         applications,
-        submissions: submissions.slice(0, 200),
+        submissions: submissions.slice(0, 200).map((sub) => ({
+          ...sub,
+          hasFullImage: Boolean(sub.hasFullImage || sub.fullImageGcsUri),
+        })),
         contributors,
         users,
         onlineModel: onlineModel.getStats(),
@@ -136,6 +148,93 @@ export function createAdminRouter({ store, config, onlineModel, auth }) {
       return next(err);
     }
   });
+
+  router.get(
+    '/submissions/:id/image',
+    auth.requireAuth,
+    auth.requireRole('admin'),
+    async (req, res, next) => {
+      try {
+        const subId = sanitizeString(req.params.id, 128);
+        const sub = await store.getSubmission(subId);
+        if (!sub) {
+          return res.status(404).json({
+            ok: false,
+            error: 'Submission not found.',
+            code: 'NOT_FOUND',
+          });
+        }
+
+        // 1. Production GCS full-resolution EXIF-stripped JPEG
+        if (sub.fullImageGcsUri) {
+          try {
+            const gcsResp = await fetchGcsObject(sub.fullImageGcsUri, {
+              fetchFn: gcsFetchFn,
+              getAccessToken: gcsGetAccessToken,
+            });
+            if (gcsResp.ok) {
+              res.setHeader('Content-Type', 'image/jpeg');
+              res.setHeader('Cache-Control', 'private, max-age=300');
+              res.setHeader('X-ImaCheck-Image-Resolution', 'full');
+              if (gcsResp.body) {
+                const readable = Readable.fromWeb(gcsResp.body);
+                readable.on('error', () => {
+                  if (!res.headersSent) {
+                    res.status(502).json({
+                      ok: false,
+                      error: 'Image stream interrupted.',
+                      code: 'IMAGE_STREAM_ERROR',
+                    });
+                  } else {
+                    res.end();
+                  }
+                });
+                return readable.pipe(res);
+              }
+              const buf = Buffer.from(await gcsResp.arrayBuffer());
+              return res.status(200).send(buf);
+            }
+          } catch {
+            // Fall through cleanly to memory/thumbnail fallback
+          }
+        }
+
+        // 2. Local / test MemoryStore full-resolution EXIF-stripped JPEG
+        if (typeof store.getSubmissionImage === 'function') {
+          const memBuf = await store.getSubmissionImage(subId);
+          if (memBuf && memBuf.byteLength > 0) {
+            res.setHeader('Content-Type', 'image/jpeg');
+            res.setHeader('Cache-Control', 'private, max-age=300');
+            res.setHeader('X-ImaCheck-Image-Resolution', 'full');
+            return res.status(200).send(memBuf);
+          }
+        }
+
+        // 3. Legacy pre-GCS submission fallback: decode embedded thumbnailDataUrl
+        if (typeof sub.thumbnailDataUrl === 'string' && sub.thumbnailDataUrl.length > 0) {
+          const match = sub.thumbnailDataUrl.match(
+            /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/
+          );
+          if (match) {
+            const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+            const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+            res.setHeader('Content-Type', mime);
+            res.setHeader('Cache-Control', 'private, max-age=300');
+            res.setHeader('X-ImaCheck-Image-Resolution', 'thumbnail');
+            return res.status(200).send(buf);
+          }
+        }
+
+        return res.status(404).json({
+          ok: false,
+          error: 'No image available for this submission.',
+          code: 'IMAGE_NOT_FOUND',
+        });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
 
   router.post('/applications/:appId/decide', async (req, res, next) => {
     try {

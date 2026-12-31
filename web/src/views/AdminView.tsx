@@ -1,5 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Ban, Check } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Ban,
+  Check,
+  Maximize2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   collection,
   limit,
@@ -12,6 +20,7 @@ import type { MediaType, UserRole } from '@imacheck/core';
 import { useApp, type UserProfileDoc } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
+  fetchAdminSubmissionImageUrl,
   postAdminDecideApplication,
   postAdminDecideSubmission,
   postAdminModerateUser,
@@ -45,6 +54,19 @@ interface SubmissionRecordDoc {
   createdAt: string;
 }
 
+const ROLE_LABELS: Record<UserRole, string> = {
+  user: 'Standard',
+  contributor: 'Needs Review',
+  core_trusted: 'Auto-Approve',
+  admin: 'Admin',
+};
+
+const TIER_OPTIONS: Array<{ role: 'user' | 'contributor' | 'core_trusted'; label: string }> = [
+  { role: 'user', label: 'Standard' },
+  { role: 'contributor', label: 'Needs Review' },
+  { role: 'core_trusted', label: 'Auto-Approve' },
+];
+
 export const AdminView: React.FC = () => {
   const { user, profile, settings, navigate, pushToast } = useApp();
 
@@ -59,7 +81,25 @@ export const AdminView: React.FC = () => {
   const [pendingBanUser, setPendingBanUser] = useState<UserProfileDoc | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
 
+  // Full-Resolution Image Lightbox State
+  const [lightboxSub, setLightboxSub] = useState<SubmissionRecordDoc | null>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const [lightboxResolution, setLightboxResolution] = useState<string | null>(null);
+  const [lightboxLoading, setLightboxLoading] = useState(false);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
+  const [lightboxNaturalWidth, setLightboxNaturalWidth] = useState<number>(0);
+  const lightboxRef = useRef<HTMLDialogElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+
   const isAdmin = Boolean(user && profile?.role === 'admin');
+
+  const userEmailById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of users) {
+      map.set(u.ownerId, u.email);
+    }
+    return map;
+  }, [users]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -130,6 +170,91 @@ export const AdminView: React.FC = () => {
     };
   }, [isAdmin]);
 
+  const revokeLightboxUrl = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  };
+
+  // Manage Lightbox native <dialog> + authenticated full-res image fetch + clean ObjectURL revocation
+  useEffect(() => {
+    const dialog = lightboxRef.current;
+    if (!lightboxSub) {
+      if (dialog?.open) dialog.close();
+      revokeLightboxUrl();
+      setLightboxImageUrl(null);
+      setLightboxResolution(null);
+      setLightboxZoomed(false);
+      setLightboxNaturalWidth(0);
+      return;
+    }
+
+    if (dialog && !dialog.open) dialog.showModal();
+    setLightboxZoomed(false);
+    setLightboxNaturalWidth(0);
+    setLightboxResolution(null);
+    setLightboxImageUrl(lightboxSub.thumbnailDataUrl || null);
+    setLightboxLoading(true);
+
+    let cancelled = false;
+    void fetchAdminSubmissionImageUrl(lightboxSub.id, settings).then((res) => {
+      if (cancelled) {
+        if (res.url) URL.revokeObjectURL(res.url);
+        return;
+      }
+      setLightboxLoading(false);
+      if (res.ok && res.url) {
+        revokeLightboxUrl();
+        objectUrlRef.current = res.url;
+        setLightboxImageUrl(res.url);
+        if (res.resolution) setLightboxResolution(res.resolution);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightboxSub?.id]);
+
+  // Revoke ObjectURL on unmount
+  useEffect(() => () => revokeLightboxUrl(), []);
+
+  // Backdrop click-to-close on Lightbox dialog
+  useEffect(() => {
+    const dialog = lightboxRef.current;
+    if (!dialog) return;
+    let downOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
+    };
+    const onDown = (e: PointerEvent) => {
+      downOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (downOutside && isOutside(e)) dialog.close();
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // Keep open lightbox synced if submission updates in real time
+  const activeLightboxSub = useMemo(() => {
+    if (!lightboxSub) return null;
+    return submissions.find((s) => s.id === lightboxSub.id) ?? lightboxSub;
+  }, [lightboxSub, submissions]);
+
   const stats = useMemo(
     () => ({
       pendingSubs: submissions.filter((s) => s.status === 'pending').length,
@@ -158,7 +283,15 @@ export const AdminView: React.FC = () => {
         pushToast({ tone: 'danger', title: 'Update failed', detail: res.error });
         return;
       }
-      pushToast({ tone: 'success', title: decision === 'reject' ? 'Rejected' : 'Approved' });
+      pushToast({
+        tone: 'success',
+        title:
+          decision === 'reject'
+            ? 'Application rejected'
+            : decision === 'approve_core_trusted'
+              ? 'Approved (Auto-Approve)'
+              : 'Approved (Needs Review)',
+      });
     } finally {
       setBusyId(null);
     }
@@ -181,6 +314,9 @@ export const AdminView: React.FC = () => {
               : 'Denied'
             : 'Approved',
       });
+      if (lightboxSub?.id === sub.id) {
+        setLightboxSub(null);
+      }
     } finally {
       setBusyId(null);
       setPendingDenySub(null);
@@ -273,6 +409,7 @@ export const AdminView: React.FC = () => {
         </button>
       </div>
 
+      {/* Tab 1: Samples */}
       {activeTab === 'submissions' && (
         <div style={{ display: 'grid', gap: '12px' }}>
           <div>
@@ -315,16 +452,32 @@ export const AdminView: React.FC = () => {
                     <tr key={sub.id}>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          {sub.thumbnailDataUrl && (
-                            <img
-                              src={sub.thumbnailDataUrl}
-                              alt=""
-                              style={{ width: 40, height: 40, borderRadius: '8px', objectFit: 'cover' }}
-                            />
-                          )}
-                          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                            {sub.imageHash.slice(0, 8)}
-                          </span>
+                          <button
+                            type="button"
+                            className="admin-thumb-btn"
+                            aria-label={`Inspect full-resolution sample ${sub.imageHash.slice(0, 8)}`}
+                            title="Inspect full-resolution image"
+                            onClick={() => setLightboxSub(sub)}
+                          >
+                            {sub.thumbnailDataUrl ? (
+                              <img src={sub.thumbnailDataUrl} alt="" />
+                            ) : (
+                              <Maximize2 size={15} style={{ color: 'var(--text-muted)' }} />
+                            )}
+                            <span className="admin-thumb-zoom" aria-hidden="true">
+                              <ZoomIn size={15} />
+                            </span>
+                          </button>
+                          <div style={{ display: 'grid', gap: '2px' }}>
+                            <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                              {sub.imageHash.slice(0, 8)}
+                            </span>
+                            {userEmailById.get(sub.ownerId) && (
+                              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                                {userEmailById.get(sub.ownerId)}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td>
@@ -365,6 +518,7 @@ export const AdminView: React.FC = () => {
         </div>
       )}
 
+      {/* Tab 2: Applications */}
       {activeTab === 'applications' && (
         <div className="table-scroll">
           <table className="clean-table">
@@ -402,7 +556,7 @@ export const AdminView: React.FC = () => {
                           disabled={busyId === app.id}
                           onClick={() => void handleDecideApp(app, 'approve_contributor')}
                         >
-                          Contributor
+                          Approve (Needs Review)
                         </button>
                         <button
                           type="button"
@@ -410,7 +564,7 @@ export const AdminView: React.FC = () => {
                           disabled={busyId === app.id}
                           onClick={() => void handleDecideApp(app, 'approve_core_trusted')}
                         >
-                          Auto-trusted
+                          Approve (Auto-Approve)
                         </button>
                         <button
                           type="button"
@@ -430,13 +584,14 @@ export const AdminView: React.FC = () => {
         </div>
       )}
 
+      {/* Tab 3: Users & Trust Tiers */}
       {activeTab === 'contributors' && (
         <div className="table-scroll">
           <table className="clean-table">
             <thead>
               <tr>
                 <th>User</th>
-                <th>Role</th>
+                <th>Trust Tier</th>
                 <th>Daily limit</th>
                 <th>Access</th>
               </tr>
@@ -444,6 +599,7 @@ export const AdminView: React.FC = () => {
             <tbody>
               {users.map((u) => {
                 const draftVal = rateDrafts[u.ownerId] ?? String(u.rateLimitPerDay ?? 25);
+                const isTargetAdmin = u.role === 'admin';
                 return (
                   <tr key={u.ownerId}>
                     <td>
@@ -451,21 +607,36 @@ export const AdminView: React.FC = () => {
                       <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{u.email}</div>
                     </td>
                     <td>
-                      <select
-                        aria-label={`Role for ${u.email}`}
-                        className="select"
-                        style={{ width: 'auto', padding: '5px 8px', fontSize: '13px' }}
-                        value={u.role}
-                        disabled={busyId === u.ownerId || u.ownerId === user?.uid}
-                        onChange={(e) =>
-                          void handleModerate(u, { role: e.target.value as UserRole }, 'Role updated')
-                        }
-                      >
-                        <option value="user">user</option>
-                        <option value="contributor">contributor</option>
-                        <option value="core_trusted">core_trusted</option>
-                        <option value="admin">admin</option>
-                      </select>
+                      {isTargetAdmin ? (
+                        <span className="pill-tag real">{ROLE_LABELS.admin}</span>
+                      ) : (
+                        <div
+                          className="segmented"
+                          role="group"
+                          aria-label={`Trust tier for ${u.email}`}
+                        >
+                          {TIER_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.role}
+                              type="button"
+                              className="segmented-btn"
+                              style={{ height: '28px', padding: '0 10px', fontSize: '12px' }}
+                              aria-pressed={u.role === opt.role}
+                              disabled={busyId === u.ownerId}
+                              onClick={() => {
+                                if (u.role === opt.role) return;
+                                void handleModerate(
+                                  u,
+                                  { role: opt.role },
+                                  `Set to ${ROLE_LABELS[opt.role]}`,
+                                );
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -513,6 +684,118 @@ export const AdminView: React.FC = () => {
           </table>
         </div>
       )}
+
+      {/* Full-Resolution Image Lightbox Modal */}
+      <dialog
+        ref={lightboxRef}
+        className="lightbox-dialog"
+        aria-label="Inspect submission image"
+        onClose={() => setLightboxSub(null)}
+      >
+        {activeLightboxSub && (
+          <>
+            <div className="lightbox-head">
+              <div className="lightbox-meta">
+                <span className={`pill-tag ${activeLightboxSub.label === 'ai' ? 'ai' : 'real'}`}>
+                  {activeLightboxSub.label.toUpperCase()}
+                </span>
+                <span className="pill-tag">{MEDIA_TYPE_LABELS[activeLightboxSub.mediaType]}</span>
+                <span className="pill-tag">{activeLightboxSub.status.replace('_', ' ')}</span>
+                {lightboxResolution && (
+                  <span className="pill-tag mono" style={{ fontSize: '11.5px' }}>
+                    {lightboxResolution}
+                  </span>
+                )}
+                {userEmailById.get(activeLightboxSub.ownerId) && (
+                  <span style={{ color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                    {userEmailById.get(activeLightboxSub.ownerId)}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setLightboxZoomed((z) => !z)}
+                  disabled={!lightboxImageUrl}
+                >
+                  {lightboxZoomed ? <ZoomOut size={13} /> : <ZoomIn size={13} />}
+                  {lightboxZoomed ? '1× Fit' : '2× Zoom'}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={() => lightboxRef.current?.close()}
+                  aria-label="Close lightbox"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            <div className={`lightbox-stage ${lightboxZoomed ? 'zoomed' : ''}`}>
+              {lightboxImageUrl ? (
+                <img
+                  src={lightboxImageUrl}
+                  alt={`Submission ${activeLightboxSub.imageHash.slice(0, 8)}`}
+                  className={lightboxZoomed ? 'zoomed' : 'fit'}
+                  style={
+                    lightboxZoomed && lightboxNaturalWidth > 0
+                      ? { width: `${lightboxNaturalWidth * 2}px` }
+                      : undefined
+                  }
+                  onClick={() => setLightboxZoomed((z) => !z)}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth > 0) {
+                      setLightboxNaturalWidth(img.naturalWidth);
+                      setLightboxResolution((prev) =>
+                        prev || `${img.naturalWidth}×${img.naturalHeight}`,
+                      );
+                    }
+                  }}
+                />
+              ) : (
+                <span style={{ color: '#A1A1AA', fontSize: '13.5px' }}>
+                  {lightboxLoading ? 'Loading full-resolution image…' : 'Image unavailable'}
+                </span>
+              )}
+            </div>
+
+            <div className="lightbox-foot">
+              <span className="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                #{activeLightboxSub.imageHash.slice(0, 12)}
+                {lightboxLoading ? ' · Loading full-res…' : ''}
+              </span>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-approve btn-sm"
+                  disabled={busyId === activeLightboxSub.id || activeLightboxSub.status === 'approved'}
+                  onClick={() => void handleDecideSub(activeLightboxSub, 'approve')}
+                >
+                  <Check size={14} /> Approve
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={busyId === activeLightboxSub.id || activeLightboxSub.status === 'denied'}
+                  onClick={() => {
+                    const target = activeLightboxSub;
+                    lightboxRef.current?.close();
+                    setPendingDenySub(target);
+                  }}
+                >
+                  <Ban size={14} /> Deny &amp; Unlearn
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </dialog>
 
       <ConfirmDialog
         open={Boolean(pendingDenySub)}

@@ -35,6 +35,7 @@ export class MemoryStore {
     this.scanHistory = new Map();
     this.auditLogs = new Map();
     this.deviceTokens = new Map();
+    this.submissionImages = new Map();
   }
 
   async checkConnection() {
@@ -273,6 +274,21 @@ export class MemoryStore {
       }
     }
     return count;
+  }
+
+  async putSubmissionImage(subId, buffer) {
+    const buf = Buffer.isBuffer(buffer) ? Buffer.from(buffer) : Buffer.from(buffer);
+    this.submissionImages.set(subId, buf);
+    return true;
+  }
+
+  async getSubmissionImage(subId) {
+    const buf = this.submissionImages.get(subId);
+    return buf ? Buffer.from(buf) : null;
+  }
+
+  async deleteSubmissionImage(subId) {
+    return this.submissionImages.delete(subId);
   }
 }
 
@@ -587,6 +603,18 @@ export class FirestoreStore {
       await batch.commit();
     }
     return deleted;
+  }
+
+  async putSubmissionImage(_subId, _buffer) {
+    return false;
+  }
+
+  async getSubmissionImage(_subId) {
+    return null;
+  }
+
+  async deleteSubmissionImage(_subId) {
+    return false;
   }
 }
 

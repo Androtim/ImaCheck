@@ -729,6 +729,17 @@ class ImaCheckCoreTest {
         assertTrue(AccountAdminClient.canContribute("imk_123456789", "contributor"))
         assertFalse(AccountAdminClient.canContribute("imk_123456789", "user"))
         assertFalse(AccountAdminClient.canContribute(null, "admin"))
+
+        assertEquals("Auto-Approve", AccountAdminClient.formatRoleLabel("core_trusted"))
+        assertEquals("Needs Review", AccountAdminClient.formatRoleLabel("contributor"))
+        assertEquals("Admin", AccountAdminClient.formatRoleLabel("admin"))
+        assertEquals("Standard", AccountAdminClient.formatRoleLabel("user"))
+        assertEquals("Standard", AccountAdminClient.formatRoleLabel(null))
+
+        assertEquals(
+            "https://imacheck-app.cloud.run/api/admin/submissions/sub_abc123/image",
+            AccountAdminClient.buildSubmissionImageUrl("https://imacheck-app.cloud.run/api/deep-check", "sub_abc123"),
+        )
     }
 
     @Test

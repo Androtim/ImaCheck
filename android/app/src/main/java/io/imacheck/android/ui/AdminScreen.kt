@@ -1,11 +1,14 @@
 package io.imacheck.android.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,8 +33,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +45,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.imacheck.android.ImaCheckApp
 import io.imacheck.android.model.AppPreferences
 import io.imacheck.android.network.AccountAdminClient
+import io.imacheck.android.network.AdminApplicationItem
 import io.imacheck.android.network.AdminContributorItem
 import io.imacheck.android.network.AdminOverviewData
 import io.imacheck.android.network.AdminSubmissionItem
@@ -71,6 +82,7 @@ fun AdminScreen(
     var actionNotice by remember { mutableStateOf<String?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Queue, 1 = Users
     var busyItemId by remember { mutableStateOf<String?>(null) }
+    var inspectingSubmissionId by remember { mutableStateOf<String?>(null) }
 
     fun loadOverview() {
         if (token.isNullOrBlank()) {
@@ -92,10 +104,68 @@ fun AdminScreen(
         }
     }
 
+    fun decideSubmission(item: AdminSubmissionItem, decision: String) {
+        if (token.isNullOrBlank()) return
+        scope.launch {
+            busyItemId = item.id
+            app.accountAdminClient.reviewSubmission(
+                serverUrl = prefs.deepCheckServerUrl,
+                token = token,
+                submissionId = item.id,
+                decision = decision,
+            ).fold(
+                onSuccess = { receipt ->
+                    overview = overview?.let { cur ->
+                        val updatedList = cur.submissions.map { s ->
+                            if (s.id == item.id) {
+                                s.copy(
+                                    status = receipt.newStatus,
+                                    appliedToOnlineModel = decision == "approve",
+                                    unlearned = receipt.unlearned,
+                                )
+                            } else s
+                        }
+                        cur.copy(
+                            onlineHeadSamples = receipt.onlineHeadSamples ?: cur.onlineHeadSamples,
+                            pendingCount = updatedList.count { it.status == "pending" },
+                            submissions = updatedList,
+                        )
+                    }
+                    actionNotice = when {
+                        decision == "approve" -> "Approved ${item.id.take(10)} · Applied to model"
+                        receipt.unlearned -> "Denied & Unlearned ✓"
+                        else -> "Denied ${item.id.take(10)}"
+                    }
+                },
+                onFailure = { err ->
+                    errorMsg = err.message ?: "Action failed."
+                },
+            )
+            busyItemId = null
+        }
+    }
+
     LaunchedEffect(token, prefs.deepCheckServerUrl) {
         if (!token.isNullOrBlank()) {
             loadOverview()
         }
+    }
+
+    // Full-screen pinch-to-zoom lightbox when inspecting a submission
+    val inspectingItem = inspectingSubmissionId?.let { id ->
+        overview?.submissions?.firstOrNull { it.id == id }
+    }
+    if (inspectingItem != null && !token.isNullOrBlank()) {
+        SubmissionZoomLightboxDialog(
+            app = app,
+            serverUrl = prefs.deepCheckServerUrl,
+            token = token,
+            item = inspectingItem,
+            busy = busyItemId == inspectingItem.id,
+            onApprove = { decideSubmission(inspectingItem, "approve") },
+            onDeny = { decideSubmission(inspectingItem, "deny") },
+            onDismiss = { inspectingSubmissionId = null },
+        )
     }
 
     Column(
@@ -170,6 +240,8 @@ fun AdminScreen(
                 CircularProgressIndicator(strokeWidth = 2.5.dp)
             }
         } else if (data != null) {
+            val pendingApps = data.applications.filter { it.status.equals("pending", ignoreCase = true) }
+
             // 2x2 KPI Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -187,8 +259,13 @@ fun AdminScreen(
             }
 
             // Sub-tabs: Queue | Users
+            val usersLabel = if (pendingApps.isNotEmpty()) {
+                "Users (${data.contributors.size} · ${pendingApps.size} req)"
+            } else {
+                "Users (${data.contributors.size})"
+            }
             AdminSegmentedToggle(
-                options = listOf("Queue (${data.submissions.size})", "Users (${data.contributors.size})"),
+                options = listOf("Queue (${data.submissions.size})", usersLabel),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
             )
@@ -206,77 +283,45 @@ fun AdminScreen(
                         SubmissionQueueCard(
                             item = item,
                             busy = busyItemId == item.id,
-                            onApprove = {
-                                if (token.isNullOrBlank()) return@SubmissionQueueCard
+                            onInspect = { inspectingSubmissionId = item.id },
+                            onApprove = { decideSubmission(item, "approve") },
+                            onDeny = { decideSubmission(item, "deny") },
+                        )
+                    }
+                }
+            } else {
+                // Pending contributor applications at the top of Users tab when non-empty
+                if (pendingApps.isNotEmpty()) {
+                    Text(
+                        text = "Pending Applications (${pendingApps.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    pendingApps.forEach { application ->
+                        PendingApplicationCard(
+                            application = application,
+                            busy = busyItemId == application.id,
+                            onDecide = { decision ->
+                                if (token.isNullOrBlank()) return@PendingApplicationCard
                                 scope.launch {
-                                    busyItemId = item.id
-                                    app.accountAdminClient.reviewSubmission(
+                                    busyItemId = application.id
+                                    app.accountAdminClient.reviewContributorApplication(
                                         serverUrl = prefs.deepCheckServerUrl,
                                         token = token,
-                                        submissionId = item.id,
-                                        decision = "approve",
+                                        appId = application.id,
+                                        decision = decision,
                                     ).fold(
-                                        onSuccess = { receipt ->
-                                            overview = overview?.let { cur ->
-                                                val updatedList = cur.submissions.map { s ->
-                                                    if (s.id == item.id) {
-                                                        s.copy(
-                                                            status = receipt.newStatus,
-                                                            appliedToOnlineModel = true,
-                                                            unlearned = false,
-                                                        )
-                                                    } else s
-                                                }
-                                                cur.copy(
-                                                    onlineHeadSamples = receipt.onlineHeadSamples ?: cur.onlineHeadSamples,
-                                                    pendingCount = updatedList.count { it.status == "pending" },
-                                                    submissions = updatedList,
-                                                )
+                                        onSuccess = {
+                                            val label = when (decision) {
+                                                "approve_core_trusted" -> "Auto-Approve"
+                                                "approve_contributor" -> "Needs Review"
+                                                else -> "Rejected"
                                             }
-                                            actionNotice = "Approved ${item.id.take(10)} · Applied to model"
+                                            actionNotice = "${application.email.ifBlank { application.ownerId.take(10) }} → $label"
+                                            loadOverview()
                                         },
                                         onFailure = { err ->
-                                            errorMsg = err.message ?: "Approve failed."
-                                        },
-                                    )
-                                    busyItemId = null
-                                }
-                            },
-                            onDeny = {
-                                if (token.isNullOrBlank()) return@SubmissionQueueCard
-                                scope.launch {
-                                    busyItemId = item.id
-                                    app.accountAdminClient.reviewSubmission(
-                                        serverUrl = prefs.deepCheckServerUrl,
-                                        token = token,
-                                        submissionId = item.id,
-                                        decision = "deny",
-                                    ).fold(
-                                        onSuccess = { receipt ->
-                                            overview = overview?.let { cur ->
-                                                val updatedList = cur.submissions.map { s ->
-                                                    if (s.id == item.id) {
-                                                        s.copy(
-                                                            status = receipt.newStatus,
-                                                            appliedToOnlineModel = false,
-                                                            unlearned = receipt.unlearned,
-                                                        )
-                                                    } else s
-                                                }
-                                                cur.copy(
-                                                    onlineHeadSamples = receipt.onlineHeadSamples ?: cur.onlineHeadSamples,
-                                                    pendingCount = updatedList.count { it.status == "pending" },
-                                                    submissions = updatedList,
-                                                )
-                                            }
-                                            actionNotice = if (receipt.unlearned) {
-                                                "Denied & Unlearned ✓"
-                                            } else {
-                                                "Denied ${item.id.take(10)}"
-                                            }
-                                        },
-                                        onFailure = { err ->
-                                            errorMsg = err.message ?: "Deny failed."
+                                            errorMsg = err.message ?: "Application decision failed."
                                         },
                                     )
                                     busyItemId = null
@@ -285,7 +330,7 @@ fun AdminScreen(
                         )
                     }
                 }
-            } else {
+
                 if (data.contributors.isEmpty()) {
                     Text(
                         text = "No contributors yet.",
@@ -298,15 +343,15 @@ fun AdminScreen(
                         ContributorUserCard(
                             user = user,
                             busy = busyItemId == user.uid,
-                            onPromoteCore = {
-                                if (token.isNullOrBlank()) return@ContributorUserCard
+                            onChangeRole = { newRole ->
+                                if (token.isNullOrBlank() || newRole == user.role) return@ContributorUserCard
                                 scope.launch {
                                     busyItemId = user.uid
                                     app.accountAdminClient.updateUserModeration(
                                         serverUrl = prefs.deepCheckServerUrl,
                                         token = token,
                                         uid = user.uid,
-                                        role = "core_trusted",
+                                        role = newRole,
                                     ).fold(
                                         onSuccess = { updated ->
                                             overview = overview?.let { cur ->
@@ -316,10 +361,10 @@ fun AdminScreen(
                                                     },
                                                 )
                                             }
-                                            actionNotice = "Promoted ${user.email.ifBlank { user.uid }} to Core Trusted"
+                                            actionNotice = "${user.email.ifBlank { user.uid.take(10) }} → ${AccountAdminClient.formatRoleLabel(updated.role)}"
                                         },
                                         onFailure = { err ->
-                                            errorMsg = err.message ?: "Promotion failed."
+                                            errorMsg = err.message ?: "Role update failed."
                                         },
                                     )
                                     busyItemId = null
@@ -368,6 +413,328 @@ fun AdminScreen(
 }
 
 @Composable
+private fun SubmissionZoomLightboxDialog(
+    app: ImaCheckApp,
+    serverUrl: String,
+    token: String,
+    item: AdminSubmissionItem,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isAi = item.label.equals("ai", ignoreCase = true)
+    val labelColor = if (isAi) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictRealDark
+
+    val fallbackThumb = remember(item.thumbnailDataUrl) { decodeDataUrlBitmap(item.thumbnailDataUrl) }
+    var fullBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    var resolutionLabel by remember(item.id) { mutableStateOf("Thumbnail") }
+    var loadingFull by remember(item.id) { mutableStateOf(true) }
+
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+
+    DisposableEffect(item.id) {
+        onDispose {
+            fullBitmap?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    LaunchedEffect(item.id, serverUrl, token) {
+        loadingFull = true
+        app.accountAdminClient.fetchSubmissionFullImage(serverUrl, token, item.id).fold(
+            onSuccess = { (bmp, res) ->
+                fullBitmap?.let { if (!it.isRecycled) it.recycle() }
+                fullBitmap = bmp
+                resolutionLabel = if (res == "full") "Full-Res" else "Thumbnail"
+            },
+            onFailure = {
+                resolutionLabel = "Thumbnail"
+            },
+        )
+        loadingFull = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF09090B)),
+        ) {
+            // Pinch-to-zoom (1f..5f), pan, and double-tap (1f <-> 2.5f) canvas
+            val displayImage: ImageBitmap? = fullBitmap?.takeIf { !it.isRecycled }?.asImageBitmap() ?: fallbackThumb
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.id) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.25f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.5f
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(item.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offset = if (nextScale <= 1.02f) {
+                                Offset.Zero
+                            } else {
+                                Offset(offset.x + pan.x, offset.y + pan.y)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (displayImage != null) {
+                    Image(
+                        bitmap = displayImage,
+                        contentDescription = "Full-resolution submission preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                    )
+                } else if (!loadingFull) {
+                    Text(
+                        text = "No image preview available",
+                        color = Color(0xFFA1A1AA),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                if (loadingFull) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC18181B),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Loading full-res…",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Sleek top bar
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xCC09090B))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = labelColor.copy(alpha = 0.22f),
+                    ) {
+                        Text(
+                            text = if (isAi) "AI" else "Real",
+                            color = labelColor,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (resolutionLabel == "Full-Res") {
+                            ImaCheckPalette.SwitchActiveGreen.copy(alpha = 0.22f)
+                        } else {
+                            Color(0xFF27272A)
+                        },
+                    ) {
+                        Text(
+                            text = resolutionLabel,
+                            color = if (resolutionLabel == "Full-Res") {
+                                ImaCheckPalette.VerdictRealDark
+                            } else {
+                                Color(0xFFD4D4D8)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = item.contributorEmail.ifBlank { item.ownerId.take(10) },
+                        color = Color(0xFFE4E4E7),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    shape = CircleShape,
+                    color = Color(0xFF27272A),
+                ) {
+                    Text(
+                        text = "✕",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            // Sleek bottom moderation bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xDD09090B))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${if (item.unlearned) "Unlearned ✓" else item.status} · ${item.mediaType} · Pinch or double-tap to zoom",
+                    color = Color(0xFFA1A1AA),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        enabled = !busy && item.status != "approved",
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFF4F4F5),
+                            contentColor = Color(0xFF0D0D0F),
+                        ),
+                        onClick = onApprove,
+                    ) {
+                        Text("Approve", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        shape = CircleShape,
+                        enabled = !busy && item.status != "denied",
+                        border = BorderStroke(1.dp, ImaCheckPalette.VerdictAiDark.copy(alpha = 0.75f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = ImaCheckPalette.VerdictAiDark,
+                        ),
+                        onClick = onDeny,
+                    ) {
+                        Text(
+                            text = if (item.appliedToOnlineModel) "Deny & Unlearn" else "Deny",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingApplicationCard(
+    application: AdminApplicationItem,
+    busy: Boolean,
+    onDecide: (String) -> Unit,
+) {
+    val darkTheme = isSystemInDarkTheme()
+    val dangerColor = if (darkTheme) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictAiLight
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = application.email.ifBlank { application.displayName.ifBlank { application.ownerId.take(12) } },
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (application.reason.isNotBlank()) {
+                Text(
+                    text = application.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilledTonalButton(
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    enabled = !busy,
+                    onClick = { onDecide("approve_contributor") },
+                ) {
+                    Text("Review", maxLines = 1)
+                }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    enabled = !busy,
+                    onClick = { onDecide("approve_core_trusted") },
+                ) {
+                    Text("Auto", maxLines = 1)
+                }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    shape = CircleShape,
+                    enabled = !busy,
+                    border = BorderStroke(1.dp, dangerColor.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerColor),
+                    onClick = { onDecide("reject") },
+                ) {
+                    Text("Reject", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AdminKpiTile(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
@@ -396,6 +763,7 @@ private fun AdminKpiTile(label: String, value: String, modifier: Modifier = Modi
 private fun SubmissionQueueCard(
     item: AdminSubmissionItem,
     busy: Boolean,
+    onInspect: () -> Unit,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
 ) {
@@ -411,7 +779,10 @@ private fun SubmissionQueueCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onInspect),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
@@ -424,15 +795,42 @@ private fun SubmissionQueueCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (thumbBitmap != null) {
-                    Image(
-                        bitmap = thumbBitmap,
-                        contentDescription = "Submission thumbnail",
-                        contentScale = ContentScale.Crop,
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .clickable(onClick = onInspect),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (thumbBitmap != null) {
+                        Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = "Tap to inspect full-resolution submission",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = "View",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Subtle expand/zoom badge in corner
+                    Box(
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .background(Color(0xBB09090B), CircleShape)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = "⤢",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
 
                 Column(
@@ -476,7 +874,7 @@ private fun SubmissionQueueCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${item.mediaType} · ${item.platformTag.ifBlank { item.sourceMode }}",
+                        text = "${item.mediaType} · ${item.platformTag.ifBlank { item.sourceMode }} · Tap to zoom",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -520,13 +918,18 @@ private fun SubmissionQueueCard(
 private fun ContributorUserCard(
     user: AdminContributorItem,
     busy: Boolean,
-    onPromoteCore: () -> Unit,
+    onChangeRole: (String) -> Unit,
     onToggleBan: () -> Unit,
 ) {
     val darkTheme = isSystemInDarkTheme()
     val isAdmin = user.role.equals("admin", ignoreCase = true)
-    val isCore = user.role.equals("core_trusted", ignoreCase = true)
     val dangerColor = if (darkTheme) ImaCheckPalette.VerdictAiDark else ImaCheckPalette.VerdictAiLight
+
+    val roleIndex = when (user.role.lowercase()) {
+        "contributor" -> 1
+        "core_trusted" -> 2
+        else -> 0
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -575,30 +978,29 @@ private fun ContributorUserCard(
             }
 
             if (!isAdmin) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!isCore) {
-                        FilledTonalButton(
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape,
-                            enabled = !busy,
-                            onClick = onPromoteCore,
-                        ) {
-                            Text("Promote Core")
+                AdminSegmentedToggle(
+                    options = listOf("User", "Needs Review", "Auto-Approve"),
+                    selectedIndex = roleIndex,
+                    enabled = !busy,
+                    onSelect = { idx ->
+                        val nextRole = when (idx) {
+                            1 -> "contributor"
+                            2 -> "core_trusted"
+                            else -> "user"
                         }
-                    }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        shape = CircleShape,
-                        enabled = !busy,
-                        border = BorderStroke(1.dp, dangerColor.copy(alpha = 0.6f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerColor),
-                        onClick = onToggleBan,
-                    ) {
-                        Text(if (user.banned) "Unban" else "Ban")
-                    }
+                        onChangeRole(nextRole)
+                    },
+                )
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape,
+                    enabled = !busy,
+                    border = BorderStroke(1.dp, dangerColor.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerColor),
+                    onClick = onToggleBan,
+                ) {
+                    Text(if (user.banned) "Unban" else "Ban")
                 }
             }
         }
@@ -610,6 +1012,7 @@ private fun AdminSegmentedToggle(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
+    enabled: Boolean = true,
 ) {
     val darkTheme = isSystemInDarkTheme()
     val trackColor = if (darkTheme) ImaCheckPalette.DarkSurfaceHigh else ImaCheckPalette.LightSurfaceHigh
@@ -632,8 +1035,8 @@ private fun AdminSegmentedToggle(
                     .weight(1f)
                     .clip(CircleShape)
                     .background(if (selected) activeBg else Color.Transparent)
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                    .clickable(enabled = enabled) { onSelect(idx) }
+                    .padding(vertical = 10.dp, horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -642,6 +1045,7 @@ private fun AdminSegmentedToggle(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) activeInk else inactiveInk,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

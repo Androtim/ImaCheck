@@ -21,7 +21,7 @@ import {
   extractMultiCropTensors,
   detectSessionInputSize,
 } from '../backend/onnxEngine.js';
-import { parseGsUri } from '../backend/gcs.js';
+import { parseGsUri, uploadGcsObject, deleteGcsObject } from '../backend/gcs.js';
 
 process.env.IMACHECK_TEST_STORE = 'memory';
 
@@ -1792,6 +1792,227 @@ test('waitForTeacherReady, GET /api/health?warmup=1, and inferFromImageBuffer aw
   assert.equal(pred.architecture, 'swinv2_base_window16_256-multihead-int8-onnx');
   assert.equal(pred.inputSize, 256);
 });
+
+test('Full-resolution EXIF-stripped submission image storage, admin inspection endpoint (full + legacy thumbnail + RBAC), GDPR cleanup, and role transitions', async (t) => {
+  // 1. Verify GCS uploadGcsObject & deleteGcsObject helpers (including 404 ignore)
+  {
+    const gcsCalls = [];
+    const mockFetch = async (url, init) => {
+      gcsCalls.push({ url, method: init?.method, headers: init?.headers });
+      if (init?.method === 'POST') return new Response('{}', { status: 200 });
+      if (init?.method === 'DELETE' && url.includes('already-gone')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(null, { status: 204 });
+    };
+    const up = await uploadGcsObject(
+      'gs://imacheck-models-demo/submissions/sub_test.jpg',
+      Buffer.from('jpeg-bytes'),
+      'image/jpeg',
+      { fetchFn: mockFetch, getAccessToken: async () => 'adc-rw-token' }
+    );
+    assert.equal(up.ok, true);
+    assert.match(gcsCalls[0].url, /upload\/storage\/v1\/b\/imacheck-models-demo\/o\?uploadType=media&name=submissions%2Fsub_test\.jpg/);
+    assert.equal(gcsCalls[0].headers.Authorization, 'Bearer adc-rw-token');
+    assert.equal(gcsCalls[0].headers['Content-Type'], 'image/jpeg');
+
+    const delOk = await deleteGcsObject('gs://imacheck-models-demo/submissions/sub_test.jpg', {
+      fetchFn: mockFetch,
+      getAccessToken: async () => 'adc-rw-token',
+    });
+    assert.equal(delOk.ok, true);
+
+    const del404 = await deleteGcsObject('gs://imacheck-models-demo/submissions/already-gone.jpg', {
+      fetchFn: mockFetch,
+      getAccessToken: async () => 'adc-rw-token',
+    });
+    assert.equal(del404.ok, true);
+    assert.equal(del404.notFound, true);
+  }
+
+  // 2. Boot test server and test full-resolution submission image flow
+  const store = new MemoryStore();
+  const config = { ...getRuntimeConfig(), testMemoryMode: true };
+  const started = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    store,
+    config,
+    tokenVerifier: testTokenVerifier,
+  });
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  t.after(() => new Promise((resolve) => started.server.close(resolve)));
+
+  // Provision admin + user1 + admin Personal Device Token
+  await api(baseUrl, '/api/me', { token: 'tok-admin' });
+  await api(baseUrl, '/api/me', { token: 'tok-user1' });
+  const adminTokenRes = await api(baseUrl, '/api/me/device-token', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { label: 'Android Admin Inspection' },
+  });
+  assert.equal(adminTokenRes.status, 201);
+  const adminDeviceToken = adminTokenRes.json.token;
+
+  // Create a real 640x480 PNG image with sharp
+  const fullPngBuf = await sharp({
+    create: { width: 640, height: 480, channels: 4, background: { r: 75, g: 135, b: 215, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  // Admin submits via POST /api/contributions WITHOUT thumbnailDataUrl -> full JPEG stored + 160px auto-thumbnail generated
+  const fullSubRes = await api(baseUrl, '/api/contributions', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: {
+      label: 'ai',
+      mediaType: 'photo',
+      sourceMode: 'upload',
+      features: makeFeatureVector(801, 0.25),
+      imageBase64: `data:image/png;base64,${fullPngBuf.toString('base64')}`,
+      gdprConsent: true,
+    },
+  });
+  assert.equal(fullSubRes.status, 201);
+  assert.equal(fullSubRes.json.submission.hasFullImage, true);
+  assert.match(fullSubRes.json.submission.thumbnailDataUrl, /^data:image\/jpeg;base64,/);
+  const fullSubId = fullSubRes.json.submission.id;
+
+  // GET /api/admin/overview reports hasFullImage: true on the submission
+  const overviewRes = await api(baseUrl, '/api/admin/overview', { token: adminDeviceToken });
+  assert.equal(overviewRes.status, 200);
+  const overviewSub = overviewRes.json.submissions.find((s) => s.id === fullSubId);
+  assert.ok(overviewSub);
+  assert.equal(overviewSub.hasFullImage, true);
+
+  // GET /api/admin/submissions/:id/image -> 200 full JPEG for admin (both Firebase & imk_ device token!)
+  for (const tok of ['tok-admin', adminDeviceToken]) {
+    const imgRes = await fetch(`${baseUrl}/api/admin/submissions/${fullSubId}/image`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.headers.get('content-type'), 'image/jpeg');
+    assert.equal(imgRes.headers.get('cache-control'), 'private, max-age=300');
+    assert.equal(imgRes.headers.get('x-imacheck-image-resolution'), 'full');
+    const imgBuf = Buffer.from(await imgRes.arrayBuffer());
+    const meta = await sharp(imgBuf).metadata();
+    assert.equal(meta.format, 'jpeg');
+    assert.equal(meta.width, 640);
+    assert.equal(meta.height, 480);
+    assert.equal(meta.exif, undefined, 'Stored full-res JPEG must remain EXIF-free');
+  }
+
+  // Non-admin receives 403 Forbidden on GET /api/admin/submissions/:id/image
+  const nonAdminImgRes = await fetch(`${baseUrl}/api/admin/submissions/${fullSubId}/image`, {
+    headers: { Authorization: 'Bearer tok-user1' },
+  });
+  assert.equal(nonAdminImgRes.status, 403);
+
+  // 3. Legacy submission with only thumbnailDataUrl falls back cleanly with X-ImaCheck-Image-Resolution: thumbnail
+  const tinyThumbPng = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: { r: 200, g: 50, b: 80, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const legacySubRes = await api(baseUrl, '/api/contributions', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: {
+      label: 'real',
+      mediaType: 'photo',
+      sourceMode: 'upload',
+      features: makeFeatureVector(802, -0.2),
+      thumbnailDataUrl: `data:image/png;base64,${tinyThumbPng.toString('base64')}`,
+      gdprConsent: true,
+    },
+  });
+  assert.equal(legacySubRes.status, 201);
+  assert.equal(legacySubRes.json.submission.hasFullImage, false);
+  const legacySubId = legacySubRes.json.submission.id;
+
+  const legacyImgRes = await fetch(`${baseUrl}/api/admin/submissions/${legacySubId}/image`, {
+    headers: { Authorization: `Bearer ${adminDeviceToken}` },
+  });
+  assert.equal(legacyImgRes.status, 200);
+  assert.equal(legacyImgRes.headers.get('content-type'), 'image/png');
+  assert.equal(legacyImgRes.headers.get('x-imacheck-image-resolution'), 'thumbnail');
+  assert.ok((await legacyImgRes.arrayBuffer()).byteLength > 0);
+
+  // 4. Role transitions: user <-> contributor (pending / Needs Review) <-> core_trusted (auto_approved)
+  const submitAsUser1 = (seed) =>
+    api(baseUrl, '/api/contributions', {
+      method: 'POST',
+      token: 'tok-user1',
+      body: {
+        label: 'ai',
+        mediaType: 'photo',
+        sourceMode: 'upload',
+        features: makeFeatureVector(seed, 0.1),
+        imageBase64: `data:image/png;base64,${fullPngBuf.toString('base64')}`,
+        gdprConsent: true,
+      },
+    });
+
+  // Starts as 'user' -> 403
+  assert.equal((await submitAsUser1(901)).status, 403);
+
+  // Promote to 'contributor' -> pending, appliedToOnlineModel: false
+  await api(baseUrl, '/api/admin/users/uid-user1/moderation', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { role: 'contributor' },
+  });
+  const contribPending = await submitAsUser1(902);
+  assert.equal(contribPending.status, 201);
+  assert.equal(contribPending.json.submission.status, 'pending');
+  assert.equal(contribPending.json.submission.appliedToOnlineModel, false);
+  assert.equal(contribPending.json.submission.hasFullImage, true);
+  const user1SubId = contribPending.json.submission.id;
+
+  // Promote to 'core_trusted' -> auto_approved, appliedToOnlineModel: true
+  await api(baseUrl, '/api/admin/users/uid-user1/moderation', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { role: 'core_trusted' },
+  });
+  const trustedAuto = await submitAsUser1(903);
+  assert.equal(trustedAuto.status, 201);
+  assert.equal(trustedAuto.json.submission.status, 'auto_approved');
+  assert.equal(trustedAuto.json.submission.appliedToOnlineModel, true);
+
+  // Demote back to 'contributor' -> pending again
+  await api(baseUrl, '/api/admin/users/uid-user1/moderation', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { role: 'contributor' },
+  });
+  const demotedPending = await submitAsUser1(904);
+  assert.equal(demotedPending.status, 201);
+  assert.equal(demotedPending.json.submission.status, 'pending');
+  assert.equal(demotedPending.json.submission.appliedToOnlineModel, false);
+
+  // Demote back to 'user' -> 403
+  await api(baseUrl, '/api/admin/users/uid-user1/moderation', {
+    method: 'POST',
+    token: 'tok-admin',
+    body: { role: 'user' },
+  });
+  assert.equal((await submitAsUser1(905)).status, 403);
+
+  // 5. GDPR Art. 17 deletion deletes stored full-resolution images for user1
+  const gdprDel = await api(baseUrl, '/api/gdpr/account', {
+    method: 'DELETE',
+    token: 'tok-user1',
+    body: { confirmDelete: true },
+  });
+  assert.equal(gdprDel.status, 200);
+  const afterGdprImgRes = await fetch(`${baseUrl}/api/admin/submissions/${user1SubId}/image`, {
+    headers: { Authorization: 'Bearer tok-admin' },
+  });
+  assert.equal(afterGdprImgRes.status, 404);
+});
+
 
 
 

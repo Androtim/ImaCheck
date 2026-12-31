@@ -116,8 +116,28 @@ export async function createApp(options = {}) {
       releasesFetchFn: options.releasesFetchFn,
     })
   );
-  app.use('/api', createUserRouter({ store, config, onlineModel, auth }));
-  app.use('/api/admin', createAdminRouter({ store, config, onlineModel, auth }));
+  app.use(
+    '/api',
+    createUserRouter({
+      store,
+      config,
+      onlineModel,
+      auth,
+      gcsFetchFn: options.gcsFetchFn,
+      gcsGetAccessToken: options.gcsGetAccessToken,
+    })
+  );
+  app.use(
+    '/api/admin',
+    createAdminRouter({
+      store,
+      config,
+      onlineModel,
+      auth,
+      gcsFetchFn: options.gcsFetchFn,
+      gcsGetAccessToken: options.gcsGetAccessToken,
+    })
+  );
 
   // 404 handler for unknown /api routes
   app.use('/api', (_req, res) => {

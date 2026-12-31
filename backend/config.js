@@ -88,6 +88,7 @@ export function getRuntimeConfig() {
     teacherInputSizeExplicit: Boolean((process.env.IMACHECK_TEACHER_INPUT_SIZE || '').trim()),
     teacherVersion: (process.env.IMACHECK_TEACHER_VERSION || '2.0.0').trim(),
     modelsGcsPrefix: (process.env.IMACHECK_MODELS_GCS_PREFIX || '').trim().replace(/\/+$/, ''),
+    submissionsGcsPrefix: (process.env.IMACHECK_SUBMISSIONS_GCS_PREFIX || '').trim().replace(/\/+$/, ''),
     webDistDir: path.join(ROOT_DIR, 'web', 'dist'),
     testMemoryMode: isTestMemoryMode(),
   };

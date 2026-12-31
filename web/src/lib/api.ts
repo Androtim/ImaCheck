@@ -1058,3 +1058,40 @@ export async function revokeDeviceToken(
     return { ok: false, error: 'Server unreachable.' };
   }
 }
+
+export interface AdminSubmissionImageResult {
+  ok: boolean;
+  url?: string;
+  resolution?: string | null;
+  error?: string;
+}
+
+export async function fetchAdminSubmissionImageUrl(
+  submissionId: string,
+  settings: AppSettings,
+): Promise<AdminSubmissionImageResult> {
+  const baseUrl = getApiBaseUrl(settings);
+  try {
+    const headers = await buildAuthHeaders(settings, '');
+    const resp = await fetch(
+      `${baseUrl}/api/admin/submissions/${encodeURIComponent(submissionId)}/image`,
+      {
+        method: 'GET',
+        headers,
+      },
+    );
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}` };
+    }
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.startsWith('image/') && contentType.includes('json')) {
+      return { ok: false, error: 'Full-resolution image not available.' };
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const resolution = resp.headers.get('X-ImaCheck-Image-Resolution');
+    return { ok: true, url, resolution };
+  } catch {
+    return { ok: false, error: 'Server unreachable.' };
+  }
+}

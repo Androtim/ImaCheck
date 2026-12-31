@@ -215,35 +215,38 @@ export function createAuthMiddleware({ store, config, tokenVerifier }) {
     }
   };
 
-  const requireAdmin = async (req, res, next) => {
-    return requireAuth(req, res, async () => {
-      try {
-        const profile = req.profile || (await ensureUserProfile(store, config, req.user));
-        req.profile = profile;
-        if (profile.banned) {
-          return res.status(403).json({
-            ok: false,
-            error: 'Account is suspended.',
-            code: 'ACCOUNT_BANNED',
-          });
-        }
-        if (profile.role !== 'admin') {
-          return res.status(403).json({
-            ok: false,
-            error: 'Administrator privileges required.',
-            code: 'ADMIN_REQUIRED',
-          });
-        }
-        return next();
-      } catch (err) {
-        return next(err);
+  const requireRole = (requiredRole) => async (req, res, next) => {
+    try {
+      const profile = req.profile || (await ensureUserProfile(store, config, req.user));
+      req.profile = profile;
+      if (profile.banned) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Account is suspended.',
+          code: 'ACCOUNT_BANNED',
+        });
       }
-    });
+      if (profile.role !== requiredRole) {
+        return res.status(403).json({
+          ok: false,
+          error: requiredRole === 'admin' ? 'Administrator privileges required.' : `${requiredRole} role required.`,
+          code: requiredRole === 'admin' ? 'ADMIN_REQUIRED' : 'ROLE_REQUIRED',
+        });
+      }
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
+
+  const requireAdmin = async (req, res, next) => {
+    return requireAuth(req, res, () => requireRole('admin')(req, res, next));
   };
 
   return {
     requireAuth,
     optionalAuth,
+    requireRole,
     requireAdmin,
   };
 }

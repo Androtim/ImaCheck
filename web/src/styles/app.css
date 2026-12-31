@@ -1488,6 +1488,129 @@ dialog.app-dialog::backdrop {
   margin-top: 4px;
 }
 
+/* Admin Thumbnail & Full-Resolution Lightbox */
+.admin-thumb-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  cursor: pointer;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+
+.admin-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.admin-thumb-zoom {
+  position: absolute;
+  inset: 0;
+  background: rgba(13, 13, 15, 0.56);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.admin-thumb-btn:hover .admin-thumb-zoom,
+.admin-thumb-btn:focus-visible .admin-thumb-zoom {
+  opacity: 1;
+}
+
+dialog.lightbox-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--text);
+  width: min(960px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+dialog.lightbox-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.lightbox-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.lightbox-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.lightbox-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lightbox-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.lightbox-stage {
+  flex: 1;
+  min-height: 280px;
+  max-height: 68dvh;
+  background: #0B0B0D;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.lightbox-stage.zoomed {
+  display: block;
+  padding: 0;
+}
+
+.lightbox-stage img.fit {
+  max-width: 100%;
+  max-height: 64dvh;
+  object-fit: contain;
+  display: block;
+}
+
+.lightbox-stage img.zoomed {
+  display: block;
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.lightbox-foot {
+  padding: 14px 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .toast-stack {
   position: fixed;
   top: 72px;

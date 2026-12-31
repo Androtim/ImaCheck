@@ -1,11 +1,13 @@
 package io.imacheck.android.network
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
+import io.imacheck.android.camera.BitmapOrientationHelper
+import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.model.MediaType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -60,6 +62,16 @@ data class AdminContributorItem(
     val pendingCount: Int,
 )
 
+data class AdminApplicationItem(
+    val id: String,
+    val ownerId: String,
+    val email: String,
+    val displayName: String,
+    val reason: String,
+    val status: String,
+    val createdAt: String,
+)
+
 data class AdminOverviewData(
     val onlineHeadSamples: Int,
     val pendingCount: Int,
@@ -67,6 +79,7 @@ data class AdminOverviewData(
     val activeContributors: Int,
     val submissions: List<AdminSubmissionItem>,
     val contributors: List<AdminContributorItem>,
+    val applications: List<AdminApplicationItem> = emptyList(),
 )
 
 data class SubmissionDecisionReceipt(
@@ -123,7 +136,9 @@ class AccountAdminClient {
     ): Result<ContributionReceipt> = withContext(Dispatchers.IO) {
         runCatching {
             val origin = resolveServerOrigin(serverUrl)
-            val imgBase64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+            // Send crisp full-res JPEG (<= 2048px, quality 90) so Admin can inspect full-res detail
+            val uploadBytes = prepareFullResContributionBytes(imageBytes, thumbnailBitmap)
+            val imgBase64 = Base64.encodeToString(uploadBytes, Base64.NO_WRAP)
             val thumbDataUrl = thumbnailBitmap?.let { encodeThumbnailDataUrl(it) }
             val payloadJson = buildContributionPayloadJson(
                 imageBase64 = imgBase64,
@@ -132,7 +147,7 @@ class AccountAdminClient {
                 sourceMode = sourceMode,
                 sourceApp = sourceApp,
                 localScore = localScore,
-                embedding = normalizeEmbedding64(embedding, imageBytes),
+                embedding = normalizeEmbedding64(embedding, uploadBytes),
                 thumbnailDataUrl = thumbDataUrl,
             )
             val body = httpRequest(
@@ -233,6 +248,24 @@ class AccountAdminClient {
                 }
             }
 
+            val applications = mutableListOf<AdminApplicationItem>()
+            val appsArr = root.optJSONArray("applications")
+            if (appsArr != null) {
+                for (i in 0 until appsArr.length()) {
+                    val a = appsArr.optJSONObject(i) ?: continue
+                    val ownerId = a.optString("ownerId", "")
+                    applications += AdminApplicationItem(
+                        id = a.optString("id", ""),
+                        ownerId = ownerId,
+                        email = a.optString("email", emailByUid[ownerId].orEmpty()),
+                        displayName = a.optString("displayName", ""),
+                        reason = a.optString("reason", ""),
+                        status = a.optString("status", "pending"),
+                        createdAt = a.optString("createdAt", ""),
+                    )
+                }
+            }
+
             AdminOverviewData(
                 onlineHeadSamples = onlineSamples,
                 pendingCount = pendingCount,
@@ -240,7 +273,43 @@ class AccountAdminClient {
                 activeContributors = contributors.size,
                 submissions = submissions,
                 contributors = contributors,
+                applications = applications,
             )
+        }
+    }
+
+    /**
+     * Fetches the full-resolution submission image from `GET /api/admin/submissions/{id}/image`.
+     * Returns `Pair(uprightBitmap, resolution)` where `resolution` is `"full"` or `"thumbnail"`
+     * from the `X-ImaCheck-Image-Resolution` response header.
+     */
+    suspend fun fetchSubmissionFullImage(
+        serverUrl: String,
+        token: String,
+        submissionId: String,
+    ): Result<Pair<Bitmap, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val imageUrl = buildSubmissionImageUrl(serverUrl, submissionId)
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 25_000
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "image/*")
+                setRequestProperty("User-Agent", "ImaCheck-Android")
+            }
+            val code = conn.responseCode
+            check(code in 200..299) { "Image fetch returned HTTP $code." }
+            val resolutionHeader = conn.getHeaderField("X-ImaCheck-Image-Resolution")
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it == "full" || it == "thumbnail" }
+                ?: "full"
+            val rawBytes = conn.inputStream.use { it.readBytes() }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                ?: throw IllegalStateException("Unable to decode submission image.")
+            val upright = BitmapOrientationHelper.applyExifOrientation(rawBytes, decoded)
+            upright to resolutionHeader
         }
     }
 
@@ -328,6 +397,45 @@ class AccountAdminClient {
         }
     }
 
+    private fun prepareFullResContributionBytes(
+        rawBytes: ByteArray,
+        fallbackBitmap: Bitmap?,
+    ): ByteArray {
+        val decoded = runCatching {
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+        }.getOrNull()
+        if (decoded != null) {
+            return try {
+                val upright = BitmapOrientationHelper.applyExifOrientation(rawBytes, decoded)
+                try {
+                    if (rawBytes.size <= DeepCheckClient.MAX_RAW_UPLOAD_BYTES &&
+                        maxOf(upright.width, upright.height) <= DeepCheckClient.MAX_CLOUD_SIDE_PX &&
+                        upright === decoded
+                    ) {
+                        rawBytes
+                    } else {
+                        DeepCheckClient.encodeBitmapForCloud(
+                            bitmap = upright,
+                            maxSide = DeepCheckClient.MAX_CLOUD_SIDE_PX,
+                            quality = 90,
+                        )
+                    }
+                } finally {
+                    if (upright !== decoded) upright.recycle()
+                }
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+        }
+        return fallbackBitmap?.takeIf { !it.isRecycled }?.let {
+            DeepCheckClient.encodeBitmapForCloud(
+                bitmap = it,
+                maxSide = DeepCheckClient.MAX_CLOUD_SIDE_PX,
+                quality = 90,
+            )
+        } ?: rawBytes
+    }
+
     private fun encodeThumbnailDataUrl(bitmap: Bitmap): String? {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
         return runCatching {
@@ -405,6 +513,9 @@ class AccountAdminClient {
         fun buildGoogleSignInUrl(serverUrl: String): String =
             "${resolveServerOrigin(serverUrl)}/settings?app_connect=android"
 
+        fun buildSubmissionImageUrl(serverUrl: String, submissionId: String): String =
+            "${resolveServerOrigin(serverUrl)}/api/admin/submissions/${submissionId.trim()}/image"
+
         /**
          * Extracts the personal device token from `imacheck://connect?token=...`.
          */
@@ -439,9 +550,9 @@ class AccountAdminClient {
 
         fun formatRoleLabel(role: String?): String = when (role?.trim()?.lowercase()) {
             "admin" -> "Admin"
-            "core_trusted" -> "Core Trusted"
-            "contributor" -> "Contributor"
-            else -> "User"
+            "core_trusted" -> "Auto-Approve"
+            "contributor" -> "Needs Review"
+            else -> "Standard"
         }
 
         fun mapMediaTypeToApi(mediaType: MediaType): String = when (mediaType) {
