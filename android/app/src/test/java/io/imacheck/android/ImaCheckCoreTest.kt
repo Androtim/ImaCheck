@@ -1,7 +1,11 @@
 package io.imacheck.android
 
 import androidx.compose.ui.geometry.Offset
+import io.imacheck.android.camera.AutoRectDetector
+import io.imacheck.android.camera.DetectedQuad
+import io.imacheck.android.camera.NormPoint
 import io.imacheck.android.camera.PerspectiveWarpProcessor
+import io.imacheck.android.camera.QuadSmoother
 import io.imacheck.android.ml.DeepCheckClient
 import io.imacheck.android.ml.OnnxDetectorEngine
 import io.imacheck.android.ml.VideoTemporalAggregator
@@ -911,6 +915,144 @@ class ImaCheckCoreTest {
             bmpH = 4000,
         )
         assertEquals(0.1723f, mappedRadius, 0.001f)
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Real-Time Auto-Frame Rectangle Detector & QuadSmoother
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun autoRectDetector_detectsBrightScreenInDarkRoomWithinTolerance() {
+        val w = 96
+        val h = 128
+        val luma = ByteArray(w * h) { 28 }
+        // Bright poster/screen covering [0.20..0.80] x [0.22..0.76]
+        val x0 = (w * 0.20f).toInt()
+        val x1 = (w * 0.80f).toInt()
+        val y0 = (h * 0.22f).toInt()
+        val y1 = (h * 0.76f).toInt()
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                luma[y * w + x] = 225.toByte()
+            }
+        }
+
+        val quad = AutoRectDetector.detectQuad(luma, w, h)
+        assertNotNull("Expected AutoRectDetector to lock onto bright screen", quad)
+        assertEquals(0.20f, quad!!.topLeft.x, 0.05f)
+        assertEquals(0.22f, quad.topLeft.y, 0.05f)
+        assertEquals(0.80f, quad.topRight.x, 0.05f)
+        assertEquals(0.22f, quad.topRight.y, 0.05f)
+        assertEquals(0.80f, quad.bottomRight.x, 0.05f)
+        assertEquals(0.76f, quad.bottomRight.y, 0.05f)
+        assertEquals(0.20f, quad.bottomLeft.x, 0.05f)
+        assertEquals(0.76f, quad.bottomLeft.y, 0.05f)
+        assertTrue("Expected high edge confidence", quad.confidence >= 0.70f)
+    }
+
+    @Test
+    fun autoRectDetector_detectsTiltedOffCenterFramedArtwork() {
+        val w = 96
+        val h = 128
+        val luma = ByteArray(w * h) { 205.toByte() } // light gallery wall
+        // Slightly tilted off-center framed artwork (top tilted down-right, darker border + textured interior)
+        val tlX = 18f; val tlY = 26f
+        val trX = 82f; val trY = 34f
+        val brX = 78f; val brY = 98f
+        val blX = 14f; val blY = 90f
+
+        for (y in 0 until h) {
+            val fy = y.toFloat()
+            val tLeft = (fy - tlY) / (blY - tlY)
+            val tRight = (fy - trY) / (brY - trY)
+            if (tLeft < 0f && tRight < 0f) continue
+            if (tLeft > 1f && tRight > 1f) continue
+            val leftBound = tlX + (blX - tlX) * tLeft.coerceIn(0f, 1f)
+            val rightBound = trX + (brX - trX) * tRight.coerceIn(0f, 1f)
+            for (x in 0 until w) {
+                val fx = x.toFloat()
+                val tTop = (fx - tlX) / (trX - tlX)
+                val tBot = (fx - blX) / (brX - blX)
+                val topBound = tlY + (trY - tlY) * tTop.coerceIn(0f, 1f)
+                val botBound = blY + (brY - blY) * tBot.coerceIn(0f, 1f)
+                if (fx >= leftBound && fx <= rightBound && fy >= topBound && fy <= botBound) {
+                    val onFrame = (fx - leftBound < 3f) || (rightBound - fx < 3f) ||
+                        (fy - topBound < 3f) || (botBound - fy < 3f)
+                    luma[y * w + x] = if (onFrame) 30.toByte() else (110 + ((x + y) % 25)).toByte()
+                }
+            }
+        }
+
+        val quad = AutoRectDetector.detectQuad(luma, w, h)
+        assertNotNull("Expected AutoRectDetector to detect tilted framed artwork", quad)
+        assertEquals(tlX / w, quad!!.topLeft.x, 0.06f)
+        assertEquals(tlY / h, quad.topLeft.y, 0.06f)
+        assertEquals(trX / w, quad.topRight.x, 0.06f)
+        assertEquals(trY / h, quad.topRight.y, 0.06f)
+        assertEquals(brX / w, quad.bottomRight.x, 0.06f)
+        assertEquals(brY / h, quad.bottomRight.y, 0.06f)
+        assertEquals(blX / w, quad.bottomLeft.x, 0.06f)
+        assertEquals(blY / h, quad.bottomLeft.y, 0.06f)
+    }
+
+    @Test
+    fun autoRectDetector_rejectsUniformBlankWall() {
+        val w = 96
+        val h = 128
+        val blankWall = ByteArray(w * h) { idx ->
+            val y = idx / w
+            (180 + (y / 16)).toByte() // gentle illumination gradient, zero rectangular frame
+        }
+        assertNull("Expected null on uniform blank wall", AutoRectDetector.detectQuad(blankWall, w, h))
+    }
+
+    @Test
+    fun quadSmoother_appliesEmaDeadbandHoldAndViewportRoundTrip() {
+        val smoother = QuadSmoother(alpha = 0.28f, deadband = 0.008f, holdFrames = 3)
+        val q1 = DetectedQuad(
+            topLeft = NormPoint(0.20f, 0.20f),
+            topRight = NormPoint(0.80f, 0.20f),
+            bottomRight = NormPoint(0.80f, 0.80f),
+            bottomLeft = NormPoint(0.20f, 0.80f),
+            confidence = 0.90f,
+        )
+        val s1 = smoother.update(q1)
+        assertTrue(s1.isLocked)
+        assertEquals(0.20f, s1.quad!!.topLeft.x, 0.0001f)
+
+        // Sub-deadband jitter (< 0.008) should stay completely rock-steady
+        val jitter = q1.copy(topLeft = NormPoint(0.204f, 0.203f))
+        val sJitter = smoother.update(jitter)
+        assertEquals(0.20f, sJitter.quad!!.topLeft.x, 0.0001f)
+        assertEquals(0.20f, sJitter.quad!!.topLeft.y, 0.0001f)
+
+        // Real motion (> deadband) moves smoothly by alpha = 0.28
+        val moved = q1.copy(topLeft = NormPoint(0.30f, 0.20f))
+        val sMoved = smoother.update(moved)
+        assertEquals(0.228f, sMoved.quad!!.topLeft.x, 0.0005f)
+
+        // Holds lock for 3 missed frames, releases cleanly on 4th missed frame
+        repeat(3) {
+            val held = smoother.update(null)
+            assertTrue("Should hold lock during grace period", held.isLocked)
+            assertNotNull(held.quad)
+        }
+        val released = smoother.update(null)
+        assertFalse("Should release lock after holdFrames exceeded", released.isLocked)
+        assertNull(released.quad)
+
+        // Round-trip parity: viewport -> bitmap -> viewport on S25 (1080x2340) viewing 3000x4000
+        val viewPt = Offset(0.25f, 0.62f)
+        val bmpPt = PerspectiveWarpProcessor.mapViewportNormToBitmapNorm(viewPt, 1080, 2340, 3000, 4000)
+        val roundTrip = AutoRectDetector.mapBitmapNormToViewportNorm(
+            pt = NormPoint(bmpPt.x, bmpPt.y),
+            viewW = 1080,
+            viewH = 2340,
+            bmpW = 3000,
+            bmpH = 4000,
+        )
+        assertEquals(viewPt.x, roundTrip.x, 0.001f)
+        assertEquals(viewPt.y, roundTrip.y, 0.001f)
     }
 
     // -------------------------------------------------------------------------
