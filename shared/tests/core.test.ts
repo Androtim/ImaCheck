@@ -62,7 +62,51 @@ function makeBox(type: string, payload: Uint8Array): Uint8Array {
   return concatBytes([u32be(8 + payload.length), encoder.encode(type), payload]);
 }
 
-function makeJumbfC2paBox(label: string, bodyText: string): Uint8Array {
+function makeDerX509CertStub(innerLen = 28): Uint8Array {
+  // ASN.1 DER Certificate SEQUENCE (0x30 0x82 lenHi lenLo) wrapping TBSCertificate SEQUENCE (0x30 ...)
+  const tbs = new Uint8Array(innerLen).fill(0xab);
+  tbs[0] = 0x30;
+  tbs[1] = Math.max(4, innerLen - 2);
+  tbs[2] = 0xa0;
+  tbs[3] = 0x03;
+  tbs[4] = 0x02;
+  tbs[5] = 0x01;
+  tbs[6] = 0x02;
+  return concatBytes([new Uint8Array([0x30, 0x82]), u16be(tbs.length), tbs]);
+}
+
+function makeCoseSign1WithX5Chain(): Uint8Array {
+  // CBOR Tag 18 (0xD2) + 4-element array (0x84):
+  // [0] protected bstr (5 bytes), [1] unprotected map {33 (x5chain): bstr(DER cert)}, [2] null (0xF6), [3] signature bstr (32 bytes)
+  const protectedBstr = new Uint8Array([0x44, 0xa1, 0x01, 0x26, 0x00]);
+  const cert = makeDerX509CertStub(32);
+  const unprotectedMap = concatBytes([
+    new Uint8Array([0xa1, 0x18, 0x21, 0x58, cert.length]),
+    cert,
+  ]);
+  const detachedPayload = new Uint8Array([0xf6]);
+  const sig = new Uint8Array(32).fill(0x5a);
+  const sigBstr = concatBytes([new Uint8Array([0x58, sig.length]), sig]);
+  return concatBytes([
+    new Uint8Array([0xd2, 0x84]),
+    protectedBstr,
+    unprotectedMap,
+    detachedPayload,
+    sigBstr,
+  ]);
+}
+
+function makeJumbfC2paBox(
+  label: string,
+  bodyText: string,
+  options: { includeClaim?: boolean; includeSignature?: boolean; includeCose?: boolean; includeX509?: boolean } = {},
+): Uint8Array {
+  const {
+    includeClaim = true,
+    includeSignature = true,
+    includeCose = true,
+    includeX509 = true,
+  } = options;
   const uuid = new Uint8Array(16).fill(0x11);
   const jumdPayload = concatBytes([
     uuid,
@@ -71,7 +115,27 @@ function makeJumbfC2paBox(label: string, bodyText: string): Uint8Array {
   ]);
   const jumd = makeBox('jumd', jumdPayload);
   const c2pa = makeBox('c2pa', encoder.encode(bodyText));
-  return makeBox('jumb', concatBytes([jumd, c2pa]));
+  const children: Uint8Array[] = [jumd, c2pa];
+
+  if (includeClaim) {
+    children.push(makeBox('c2cl', encoder.encode(`claim:${bodyText}`)));
+  }
+
+  if (includeSignature) {
+    if (includeCose && includeX509) {
+      children.push(makeBox('c2cs', makeCoseSign1WithX5Chain()));
+    } else if (includeCose && !includeX509) {
+      // COSE_Sign1 structure without any X.509 cert / x5chain
+      const coseNoCert = new Uint8Array([
+        0xd2, 0x84, 0x41, 0x00, 0xa0, 0xf6, 0x48, 1, 2, 3, 4, 5, 6, 7, 8,
+      ]);
+      children.push(makeBox('c2cs', coseNoCert));
+    } else {
+      children.push(makeBox('c2cs', encoder.encode('unsigned-placeholder')));
+    }
+  }
+
+  return makeBox('jumb', concatBytes(children));
 }
 
 function makeJpegSegment(marker: number, payload: Uint8Array): Uint8Array {
@@ -187,7 +251,7 @@ function makeTiffExif(make: string, model: string, software?: string): Uint8Arra
 }
 
 describe('provenance parser & metadata stripper', () => {
-  test('detects JPEG APP11 C2PA JUMBF AI claims and generator names', () => {
+  test('detects JPEG APP11 C2PA JUMBF with c2cl + c2cs COSE_Sign1 + X.509 DER structure', () => {
     const jumb = makeJumbfC2paBox(
       'c2pa.manifest',
       'claim_generator=OpenAI DALL-E 3 actions=c2pa.ai_generated digitalSourceType=trainedAlgorithmicMedia',
@@ -204,10 +268,15 @@ describe('provenance parser & metadata stripper', () => {
     const res = parseProvenance(jpeg);
     expect(res.format).toBe('jpeg');
     expect(res.hasC2pa).toBe(true);
+    expect(res.c2paSignatureStatus).toBe('signed_structure_present');
     expect(res.hasVerifiedAiProvenance).toBe(true);
     expect(res.c2paClaims).toContain('c2pa.ai_generated');
     expect(res.c2paClaims).toContain('trainedAlgorithmicMedia');
     expect(res.generators).toContain('OpenAI');
+
+    const verdict = combineVerdict(res, { aiProbability: 0.12, mediaType: 'photo' });
+    expect(verdict.band).toBe('VERIFIED_AI');
+    expect(verdict.caveats.some((c) => /CA trust\/revocation/i.test(c))).toBe(true);
   });
 
   test('detects PNG caBX C2PA and distinguishes camera C2PA from AI C2PA', () => {
@@ -221,6 +290,7 @@ describe('provenance parser & metadata stripper', () => {
     const aiPng = makeMinimalPng([aiCabx]);
     const aiRes = parseProvenance(aiPng);
     expect(aiRes.hasC2pa).toBe(true);
+    expect(aiRes.c2paSignatureStatus).toBe('signed_structure_present');
     expect(aiRes.hasVerifiedAiProvenance).toBe(true);
     expect(aiRes.generators).toContain('Adobe Firefly');
 
@@ -231,11 +301,12 @@ describe('provenance parser & metadata stripper', () => {
     const cameraPng = makeMinimalPng([cameraCabx]);
     const camRes = parseProvenance(cameraPng);
     expect(camRes.hasC2pa).toBe(true);
+    expect(camRes.c2paSignatureStatus).toBe('signed_structure_present');
     expect(camRes.hasVerifiedAiProvenance).toBe(false);
     expect(camRes.cameraHints).toContain('Leica');
   });
 
-  test('detects WebP C2PA RIFF chunk', () => {
+  test('detects WebP C2PA RIFF chunk with signed structure', () => {
     const webp = makeMinimalWebP([
       makeRiffChunk(
         'C2PA',
@@ -245,11 +316,72 @@ describe('provenance parser & metadata stripper', () => {
     expect(detectImageFormat(webp)).toBe('webp');
     const res = parseProvenance(webp);
     expect(res.hasC2pa).toBe(true);
+    expect(res.c2paSignatureStatus).toBe('signed_structure_present');
     expect(res.hasVerifiedAiProvenance).toBe(true);
     expect(res.generators).toContain('Google Imagen');
   });
 
-  test('detects ComfyUI and Automatic1111 metadata in PNG tEXt and iTXt chunks', () => {
+  test('rejects unsigned JUMBF C2PA containers and spoofed bare trainedAlgorithmicMedia strings from VERIFIED_AI', () => {
+    // 1. JUMBF C2PA box missing c2cs signature box
+    const noSigJpeg = makeMinimalJpeg([
+      makeJpegSegment(
+        0xeb,
+        makeJumbfC2paBox('c2pa.manifest', 'OpenAI trainedAlgorithmicMedia', {
+          includeClaim: true,
+          includeSignature: false,
+        }),
+      ),
+    ]);
+    const noSigRes = parseProvenance(noSigJpeg);
+    expect(noSigRes.hasC2pa).toBe(true);
+    expect(noSigRes.c2paSignatureStatus).toBe('unsigned_claim_only');
+    expect(noSigRes.hasVerifiedAiProvenance).toBe(false);
+    expect(noSigRes.hasStrongAiMetadata).toBe(false);
+    const noSigVerdict = combineVerdict(noSigRes, { aiProbability: 0.15, mediaType: 'photo' });
+    expect(noSigVerdict.band).toBe('LIKELY_REAL');
+    expect(noSigVerdict.caveats.some((c) => /COSE_Sign1/i.test(c))).toBe(true);
+
+    // 2. JUMBF C2PA with c2cl + c2cs + COSE_Sign1 but missing X.509 DER cert
+    const noCertPng = makeMinimalPng([
+      makePngChunk(
+        'caBX',
+        makeJumbfC2paBox('c2pa', 'OpenAI c2pa.ai_generated', {
+          includeClaim: true,
+          includeSignature: true,
+          includeCose: true,
+          includeX509: false,
+        }),
+      ),
+    ]);
+    const noCertRes = parseProvenance(noCertPng);
+    expect(noCertRes.c2paSignatureStatus).toBe('unsigned_claim_only');
+    expect(noCertRes.hasVerifiedAiProvenance).toBe(false);
+    expect(combineVerdict(noCertRes, { aiProbability: 0.2 }).band).toBe('LIKELY_REAL');
+
+    // 3. Spoofed bare "trainedAlgorithmicMedia" string in plain bytes without JUMBF/COSE signature
+    const spoofedPlainBytes = encoder.encode('hello world trainedAlgorithmicMedia OpenAI');
+    const plainRes = parseProvenance(spoofedPlainBytes);
+    expect(plainRes.format).toBe('unknown');
+    expect(plainRes.hasC2pa).toBe(false);
+    expect(plainRes.c2paSignatureStatus).toBe('unsigned_claim_only');
+    expect(plainRes.hasVerifiedAiProvenance).toBe(false);
+    expect(plainRes.hasStrongAiMetadata).toBe(false);
+    const plainVerdict = combineVerdict(plainRes, { aiProbability: 0.12 });
+    expect(plainVerdict.band).not.toBe('VERIFIED_AI');
+    expect(plainVerdict.band).toBe('LIKELY_REAL');
+
+    // 4. Spoofed bare "trainedAlgorithmicMedia" pasted into JPEG COM comment bytes
+    const spoofedComJpeg = makeMinimalJpeg([
+      makeJpegSegment(0xfe, encoder.encode('trainedAlgorithmicMedia c2pa.ai_generated')),
+    ]);
+    const comRes = parseProvenance(spoofedComJpeg);
+    expect(comRes.c2paSignatureStatus).toBe('unsigned_claim_only');
+    expect(comRes.hasVerifiedAiProvenance).toBe(false);
+    expect(comRes.hasStrongAiMetadata).toBe(false);
+    expect(combineVerdict(comRes, { aiProbability: 0.1 }).band).toBe('LIKELY_REAL');
+  });
+
+  test('detects ComfyUI, Automatic1111, and Midjourney explicit PNG parameter chunks as VERIFIED_AI', () => {
     const comfyPrompt = JSON.stringify({
       '3': { class_type: 'KSampler', inputs: { steps: 25, cfg: 7.0 } },
       '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'flux.safetensors' } },
@@ -260,9 +392,11 @@ describe('provenance parser & metadata stripper', () => {
     );
     const pngComfy = makeMinimalPng([tEXtChunk]);
     const comfyRes = parseProvenance(pngComfy);
+    expect(comfyRes.c2paSignatureStatus).toBe('none');
     expect(comfyRes.hasStrongAiMetadata).toBe(true);
     expect(comfyRes.generators).toContain('ComfyUI');
     expect(comfyRes.pngTextEntries['prompt']).toContain('KSampler');
+    expect(combineVerdict(comfyRes, { aiProbability: 0.15 }).band).toBe('VERIFIED_AI');
 
     const a1111Text =
       'a cat astronaut\nNegative prompt: blurry\nSteps: 30, Sampler: Euler a, CFG scale: 7, Seed: 12345';
@@ -274,9 +408,19 @@ describe('provenance parser & metadata stripper', () => {
     const a1111Res = parseProvenance(pngA1111);
     expect(a1111Res.hasStrongAiMetadata).toBe(true);
     expect(a1111Res.generators).toContain('Automatic1111');
+    expect(combineVerdict(a1111Res, { aiProbability: 0.15 }).band).toBe('VERIFIED_AI');
+
+    const mjChunk = makePngChunk(
+      'tEXt',
+      encoder.encode('Description\0cyberpunk skyline --ar 16:9 --v 6 Job ID: 1234-abcd'),
+    );
+    const mjRes = parseProvenance(makeMinimalPng([mjChunk]));
+    expect(mjRes.hasStrongAiMetadata).toBe(true);
+    expect(mjRes.generators).toContain('Midjourney');
+    expect(combineVerdict(mjRes, { aiProbability: 0.15 }).band).toBe('VERIFIED_AI');
   });
 
-  test('detects IPTC XMP DigitalSourceType trainedAlgorithmicMedia and EXIF camera hints', () => {
+  test('treats unsigned IPTC XMP DigitalSourceType trainedAlgorithmicMedia as unsigned_claim_only and keeps EXIF camera hints', () => {
     const xmpXml =
       'http://ns.adobe.com/xap/1.0/\0' +
       '<x:xmpmeta><rdf:RDF><rdf:Description iptcExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia" xmp:CreatorTool="Midjourney v6"/></rdf:RDF></x:xmpmeta>';
@@ -287,10 +431,12 @@ describe('provenance parser & metadata stripper', () => {
     ]);
 
     const res = parseProvenance(jpeg);
-    expect(res.hasStrongAiMetadata).toBe(true);
+    expect(res.c2paSignatureStatus).toBe('unsigned_claim_only');
+    expect(res.hasStrongAiMetadata).toBe(false);
+    expect(res.hasVerifiedAiProvenance).toBe(false);
     expect(res.generators).toContain('Midjourney');
     expect(res.cameraHints.some((c) => c.includes('SONY'))).toBe(true);
-    expect(res.hasVerifiedAiProvenance).toBe(false);
+    expect(combineVerdict(res, { aiProbability: 0.2 }).band).toBe('LIKELY_REAL');
   });
 
   test('strips sensitive metadata cleanly across JPEG, PNG, and WebP while preserving pixel payloads', () => {

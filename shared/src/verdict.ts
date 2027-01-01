@@ -78,11 +78,14 @@ export function combineVerdict(
 
     if (provenance.hasVerifiedAiProvenance) {
       reasons.push(
-        `Verified C2PA AI provenance detected${
+        `C2PA AI provenance with signed COSE_Sign1 + X.509 structure detected${
           provenance.generators.length > 0
             ? ` (${provenance.generators.join(', ')})`
             : ''
         }.`,
+      );
+      caveats.push(
+        'C2PA structural check verified JUMBF c2cl claim and c2cs COSE_Sign1 + X.509 chain presence; online CA trust/revocation is not checked offline.',
       );
     }
 
@@ -164,6 +167,12 @@ export function combineVerdict(
   }
 
   const band = bandFromProbability(aiProbability);
+
+  if (provenance.c2paSignatureStatus === 'unsigned_claim_only') {
+    caveats.push(
+      'Unsigned or bare AI provenance claim text was found without a valid JUMBF COSE_Sign1 + X.509 signature structure and was not treated as verified provenance.',
+    );
+  }
 
   if (provenance.cameraHints.length > 0) {
     caveats.push(

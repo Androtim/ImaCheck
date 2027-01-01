@@ -52,6 +52,7 @@ from typing import Any, Sequence
 # ---------------------------------------------------------------------------
 os.environ.setdefault("USE_TORCH_XLA", "0")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
 class _BlockTorchXLAFinder(importlib.abc.MetaPathFinder):
@@ -782,7 +783,38 @@ if TORCH_AVAILABLE:
         def set_temperature(self, temp: float) -> None:
             self.temperature.fill_(max(0.25, min(5.0, float(temp))))
 
+        def enable_gradient_checkpointing(self) -> bool:
+            """Enable backbone gradient checkpointing (HF SwinV2 or timm SwinV2) to cut VRAM."""
+            if self.mode == "hf_swinv2" and hasattr(self, "swinv2"):
+                if hasattr(self.swinv2, "gradient_checkpointing_enable"):
+                    try:
+                        self.swinv2.gradient_checkpointing_enable(
+                            gradient_checkpointing_kwargs={"use_reentrant": False}
+                        )
+                    except TypeError:
+                        self.swinv2.gradient_checkpointing_enable()
+                    # Note: Do NOT call swinv2.enable_input_require_grads() because HF Swinv2PatchEmbeddings
+                    # returns a (embeddings, output_dimensions) tuple; requiring grad on pixel_values works cleanly.
+                    self._grad_ckpt_enabled = True
+                    return True
+            elif hasattr(self, "backbone") and hasattr(self.backbone, "set_grad_checkpointing"):
+                self.backbone.set_grad_checkpointing(True)
+                self._grad_ckpt_enabled = True
+                return True
+            return False
+
+        def disable_gradient_checkpointing(self) -> None:
+            """Disable gradient checkpointing prior to eval, ONNX export, and student KD."""
+            self._grad_ckpt_enabled = False
+            if self.mode == "hf_swinv2" and hasattr(self, "swinv2"):
+                if hasattr(self.swinv2, "gradient_checkpointing_disable"):
+                    self.swinv2.gradient_checkpointing_disable()
+            elif hasattr(self, "backbone") and hasattr(self.backbone, "set_grad_checkpointing"):
+                self.backbone.set_grad_checkpointing(False)
+
         def _extract_pooled(self, x: torch.Tensor) -> torch.Tensor:
+            if self.training and getattr(self, "_grad_ckpt_enabled", False) and not x.requires_grad:
+                x = x.detach().requires_grad_(True)
             if self.mode == "hf_swinv2":
                 out = self.swinv2(pixel_values=x, return_dict=False)
                 return out[1] if len(out) > 1 and out[1] is not None else out[0].mean(dim=1)
@@ -1035,7 +1067,9 @@ if TORCH_AVAILABLE:
         epochs: int,
         device: torch.device,
         use_bf16: bool,
+        grad_accum_steps: int = 2,
     ) -> tuple[AdaptiveConsolidationTeacher, float, float]:
+        grad_accum_steps = max(1, int(grad_accum_steps))
         teacher = teacher.to(device)
         used_lora = False
 
@@ -1067,7 +1101,7 @@ if TORCH_AVAILABLE:
             print(
                 f"[Teacher] Action={spec.action} | LoRA injected into {len(injected)} layers "
                 f"(rank={spec.lora_rank}, alpha={spec.lora_rank * 2}) | "
-                f"extra_residual_blocks={spec.extra_residual_blocks}"
+                f"extra_residual_blocks={spec.extra_residual_blocks} | grad_accum_steps={grad_accum_steps}"
             )
         else:
             # upgrade_backbone: full BF16 fine-tuning of SwinV2-Large (197M) with differential LR
@@ -1077,25 +1111,33 @@ if TORCH_AVAILABLE:
                 for n, p in teacher.named_parameters()
                 if not n.startswith("backbone.")
             ]
+            trainable = backbone_params + head_params
             optimizer = torch.optim.AdamW(
                 [
                     {"params": backbone_params, "lr": 8e-6, "weight_decay": 1e-2},
                     {"params": head_params, "lr": 3e-4, "weight_decay": 1e-2},
                 ]
             )
-            print(f"[Teacher] Action=upgrade_backbone ({spec.teacher_backbone}, {spec.teacher_params_m}M)")
+            print(
+                f"[Teacher] Action=upgrade_backbone ({spec.teacher_backbone}, {spec.teacher_params_m}M) | "
+                f"grad_accum_steps={grad_accum_steps}"
+            )
 
+        gc_enabled = teacher.enable_gradient_checkpointing()
+        print(f"[Teacher] Gradient checkpointing enabled={gc_enabled}")
+
+        total_batches = len(train_loader)
         for epoch in range(1, epochs + 1):
             t0 = time.time()
             teacher.train()
+            optimizer.zero_grad(set_to_none=True)
             loss_sum, steps = 0.0, 0
-            for x, y_ai, ai_mask, y_mt in train_loader:
+            for batch_idx, (x, y_ai, ai_mask, y_mt) in enumerate(train_loader, start=1):
                 x = x.to(device, non_blocking=True)
                 y_ai = y_ai.to(device, non_blocking=True).float()
                 ai_mask = ai_mask.to(device, non_blocking=True).float()
                 y_mt = y_mt.to(device, non_blocking=True).long()
 
-                optimizer.zero_grad(set_to_none=True)
                 with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     ai_logit, mt_logits, _emb = teacher(x)
                     y_smooth = y_ai * 0.96 + 0.02
@@ -1103,16 +1145,27 @@ if TORCH_AVAILABLE:
                     ai_loss = (bce * ai_mask).sum() / ai_mask.sum().clamp(min=1.0)
                     mt_loss = F.cross_entropy(mt_logits, y_mt, label_smoothing=0.05)
                     loss = ai_loss + 0.40 * mt_loss
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(teacher.parameters(), max_norm=1.5)
-                optimizer.step()
+
+                (loss / float(grad_accum_steps)).backward()
                 loss_sum += float(loss.item())
                 steps += 1
+
+                if batch_idx % grad_accum_steps == 0 or batch_idx == total_batches:
+                    torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.5)
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+
             print(f"[Teacher] Epoch {epoch}/{epochs} ({time.time() - t0:.1f}s) | loss={loss_sum / max(1, steps):.4f}")
 
+        teacher.disable_gradient_checkpointing()
+        del optimizer
         if used_lora:
             merged = merge_all_lora(teacher)
             print(f"[Teacher] Merged {len(merged)} LoRA layers into base weights (W_new = W + (alpha/r)*B@A, zero bloat).")
+
+        if device.type == "cuda":
+            gc.collect()
+            torch.cuda.empty_cache()
 
         # Platt calibration on val
         teacher.eval()
@@ -1130,6 +1183,9 @@ if TORCH_AVAILABLE:
             teacher.ai_bias_shift.add_(bias_shift)
         teacher.set_temperature(opt_temp)
         print(f"[Teacher] Platt calibration: T={opt_temp:.4f}, bias_shift={bias_shift:+.4f}")
+        if device.type == "cuda":
+            gc.collect()
+            torch.cuda.empty_cache()
         return teacher, opt_temp, bias_shift
 
     def _warm_start_redistill_student(
@@ -1234,7 +1290,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/imacheck_consolidate_v2"))
     parser.add_argument("--teacher-epochs", type=int, default=2)
     parser.add_argument("--student-epochs", type=int, default=3)
-    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument(
+        "--teacher-batch-size",
+        type=int,
+        default=24,
+        help="Micro-batch size for SwinV2 Teacher training (fits SwinV2-Base & SwinV2-Large in <14 GB L4 VRAM).",
+    )
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=2,
+        help="Gradient accumulation steps for Teacher training (effective batch = teacher_batch_size * grad_accum_steps).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=64,
+        help="Batch size for fast ConvNeXt-Tiny / MobileNetV3-Large student distillation.",
+    )
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--replay-ratio", type=float, default=0.70)
     parser.add_argument("--seed", type=int, default=42)
@@ -1300,6 +1373,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         plan["dry_run_plan"] = True
         plan["bucket"] = args.bucket
         plan["firestore_database"] = args.firestore_database
+        plan["teacher_batch_size"] = args.teacher_batch_size
+        plan["grad_accum_steps"] = args.grad_accum_steps
+        plan["student_batch_size"] = args.batch_size
         print(json.dumps(plan, indent=2))
         return 0
 
@@ -1399,9 +1475,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     pin = device.type == "cuda"
-    train_loader = _make_spawn_dataloader(
-        ReplayConsolidationDataset(combined_train, mode="train", image_size=TEACHER_INPUT_SIZE, seed=args.seed),
-        batch_size=args.batch_size,
+    train_dataset = ReplayConsolidationDataset(
+        combined_train, mode="train", image_size=TEACHER_INPUT_SIZE, seed=args.seed
+    )
+    teacher_train_loader = _make_spawn_dataloader(
+        train_dataset,
+        batch_size=args.teacher_batch_size,
         shuffle=True,
         num_workers=args.num_workers,
         pin_memory=pin,
@@ -1409,7 +1488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     val_loader = _make_spawn_dataloader(
         ReplayConsolidationDataset(val_recs, mode="eval_clean", image_size=TEACHER_INPUT_SIZE, seed=args.seed),
-        batch_size=min(64, args.batch_size),
+        batch_size=min(32, args.batch_size),
         shuffle=False,
         num_workers=min(2, args.num_workers),
         pin_memory=pin,
@@ -1446,18 +1525,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     teacher, t_temp, t_bias = _train_adaptive_teacher(
         teacher=teacher,
         spec=arch_spec,
-        train_loader=train_loader,
+        train_loader=teacher_train_loader,
         val_loader=val_loader,
         epochs=args.teacher_epochs,
         device=device,
         use_bf16=use_bf16,
+        grad_accum_steps=args.grad_accum_steps,
     )
+    del teacher_train_loader
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     teacher_pt_path = export_dir / "teacher_checkpoint.pt"
     torch.save({"version": next_version, "arch_spec": arch_spec.to_dict(), "model_state_dict": teacher.state_dict()}, teacher_pt_path)
 
     teacher_onnx_path = export_dir / f"imacheck-teacher-v{next_version}.onnx"
     _export_verified_onnx(teacher, teacher_onnx_path, input_size=TEACHER_INPUT_SIZE)
+    if device.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+
     teacher_metrics = _evaluate_onnx_slices(
         teacher_onnx_path, core_test_loader, reddit_test_loader, domain_test_loader, input_size=TEACHER_INPUT_SIZE
     )
@@ -1501,6 +1589,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise RuntimeError(f"Consolidation blocked by RegressionGate: {gate_result.reason}")
 
     # 7. Fast warm-start re-distillation of Standard (ConvNeXt-Tiny) & Lite (MobileNetV3-Large)
+    if device.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    student_train_loader = _make_spawn_dataloader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+        pin_memory=pin,
+        drop_last=True,
+    )
     student_artifacts: dict[str, tuple[Path, dict[str, Any]]] = {}
     for variant in ("standard", "lite"):
         prev_stu_uri = f"gs://{bucket}/v{cur_ver}/{variant}_checkpoint.pt"
@@ -1512,7 +1612,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         stu, s_temp, s_bias = _warm_start_redistill_student(
             variant=variant,
             teacher=teacher,
-            train_loader=train_loader,
+            train_loader=student_train_loader,
             val_loader=val_loader,
             epochs=args.student_epochs,
             device=device,

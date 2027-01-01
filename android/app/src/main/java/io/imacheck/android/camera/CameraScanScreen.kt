@@ -98,6 +98,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 enum class CropShapeMode {
     QUAD_RECTANGLE,
@@ -228,37 +229,80 @@ object PerspectiveWarpProcessor {
         return (rBmpPx / minOf(bw, bh)).coerceIn(0.02f, 0.5f)
     }
 
+    /**
+     * Deterministically orders any 4 quad corners into `[TL, TR, BR, BL]` clockwise order
+     * so perspective homography never twists even if the user crosses handles.
+     */
+    fun orderQuadCorners(corners: List<Offset>): List<Offset> {
+        if (corners.size != 4) return corners
+        val clamped = corners.map { Offset(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+        val tl = clamped.minBy { it.x + it.y }
+        val remainingAfterTl = clamped.toMutableList().apply { remove(tl) }
+        val br = remainingAfterTl.maxBy { it.x + it.y }
+        remainingAfterTl.remove(br)
+        val tr = remainingAfterTl.maxBy { it.x - it.y }
+        remainingAfterTl.remove(tr)
+        val bl = remainingAfterTl.first()
+        return listOf(tl, tr, br, bl)
+    }
+
+    /**
+     * Computes natural flat output dimensions `(outW, outH)` from an ordered `[TL, TR, BR, BL]`
+     * quad using the longest opposing edge lengths (`max(dist(TL,TR), dist(BL,BR))` and
+     * `max(dist(TL,BL), dist(TR,BR))`), preserving aspect ratio and clamping cleanly to `[minSide, maxSide]`.
+     */
+    fun computeQuadWarpTargetSize(
+        orderedNormalizedCorners: List<Offset>,
+        srcWidth: Int,
+        srcHeight: Int,
+        minSide: Int = 64,
+        maxSide: Int = 2048,
+    ): Pair<Int, Int> {
+        if (orderedNormalizedCorners.size != 4 || srcWidth <= 0 || srcHeight <= 0) {
+            return minSide to minSide
+        }
+        val w = srcWidth.toFloat()
+        val h = srcHeight.toFloat()
+        val tl = orderedNormalizedCorners[0]
+        val tr = orderedNormalizedCorners[1]
+        val br = orderedNormalizedCorners[2]
+        val bl = orderedNormalizedCorners[3]
+
+        val topW = hypot((tr.x - tl.x) * w, (tr.y - tl.y) * h)
+        val bottomW = hypot((br.x - bl.x) * w, (br.y - bl.y) * h)
+        val leftH = hypot((bl.x - tl.x) * w, (bl.y - tl.y) * h)
+        val rightH = hypot((br.x - tr.x) * w, (br.y - tr.y) * h)
+
+        val rawW = maxOf(topW, bottomW).coerceAtLeast(minSide.toFloat())
+        val rawH = maxOf(leftH, rightH).coerceAtLeast(minSide.toFloat())
+
+        val largest = maxOf(rawW, rawH)
+        val scale = if (largest > maxSide.toFloat()) maxSide.toFloat() / largest else 1f
+        val outW = (rawW * scale).roundToInt().coerceIn(minSide, maxSide)
+        val outH = (rawH * scale).roundToInt().coerceIn(minSide, maxSide)
+        return outW to outH
+    }
+
+    /**
+     * Performs a real 4-point perspective homography de-warp (`Matrix.setPolyToPoly`)
+     * mapping an angled screen/poster quad into a flat, crisp, upright rectangle.
+     */
     fun warpQuad(source: Bitmap, normalizedCorners: List<Offset>): Bitmap {
         if (normalizedCorners.size != 4) return source
+        val ordered = orderQuadCorners(normalizedCorners)
         val w = source.width.toFloat()
         val h = source.height.toFloat()
-
-        val x0 = normalizedCorners[0].x.coerceIn(0f, 1f) * w
-        val y0 = normalizedCorners[0].y.coerceIn(0f, 1f) * h
-        val x1 = normalizedCorners[1].x.coerceIn(0f, 1f) * w
-        val y1 = normalizedCorners[1].y.coerceIn(0f, 1f) * h
-        val x2 = normalizedCorners[2].x.coerceIn(0f, 1f) * w
-        val y2 = normalizedCorners[2].y.coerceIn(0f, 1f) * h
-        val x3 = normalizedCorners[3].x.coerceIn(0f, 1f) * w
-        val y3 = normalizedCorners[3].y.coerceIn(0f, 1f) * h
-
-        val topW = hypot(x1 - x0, y1 - y0)
-        val bottomW = hypot(x2 - x3, y2 - y3)
-        val leftH = hypot(x3 - x0, y3 - y0)
-        val rightH = hypot(x2 - x1, y2 - y1)
-        val rawW = ((topW + bottomW) / 2f).coerceAtLeast(64f)
-        val rawH = ((leftH + rightH) / 2f).coerceAtLeast(64f)
-
-        val maxOutSide = 1024f
-        val downScale = minOf(1f, maxOutSide / maxOf(rawW, rawH))
-        val outW = (rawW * downScale).toInt().coerceAtLeast(64)
-        val outH = (rawH * downScale).toInt().coerceAtLeast(64)
+        val (outW, outH) = computeQuadWarpTargetSize(
+            orderedNormalizedCorners = ordered,
+            srcWidth = source.width,
+            srcHeight = source.height,
+        )
 
         val srcPts = floatArrayOf(
-            x0, y0,
-            x1, y1,
-            x2, y2,
-            x3, y3,
+            ordered[0].x * w, ordered[0].y * h,
+            ordered[1].x * w, ordered[1].y * h,
+            ordered[2].x * w, ordered[2].y * h,
+            ordered[3].x * w, ordered[3].y * h,
         )
         val dstPts = floatArrayOf(
             0f, 0f,
@@ -267,12 +311,26 @@ object PerspectiveWarpProcessor {
             0f, outH.toFloat(),
         )
 
-        val matrix = Matrix().apply {
-            setPolyToPoly(srcPts, 0, dstPts, 0, 4)
+        val matrix = Matrix()
+        val mapped = matrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
+        if (!mapped) {
+            val minX = (ordered.minOf { it.x } * w).toInt().coerceIn(0, source.width - 1)
+            val minY = (ordered.minOf { it.y } * h).toInt().coerceIn(0, source.height - 1)
+            val maxX = (ordered.maxOf { it.x } * w).toInt().coerceIn(minX + 1, source.width)
+            val maxY = (ordered.maxOf { it.y } * h).toInt().coerceIn(minY + 1, source.height)
+            return Bitmap.createBitmap(source, minX, minY, (maxX - minX).coerceAtLeast(1), (maxY - minY).coerceAtLeast(1))
         }
+
         val warped = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(warped)
-        canvas.drawBitmap(source, matrix, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        val paint = android.graphics.Paint(
+            android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG,
+        ).apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+            isDither = true
+        }
+        canvas.drawBitmap(source, matrix, paint)
         return warped
     }
 

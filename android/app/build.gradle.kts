@@ -42,12 +42,31 @@ android {
             keyAlias = "imacheckdebug"
             keyPassword = "android"
         }
+        create("release") {
+            val envPath = System.getenv("IMACHECK_RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            val envStorePw = System.getenv("IMACHECK_RELEASE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+            val envAlias = System.getenv("IMACHECK_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+            val envKeyPw = System.getenv("IMACHECK_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+            val releaseFile = envPath?.let { file(it) }?.takeIf { it.exists() }
+            if (releaseFile != null && envStorePw != null && envAlias != null && envKeyPw != null) {
+                storeFile = releaseFile
+                storePassword = envStorePw
+                keyAlias = envAlias
+                keyPassword = envKeyPw
+            } else {
+                storeFile = file("imacheck-debug.keystore")
+                storePassword = "android"
+                keyAlias = "imacheckdebug"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

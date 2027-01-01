@@ -1245,6 +1245,57 @@ class ImaCheckCoreTest {
     }
 
     // -------------------------------------------------------------------------
+    // 13. 4-Point Perspective Homography Corner Ordering & Target Size
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun perspectiveWarp_ordersScrambledCornersAndComputesTrapezoidTargetSize() {
+        // Scrambled angled monitor trapezoid corners (in 4000x3000 photo)
+        val tl = Offset(0.20f, 0.24f)
+        val tr = Offset(0.76f, 0.16f)
+        val br = Offset(0.84f, 0.78f)
+        val bl = Offset(0.14f, 0.74f)
+
+        val ordered = PerspectiveWarpProcessor.orderQuadCorners(listOf(br, bl, tr, tl))
+        assertEquals(tl, ordered[0])
+        assertEquals(tr, ordered[1])
+        assertEquals(br, ordered[2])
+        assertEquals(bl, ordered[3])
+
+        // Bottom width = hypot(0.70*4000, 0.04*3000) = hypot(2800, 120) ≈ 2802.6 px (> 2048 -> clamped to 2048!)
+        // Right height = hypot(0.08*4000, 0.62*3000) = hypot(320, 1860) ≈ 1887.3 px -> scaled proportionally to ~1379 px
+        val (outW, outH) = PerspectiveWarpProcessor.computeQuadWarpTargetSize(
+            orderedNormalizedCorners = ordered,
+            srcWidth = 4000,
+            srcHeight = 3000,
+        )
+        assertEquals(2048, outW)
+        assertTrue("Expected aspect-preserved height around 1379px, got $outH", outH in 1365..1395)
+
+        // Small quad inside a 1000x1000 photo stays unscaled within [64, 2048]
+        val smallQuad = listOf(
+            Offset(0.30f, 0.25f),
+            Offset(0.70f, 0.25f),
+            Offset(0.70f, 0.75f),
+            Offset(0.30f, 0.75f),
+        )
+        val (smallW, smallH) = PerspectiveWarpProcessor.computeQuadWarpTargetSize(smallQuad, 1000, 1000)
+        assertEquals(400, smallW)
+        assertEquals(500, smallH)
+
+        // Tiny degenerate quad clamps safely up to minSide = 64
+        val tinyQuad = listOf(
+            Offset(0.50f, 0.50f),
+            Offset(0.51f, 0.50f),
+            Offset(0.51f, 0.51f),
+            Offset(0.50f, 0.51f),
+        )
+        val (tinyW, tinyH) = PerspectiveWarpProcessor.computeQuadWarpTargetSize(tinyQuad, 1000, 1000)
+        assertEquals(64, tinyW)
+        assertEquals(64, tinyH)
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers for spec-compliant synthetic PNG and JPEG+EXIF+GPS fixtures
     // -------------------------------------------------------------------------
 

@@ -80,5 +80,21 @@ Completed the initial **ImaCheck** modular monorepo (`main` branch, remote `http
   - **Distilled Lite (`imacheck-lite-v2.0.0.onnx`)**: `3.39M` `MobileNetV3-Large` + High-Pass Residual FP32, `13.55 MB`, `5.33 ms/img` CPU, **bundled offline in Android APK & Web/Extension** — Val Acc **`89.85%`** / **`0.9580`** AUROC; Held-out Pooled Acc **`77.60%`** / **`0.8956`** AUROC (Core `0.9159`, Reddit `0.8729`, Real Specificity **`93.3%`**, Media-Type **`98.90%`**), SHA-256 `1eb56ad46efac163884f0e7d3a18e41c7e6a005aff50cccb8c5ba209690b6bf2`.
 - **Upcoming Release**: **`v2.0.0-beta.1`** packaging `imacheck-lite-v2.0.0.onnx` into Android `directDebug` APK + Chrome/Firefox MV3 extensions.
 
+---
+
+## Adaptive Android UI, Stage 2/3 L4 Consolidation & `v2.0.0` Stable Launch Prep (2027-01-01)
+
+### Releases & Cloud Run Production State
+- **Shipped Releases (`v2.0.0-beta.1` -> `v2.0.0-beta.7`)**:
+  - **`v2.0.0-beta.6`**: Adaptive landscape/portrait Android UI (full-screen camera shutter rail, `NavigationRail` in landscape/tablet layouts, and responsive 2-pane inspection/settings screens).
+  - **`v2.0.0-beta.7`**: Stage 2/3 L4 continual consolidation pipeline (`imacheck-consolidate-gpu` Cloud Run Job in `europe-west4`), `CapacityPlanner` auto-scaling (LoRA rank scaling, 768-d zero-init `ResidualRefinementBlock`, and `SwinV2-Large` plateau escalation), GCS `history.json`/`latest.json` model hot-reload, and Web/Android Admin consolidation UI.
+- **Live Cloud Run Revision**: **`imacheck-00015-fmf`** (`europe-west1`, `https://imacheck-855271205467.europe-west1.run.app`, `Ready: True`).
+
+### `v2.0.0` Stable Launch & Documentation Deliverables
+- **`docs/ImaCheck-Technical-Guide-v2.0.pdf`**: 12-page visual engineering guide PDF generated from `docs/ImaCheck-Technical-Guide-v2.0.html`.
+- **`docs/STORE_LISTING.md`**: Complete submission pack for **Chrome Web Store**, **Firefox Add-ons (AMO)**, and **Google Play (`playStore` flavor)** with permission justifications, `https://imacheck-app.cloud.run/legal` privacy disclosures, and `CC-BY-NC-4.0` OpenFake attribution.
+- **`.github/workflows/release.yml`**: Preserves `v*-beta*` prerelease `directDebug` builds while adding `assembleDirectRelease` + `assemblePlayStoreRelease` builds on stable `v*` tags (with `aapt2` zero-`AccessibilityService` verification on `playStore`, and `ImaCheck-${TAG}-android-direct.apk` ordered first for `AppUpdater` compatibility).
+
+
 
 

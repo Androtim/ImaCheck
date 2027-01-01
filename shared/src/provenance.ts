@@ -1,4 +1,5 @@
 import type {
+  C2paSignatureStatus,
   ImageFormat,
   ProvenanceResult,
   ProvenanceSignal,
@@ -187,8 +188,313 @@ export function detectImageFormat(bytes: Uint8Array): ImageFormat {
 }
 
 interface JumbfInspection {
+  hasJumbfBox: boolean;
   hasJumbfOrC2pa: boolean;
+  hasC2paContext: boolean;
+  hasC2clBox: boolean;
+  hasC2csBox: boolean;
+  hasCoseSign1: boolean;
+  hasX509Chain: boolean;
+  signatureStatus: C2paSignatureStatus;
   extractedStrings: string[];
+}
+
+interface CborHeader {
+  major: number;
+  ai: number;
+  arg: number;
+  headerLen: number;
+}
+
+function readCborHeader(bytes: Uint8Array, offset: number): CborHeader | null {
+  if (offset < 0 || offset >= bytes.length) return null;
+  const ib = bytes[offset]!;
+  const major = ib >> 5;
+  const ai = ib & 0x1f;
+
+  if (ai < 24) {
+    return { major, ai, arg: ai, headerLen: 1 };
+  }
+  if (ai === 24) {
+    if (offset + 2 > bytes.length) return null;
+    return { major, ai, arg: bytes[offset + 1]!, headerLen: 2 };
+  }
+  if (ai === 25) {
+    if (offset + 3 > bytes.length) return null;
+    return { major, ai, arg: readUint16BE(bytes, offset + 1), headerLen: 3 };
+  }
+  if (ai === 26) {
+    if (offset + 5 > bytes.length) return null;
+    return { major, ai, arg: readUint32BE(bytes, offset + 1), headerLen: 5 };
+  }
+  if (ai === 27) {
+    if (offset + 9 > bytes.length) return null;
+    const hi = readUint32BE(bytes, offset + 1);
+    const lo = readUint32BE(bytes, offset + 5);
+    return { major, ai, arg: hi * 0x100000000 + lo, headerLen: 9 };
+  }
+  if (ai === 31) {
+    return { major, ai, arg: 0, headerLen: 1 };
+  }
+  return null;
+}
+
+function skipCborItem(bytes: Uint8Array, offset: number, depth = 0): number {
+  if (depth > 24 || offset < 0 || offset >= bytes.length) return -1;
+  const hdr = readCborHeader(bytes, offset);
+  if (!hdr) return -1;
+
+  let cur = offset + hdr.headerLen;
+
+  if (hdr.major === 0 || hdr.major === 1 || hdr.major === 7) {
+    return cur;
+  }
+
+  if (hdr.major === 2 || hdr.major === 3) {
+    if (hdr.ai === 31) {
+      while (cur < bytes.length) {
+        if (bytes[cur] === 0xff) return cur + 1;
+        cur = skipCborItem(bytes, cur, depth + 1);
+        if (cur < 0) return -1;
+      }
+      return -1;
+    }
+    const end = cur + hdr.arg;
+    return end <= bytes.length ? end : -1;
+  }
+
+  if (hdr.major === 4) {
+    if (hdr.ai === 31) {
+      while (cur < bytes.length) {
+        if (bytes[cur] === 0xff) return cur + 1;
+        cur = skipCborItem(bytes, cur, depth + 1);
+        if (cur < 0) return -1;
+      }
+      return -1;
+    }
+    for (let i = 0; i < hdr.arg; i++) {
+      cur = skipCborItem(bytes, cur, depth + 1);
+      if (cur < 0) return -1;
+    }
+    return cur;
+  }
+
+  if (hdr.major === 5) {
+    if (hdr.ai === 31) {
+      while (cur < bytes.length) {
+        if (bytes[cur] === 0xff) return cur + 1;
+        cur = skipCborItem(bytes, cur, depth + 1);
+        if (cur < 0) return -1;
+        cur = skipCborItem(bytes, cur, depth + 1);
+        if (cur < 0) return -1;
+      }
+      return -1;
+    }
+    for (let i = 0; i < hdr.arg; i++) {
+      cur = skipCborItem(bytes, cur, depth + 1);
+      if (cur < 0) return -1;
+      cur = skipCborItem(bytes, cur, depth + 1);
+      if (cur < 0) return -1;
+    }
+    return cur;
+  }
+
+  if (hdr.major === 6) {
+    return skipCborItem(bytes, cur, depth + 1);
+  }
+
+  return -1;
+}
+
+/**
+ * Checks if `bytes` at `offset` starts with an ASN.1 DER X.509 Certificate SEQUENCE
+ * (`0x30 0x82 <lenHi> <lenLo> 0x30 ...` or `0x30 0x81 <len> 0x30 ...`).
+ */
+function isDerX509Sequence(bytes: Uint8Array, offset: number): boolean {
+  if (offset < 0 || offset + 5 > bytes.length) return false;
+  if (bytes[offset] !== 0x30) return false;
+
+  const lenByte = bytes[offset + 1]!;
+  if (lenByte === 0x82) {
+    if (offset + 6 > bytes.length) return false;
+    const seqLen = readUint16BE(bytes, offset + 2);
+    if (seqLen < 4 || offset + 4 + seqLen > bytes.length) return false;
+    // Inner TBSCertificate must also be an ASN.1 SEQUENCE (0x30)
+    return bytes[offset + 4] === 0x30;
+  }
+
+  if (lenByte === 0x81) {
+    if (offset + 5 > bytes.length) return false;
+    const seqLen = bytes[offset + 2]!;
+    if (seqLen < 4 || offset + 3 + seqLen > bytes.length) return false;
+    return bytes[offset + 3] === 0x30;
+  }
+
+  return false;
+}
+
+function scanBufferForDerX509(bytes: Uint8Array): boolean {
+  for (let i = 0; i + 6 <= bytes.length; i++) {
+    if (bytes[i] === 0x30 && bytes[i + 1] === 0x82 && isDerX509Sequence(bytes, i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectCborMapForX5Chain(
+  bytes: Uint8Array,
+  mapOffset: number,
+  depth = 0,
+): { hasX5ChainKey: boolean; hasDerCert: boolean } {
+  if (depth > 8 || mapOffset < 0 || mapOffset >= bytes.length) {
+    return { hasX5ChainKey: false, hasDerCert: false };
+  }
+  const hdr = readCborHeader(bytes, mapOffset);
+  if (!hdr || hdr.major !== 5) {
+    return { hasX5ChainKey: false, hasDerCert: false };
+  }
+
+  let hasX5ChainKey = false;
+  let hasDerCert = false;
+  let cur = mapOffset + hdr.headerLen;
+  const maxPairs = hdr.ai === 31 ? 64 : Math.min(hdr.arg, 64);
+
+  for (let i = 0; i < maxPairs; i++) {
+    if (hdr.ai === 31 && cur < bytes.length && bytes[cur] === 0xff) break;
+    const keyHdr = readCborHeader(bytes, cur);
+    if (!keyHdr) break;
+    const valOffset = skipCborItem(bytes, cur, depth + 1);
+    if (valOffset < 0) break;
+
+    let isX5Key = false;
+    if (keyHdr.major === 0 && keyHdr.arg === 33) {
+      // RFC 9360 COSE header parameter 33 = x5chain
+      isX5Key = true;
+    } else if (keyHdr.major === 3 && keyHdr.arg === 7) {
+      const keyStr = readAscii(
+        bytes,
+        cur + keyHdr.headerLen,
+        cur + keyHdr.headerLen + 7,
+      );
+      if (keyStr === 'x5chain') isX5Key = true;
+    }
+
+    if (isX5Key) {
+      hasX5ChainKey = true;
+      const valHdr = readCborHeader(bytes, valOffset);
+      if (valHdr) {
+        if (valHdr.major === 2 && valHdr.ai !== 31) {
+          const bStart = valOffset + valHdr.headerLen;
+          const bEnd = Math.min(bytes.length, bStart + valHdr.arg);
+          if (isDerX509Sequence(bytes.subarray(bStart, bEnd), 0)) {
+            hasDerCert = true;
+          }
+        } else if (valHdr.major === 4 && valHdr.ai !== 31) {
+          let elemCur = valOffset + valHdr.headerLen;
+          const count = Math.min(valHdr.arg, 16);
+          for (let j = 0; j < count; j++) {
+            const elemHdr = readCborHeader(bytes, elemCur);
+            if (!elemHdr) break;
+            if (elemHdr.major === 2 && elemHdr.ai !== 31) {
+              const bStart = elemCur + elemHdr.headerLen;
+              const bEnd = Math.min(bytes.length, bStart + elemHdr.arg);
+              if (isDerX509Sequence(bytes.subarray(bStart, bEnd), 0)) {
+                hasDerCert = true;
+              }
+            }
+            const nextElem = skipCborItem(bytes, elemCur, depth + 2);
+            if (nextElem < 0) break;
+            elemCur = nextElem;
+          }
+        }
+      }
+    }
+
+    const nextCur = skipCborItem(bytes, valOffset, depth + 1);
+    if (nextCur < 0) break;
+    cur = nextCur;
+  }
+
+  return { hasX5ChainKey, hasDerCert };
+}
+
+/**
+ * Inspects a C2PA signature payload (`c2cs` box or `c2pa.signature` content box) for:
+ * 1. CBOR COSE_Sign1 Tag 18 (`0xD2`) wrapping a 4-element CBOR array (`0x84`: [protected, unprotected, payload, signature]).
+ * 2. X.509 certificate chain markers (`x5chain` COSE header parameter 33 / `"x5chain"` and/or DER `0x30 0x82` cert sequence).
+ */
+function inspectC2csSignaturePayload(payload: Uint8Array): {
+  hasCoseSign1: boolean;
+  hasX509Chain: boolean;
+} {
+  let hasCoseSign1 = false;
+  let hasX509Chain = false;
+
+  for (let i = 0; i + 6 <= payload.length; i++) {
+    // CBOR Tag 18 (0xD2) followed by 4-element CBOR array (0x84)
+    if (payload[i] !== 0xd2 || payload[i + 1] !== 0x84) continue;
+
+    const protOffset = i + 2;
+    const protHdr = readCborHeader(payload, protOffset);
+    if (!protHdr || protHdr.major !== 2) continue;
+    const unprotOffset = skipCborItem(payload, protOffset);
+    if (unprotOffset < 0) continue;
+
+    const unprotHdr = readCborHeader(payload, unprotOffset);
+    if (!unprotHdr || unprotHdr.major !== 5) continue;
+    const payloadOffset = skipCborItem(payload, unprotOffset);
+    if (payloadOffset < 0) continue;
+
+    const plHdr = readCborHeader(payload, payloadOffset);
+    if (!plHdr) continue;
+    const isDetachedOrBytes =
+      (plHdr.major === 7 && plHdr.ai === 22) || plHdr.major === 2;
+    if (!isDetachedOrBytes) continue;
+    const sigOffset = skipCborItem(payload, payloadOffset);
+    if (sigOffset < 0) continue;
+
+    const sigHdr = readCborHeader(payload, sigOffset);
+    if (!sigHdr || sigHdr.major !== 2 || sigHdr.arg === 0) continue;
+    const endOffset = skipCborItem(payload, sigOffset);
+    if (endOffset < 0) continue;
+
+    hasCoseSign1 = true;
+
+    // Inspect unprotected header map for x5chain (COSE label 33 or "x5chain")
+    const unprotRes = inspectCborMapForX5Chain(payload, unprotOffset);
+    if (unprotRes.hasDerCert) {
+      hasX509Chain = true;
+    }
+
+    // Inspect protected header bstr if it contains CBOR map with x5chain
+    if (!hasX509Chain && protHdr.ai !== 31 && protHdr.arg > 0) {
+      const pStart = protOffset + protHdr.headerLen;
+      const pEnd = Math.min(payload.length, pStart + protHdr.arg);
+      const protMapRes = inspectCborMapForX5Chain(
+        payload.subarray(pStart, pEnd),
+        0,
+      );
+      if (protMapRes.hasDerCert) {
+        hasX509Chain = true;
+      }
+    }
+
+    // Also detect DER 0x30 0x82 X.509 sequence or explicit x5chain + DER cert in box
+    if (!hasX509Chain && scanBufferForDerX509(payload)) {
+      hasX509Chain = true;
+    } else if (
+      !hasX509Chain &&
+      unprotRes.hasX5ChainKey &&
+      scanBufferForDerX509(payload)
+    ) {
+      hasX509Chain = true;
+    }
+
+    if (hasCoseSign1 && hasX509Chain) break;
+  }
+
+  return { hasCoseSign1, hasX509Chain };
 }
 
 function walkJumbfBoxes(
@@ -196,11 +502,12 @@ function walkJumbfBoxes(
   start: number,
   end: number,
   depth: number,
-  outStrings: string[],
-): boolean {
-  if (depth > 16 || end - start < 8) return false;
-  let foundC2pa = false;
+  state: JumbfInspection,
+  enclosingLabel = '',
+): void {
+  if (depth > 16 || end - start < 8) return;
   let offset = start;
+  let currentSuperboxLabel = enclosingLabel;
 
   while (offset + 8 <= end) {
     const rawSize = readUint32BE(bytes, offset);
@@ -222,28 +529,14 @@ function walkJumbfBoxes(
 
     const payloadStart = offset + headerSize;
     const payloadEnd = offset + boxSize;
-
-    if (
-      boxType === 'jumb' ||
-      boxType === 'jumd' ||
-      boxType === 'c2pa' ||
-      boxType === 'c2cl' ||
-      boxType === 'c2ma' ||
-      boxType === 'c2cs'
-    ) {
-      foundC2pa = true;
-    }
+    const payload = bytes.subarray(payloadStart, payloadEnd);
 
     if (boxType === 'jumb') {
-      const childFound = walkJumbfBoxes(
-        bytes,
-        payloadStart,
-        payloadEnd,
-        depth + 1,
-        outStrings,
-      );
-      if (childFound) foundC2pa = true;
+      state.hasJumbfBox = true;
+      state.hasJumbfOrC2pa = true;
+      walkJumbfBoxes(bytes, payloadStart, payloadEnd, depth + 1, state, currentSuperboxLabel);
     } else if (boxType === 'jumd') {
+      state.hasJumbfOrC2pa = true;
       // jumd: 16-byte UUID + 1-byte toggles + optional null-terminated label
       if (payloadEnd - payloadStart > 17) {
         const labelStrings = extractPrintableStrings(
@@ -251,76 +544,109 @@ function walkJumbfBoxes(
           3,
         );
         for (const s of labelStrings) {
-          outStrings.push(s);
-          if (s.includes('c2pa')) foundC2pa = true;
+          state.extractedStrings.push(s);
+          currentSuperboxLabel = s;
+          if (s.includes('c2pa')) state.hasC2paContext = true;
+          if (s.startsWith('c2pa.claim')) state.hasC2clBox = true;
+          if (s.startsWith('c2pa.signature')) state.hasC2csBox = true;
         }
       }
     } else {
-      const strings = extractPrintableStrings(
-        bytes.subarray(payloadStart, payloadEnd),
-        4,
-      );
+      if (
+        boxType === 'c2pa' ||
+        boxType === 'c2ma' ||
+        boxType === 'c2cl' ||
+        boxType === 'c2cs'
+      ) {
+        state.hasJumbfOrC2pa = true;
+        state.hasC2paContext = true;
+      }
+      if (boxType === 'c2cl') {
+        state.hasC2clBox = true;
+      }
+      if (boxType === 'c2cs' || currentSuperboxLabel.startsWith('c2pa.signature')) {
+        state.hasC2csBox = true;
+        const sigRes = inspectC2csSignaturePayload(payload);
+        if (sigRes.hasCoseSign1) state.hasCoseSign1 = true;
+        if (sigRes.hasX509Chain) state.hasX509Chain = true;
+      }
+
+      const strings = extractPrintableStrings(payload, 4);
       for (const s of strings) {
-        outStrings.push(s);
+        state.extractedStrings.push(s);
         if (s.includes('c2pa') || s.includes('trainedAlgorithmicMedia')) {
-          foundC2pa = true;
+          state.hasJumbfOrC2pa = true;
         }
       }
     }
 
     offset += boxSize;
   }
-
-  return foundC2pa;
 }
 
 function inspectJumbfPayload(payload: Uint8Array): JumbfInspection {
-  const strings: string[] = [];
-  let hasJumbf = walkJumbfBoxes(payload, 0, payload.length, 0, strings);
+  const state: JumbfInspection = {
+    hasJumbfBox: false,
+    hasJumbfOrC2pa: false,
+    hasC2paContext: false,
+    hasC2clBox: false,
+    hasC2csBox: false,
+    hasCoseSign1: false,
+    hasX509Chain: false,
+    signatureStatus: 'none',
+    extractedStrings: [],
+  };
+
+  walkJumbfBoxes(payload, 0, payload.length, 0, state);
 
   // Fallback scan if JPEG-XT APP11 header precedes JUMBF box (CI='JP' + En(2) + Z(4) = 8 bytes)
-  if (!hasJumbf && payload.length >= 16) {
+  if (!state.hasJumbfBox && payload.length >= 16) {
     if (payload[0] === 0x4a && payload[1] === 0x50) {
-      const nestedStrings: string[] = [];
-      const foundAfterApp11Header = walkJumbfBoxes(
-        payload,
-        8,
-        payload.length,
-        0,
-        nestedStrings,
-      );
-      if (foundAfterApp11Header) {
-        hasJumbf = true;
-        strings.push(...nestedStrings);
-      }
+      walkJumbfBoxes(payload, 8, payload.length, 0, state);
     }
   }
 
   // Always include raw printable strings so partial/malformed C2PA segments still surface claims
   const rawStrings = extractPrintableStrings(payload, 4);
   for (const s of rawStrings) {
-    if (!strings.includes(s)) strings.push(s);
+    if (!state.extractedStrings.includes(s)) state.extractedStrings.push(s);
     if (
       s.includes('c2pa') ||
       s.includes('jumb') ||
       s.includes('trainedAlgorithmicMedia')
     ) {
-      hasJumbf = true;
+      state.hasJumbfOrC2pa = true;
     }
   }
 
-  return { hasJumbfOrC2pa: hasJumbf, extractedStrings: strings };
+  const isSignedStructurePresent =
+    state.hasJumbfBox &&
+    state.hasC2paContext &&
+    state.hasC2clBox &&
+    state.hasC2csBox &&
+    state.hasCoseSign1 &&
+    state.hasX509Chain;
+
+  if (isSignedStructurePresent) {
+    state.signatureStatus = 'signed_structure_present';
+  } else if (state.hasJumbfOrC2pa || state.extractedStrings.length > 0) {
+    state.signatureStatus = 'unsigned_claim_only';
+  }
+
+  return state;
 }
 
 function analyzeC2paStrings(
   strings: ReadonlyArray<string>,
   source: string,
+  signatureStatus: C2paSignatureStatus,
   signals: ProvenanceSignal[],
   c2paClaims: Set<string>,
   generators: Set<string>,
   cameraHints: Set<string>,
 ): { hasAiClaim: boolean } {
   const joined = strings.join('\n');
+  const isSigned = signatureStatus === 'signed_structure_present';
   let hasAiClaim = false;
 
   for (const assertion of AI_C2PA_ASSERTIONS) {
@@ -330,10 +656,10 @@ function analyzeC2paStrings(
       signals.push({
         kind: 'c2pa',
         source,
-        label: assertion,
+        label: isSigned ? assertion : `${assertion} (unsigned)`,
         value: assertion,
-        indicatesAi: true,
-        confidence: 1.0,
+        indicatesAi: isSigned,
+        confidence: isSigned ? 1.0 : 0.45,
       });
     }
   }
@@ -357,10 +683,12 @@ function analyzeC2paStrings(
         signals.push({
           kind: 'c2pa',
           source,
-          label: `C2PA generator: ${entity.name}`,
+          label: isSigned
+            ? `C2PA generator: ${entity.name}`
+            : `C2PA unsigned generator text: ${entity.name}`,
           value: entity.name,
-          indicatesAi: true,
-          confidence: 0.98,
+          indicatesAi: isSigned,
+          confidence: isSigned ? 0.98 : 0.45,
           generator: entity.name,
         });
       }
@@ -372,10 +700,12 @@ function analyzeC2paStrings(
         signals.push({
           kind: 'c2pa',
           source,
-          label: 'C2PA generator: Google AI',
+          label: isSigned
+            ? 'C2PA generator: Google AI'
+            : 'C2PA unsigned generator text: Google AI',
           value: 'Google',
-          indicatesAi: true,
-          confidence: 0.95,
+          indicatesAi: isSigned,
+          confidence: isSigned ? 0.95 : 0.45,
           generator: 'Google',
         });
       } else {
@@ -423,8 +753,8 @@ function analyzeXmpText(
   source: string,
   signals: ProvenanceSignal[],
   generators: Set<string>,
-): { hasStrongAi: boolean } {
-  let hasStrongAi = false;
+): { hasUnsignedClaim: boolean } {
+  let hasUnsignedClaim = false;
 
   const digitalSourceMatch = text.match(
     /(?:iptcExt:DigitalSourceType|DigitalSourceType)\s*(?:=|>)\s*["']?([^"'<\s]+)/i,
@@ -436,14 +766,14 @@ function analyzeXmpText(
         val,
       );
     if (isAiSource) {
-      hasStrongAi = true;
+      hasUnsignedClaim = true;
       signals.push({
         kind: 'xmp_iptc',
         source,
-        label: 'iptcExt:DigitalSourceType',
+        label: 'iptcExt:DigitalSourceType (unsigned XMP)',
         value: val,
-        indicatesAi: true,
-        confidence: 0.96,
+        indicatesAi: false,
+        confidence: 0.45,
       });
     } else {
       signals.push({
@@ -456,14 +786,14 @@ function analyzeXmpText(
       });
     }
   } else if (/trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia/i.test(text)) {
-    hasStrongAi = true;
+    hasUnsignedClaim = true;
     signals.push({
       kind: 'xmp_iptc',
       source,
-      label: 'IPTC DigitalSourceType (trainedAlgorithmicMedia)',
+      label: 'IPTC DigitalSourceType (unsigned XMP)',
       value: 'trainedAlgorithmicMedia',
-      indicatesAi: true,
-      confidence: 0.95,
+      indicatesAi: false,
+      confidence: 0.4,
     });
   }
 
@@ -476,21 +806,20 @@ function analyzeXmpText(
     for (const gen of AI_GENERATORS) {
       if (gen.pattern.test(val)) {
         generators.add(gen.name);
-        hasStrongAi = true;
         signals.push({
           kind: 'xmp_iptc',
           source,
-          label: 'XMP AI Software/CreatorTool',
+          label: 'XMP Software/CreatorTool (unsigned)',
           value: val,
-          indicatesAi: true,
-          confidence: 0.9,
+          indicatesAi: false,
+          confidence: 0.5,
           generator: gen.name,
         });
       }
     }
   }
 
-  return { hasStrongAi };
+  return { hasUnsignedClaim };
 }
 
 function parseExifTiffTags(
@@ -567,8 +896,8 @@ function analyzeExifBuffer(
   signals: ProvenanceSignal[],
   generators: Set<string>,
   cameraHints: Set<string>,
-): { hasStrongAi: boolean } {
-  let hasStrongAi = false;
+): { hasUnsignedClaim: boolean } {
+  let hasUnsignedClaim = false;
   let tiffSlice = exifPayload;
   if (
     exifPayload.length >= 6 &&
@@ -600,15 +929,14 @@ function analyzeExifBuffer(
     for (const gen of AI_GENERATORS) {
       if (gen.pattern.test(sw)) {
         generators.add(gen.name);
-        hasStrongAi = true;
         matchedAi = true;
         signals.push({
           kind: 'exif_software',
           source,
-          label: 'EXIF Software AI Marker',
+          label: 'EXIF Software AI Marker (unsigned)',
           value: sw,
-          indicatesAi: true,
-          confidence: 0.9,
+          indicatesAi: false,
+          confidence: 0.45,
           generator: gen.name,
         });
       }
@@ -628,17 +956,32 @@ function analyzeExifBuffer(
   // Fallback ASCII scan inside EXIF in case tags are non-standard or truncated
   const asciiStrings = extractPrintableStrings(exifPayload, 4);
   const joined = asciiStrings.join('\n');
+  if (
+    /trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia|c2pa\.ai_generated/i.test(
+      joined,
+    )
+  ) {
+    hasUnsignedClaim = true;
+    signals.push({
+      kind: 'exif_software',
+      source,
+      label: 'EXIF bare C2PA/IPTC claim string (unsigned)',
+      value: 'trainedAlgorithmicMedia',
+      indicatesAi: false,
+      confidence: 0.3,
+    });
+  }
+
   for (const gen of AI_GENERATORS) {
     if (gen.pattern.test(joined) && !generators.has(gen.name)) {
       generators.add(gen.name);
-      hasStrongAi = true;
       signals.push({
         kind: 'exif_software',
         source,
-        label: `EXIF ASCII AI marker: ${gen.name}`,
+        label: `EXIF ASCII AI marker (unsigned): ${gen.name}`,
         value: gen.name,
-        indicatesAi: true,
-        confidence: 0.85,
+        indicatesAi: false,
+        confidence: 0.4,
         generator: gen.name,
       });
     }
@@ -660,7 +1003,7 @@ function analyzeExifBuffer(
     }
   }
 
-  return { hasStrongAi };
+  return { hasUnsignedClaim };
 }
 
 function analyzePngTextEntry(
@@ -669,14 +1012,16 @@ function analyzePngTextEntry(
   source: string,
   signals: ProvenanceSignal[],
   generators: Set<string>,
-): { hasStrongAi: boolean } {
+): { hasStrongAi: boolean; hasUnsignedClaim: boolean } {
   let hasStrongAi = false;
+  let hasUnsignedClaim = false;
   const lowerKey = keyword.toLowerCase();
 
-  // XMP embedded in PNG iTXt
-  if (lowerKey === 'xml:com.adobe.xmp' || text.includes('<x:xmpmeta') || text.includes('DigitalSourceType')) {
+  // XMP embedded in PNG iTXt (unsigned XMP, not an explicit generator parameter chunk)
+  if (lowerKey === 'xml:com.adobe.xmp' || text.includes('<x:xmpmeta')) {
     const xmpRes = analyzeXmpText(text, source, signals, generators);
-    if (xmpRes.hasStrongAi) hasStrongAi = true;
+    if (xmpRes.hasUnsignedClaim) hasUnsignedClaim = true;
+    return { hasStrongAi: false, hasUnsignedClaim };
   }
 
   // ComfyUI prompt / workflow JSON
@@ -699,7 +1044,7 @@ function analyzePngTextEntry(
       confidence: 0.98,
       generator: 'ComfyUI',
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // Automatic1111 / SwarmUI parameters
@@ -724,7 +1069,7 @@ function analyzePngTextEntry(
       confidence: 0.98,
       generator: genName,
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // InvokeAI
@@ -744,7 +1089,7 @@ function analyzePngTextEntry(
       confidence: 0.97,
       generator: 'InvokeAI',
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // SwarmUI dedicated key
@@ -760,7 +1105,7 @@ function analyzePngTextEntry(
       confidence: 0.97,
       generator: 'SwarmUI',
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // NovelAI
@@ -783,7 +1128,7 @@ function analyzePngTextEntry(
       confidence: 0.97,
       generator: 'NovelAI',
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // Midjourney
@@ -803,7 +1148,21 @@ function analyzePngTextEntry(
       confidence: 0.96,
       generator: 'Midjourney',
     });
-    return { hasStrongAi };
+    return { hasStrongAi, hasUnsignedClaim };
+  }
+
+  // Unsigned DigitalSourceType / C2PA text pasted into a plain PNG text chunk
+  if (/trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia|c2pa\.ai_generated/i.test(text)) {
+    hasUnsignedClaim = true;
+    signals.push({
+      kind: 'png_text',
+      source,
+      label: `PNG ${keyword} bare claim string (unsigned)`,
+      value: text.slice(0, 240),
+      indicatesAi: false,
+      confidence: 0.35,
+    });
+    return { hasStrongAi, hasUnsignedClaim };
   }
 
   // General AI generator names in PNG text chunks
@@ -823,14 +1182,17 @@ function analyzePngTextEntry(
     }
   }
 
-  return { hasStrongAi };
+  return { hasStrongAi, hasUnsignedClaim };
 }
 
 /**
- * Parses C2PA Content Credentials, PNG tEXt/iTXt AI generator metadata, XMP DigitalSourceType,
- * and EXIF camera/software hints from raw JPEG, PNG, or WebP bytes.
+ * Parses C2PA Content Credentials (including structural verification of JUMBF c2pa/c2cl/c2cs
+ * with CBOR COSE_Sign1 + X.509 DER markers), PNG tEXt/iTXt AI generator metadata,
+ * XMP DigitalSourceType, and EXIF camera/software hints from raw JPEG, PNG, or WebP bytes.
  */
-export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
+export function parseProvenance(
+  bytes: Uint8Array,
+): ProvenanceResult & { c2paSignatureStatus: C2paSignatureStatus } {
   const format = detectImageFormat(bytes);
   const signals: ProvenanceSignal[] = [];
   const c2paClaims = new Set<string>();
@@ -839,8 +1201,21 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
   const pngTextEntries: Record<string, string> = {};
 
   let hasC2pa = false;
+  let c2paSignatureStatus: C2paSignatureStatus = 'none';
   let hasVerifiedAiProvenance = false;
   let hasStrongAiMetadata = false;
+  let hasUnsignedClaim = false;
+
+  const promoteSignatureStatus = (status: C2paSignatureStatus) => {
+    if (status === 'signed_structure_present') {
+      c2paSignatureStatus = 'signed_structure_present';
+    } else if (
+      status === 'unsigned_claim_only' &&
+      c2paSignatureStatus === 'none'
+    ) {
+      c2paSignatureStatus = 'unsigned_claim_only';
+    }
+  };
 
   if (format === 'jpeg') {
     const app11Payloads: Uint8Array[] = [];
@@ -879,7 +1254,7 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
             generators,
             cameraHints,
           );
-          if (res.hasStrongAi) hasStrongAiMetadata = true;
+          if (res.hasUnsignedClaim) hasUnsignedClaim = true;
         } else if (
           header29.startsWith('http://ns.adobe.com/xap/1.0/') ||
           payload.length > 0
@@ -889,7 +1264,8 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
             xmpText.includes('xmp') ||
             xmpText.includes('DigitalSourceType') ||
             xmpText.includes('CreatorTool') ||
-            xmpText.includes('trainedAlgorithmicMedia')
+            xmpText.includes('trainedAlgorithmicMedia') ||
+            xmpText.includes('c2pa.ai_generated')
           ) {
             const res = analyzeXmpText(
               xmpText,
@@ -897,26 +1273,40 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
               signals,
               generators,
             );
-            if (res.hasStrongAi) hasStrongAiMetadata = true;
+            if (res.hasUnsignedClaim) hasUnsignedClaim = true;
           }
         }
       } else if (marker === 0xeb) {
         // APP11: JUMBF / C2PA
         app11Payloads.push(payload);
       } else if (marker === 0xfe) {
-        // COM comment segment
+        // COM comment segment (never verified)
         const comment = utf8Decoder.decode(payload).trim();
+        if (
+          /trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia|c2pa\.ai_generated/i.test(
+            comment,
+          )
+        ) {
+          hasUnsignedClaim = true;
+          signals.push({
+            kind: 'c2pa',
+            source: 'jpeg_com',
+            label: 'JPEG Comment bare claim string (unsigned)',
+            value: comment.slice(0, 240),
+            indicatesAi: false,
+            confidence: 0.3,
+          });
+        }
         for (const gen of AI_GENERATORS) {
           if (gen.pattern.test(comment)) {
             generators.add(gen.name);
-            hasStrongAiMetadata = true;
             signals.push({
               kind: 'exif_software',
               source: 'jpeg_com',
-              label: `JPEG Comment (${gen.name})`,
+              label: `JPEG Comment (${gen.name}, unsigned)`,
               value: comment.slice(0, 240),
-              indicatesAi: true,
-              confidence: 0.9,
+              indicatesAi: false,
+              confidence: 0.4,
               generator: gen.name,
             });
           }
@@ -927,7 +1317,6 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
     }
 
     if (app11Payloads.length > 0) {
-      // Inspect individual APP11 segments and concatenated JUMBF stream
       const combinedApp11 =
         app11Payloads.length === 1
           ? app11Payloads[0]!
@@ -940,8 +1329,8 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
             );
       const jumbf = inspectJumbfPayload(combinedApp11);
       if (jumbf.hasJumbfOrC2pa) hasC2pa = true;
+      promoteSignatureStatus(jumbf.signatureStatus);
 
-      // Also check individual raw segment strings in case APP11 was unframed
       const allStrings = [...jumbf.extractedStrings];
       if (app11Payloads.length > 1) {
         for (const seg of app11Payloads) {
@@ -954,6 +1343,7 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
       const c2paAnalysis = analyzeC2paStrings(
         allStrings,
         'c2pa_app11',
+        jumbf.signatureStatus,
         signals,
         c2paClaims,
         generators,
@@ -961,7 +1351,11 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
       );
       if (c2paAnalysis.hasAiClaim) {
         hasC2pa = true;
-        hasVerifiedAiProvenance = true;
+        if (jumbf.signatureStatus === 'signed_structure_present') {
+          hasVerifiedAiProvenance = true;
+        } else {
+          hasUnsignedClaim = true;
+        }
       }
     }
   } else if (format === 'png') {
@@ -976,15 +1370,23 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
       if (chunkType === 'caBX') {
         const jumbf = inspectJumbfPayload(data);
         hasC2pa = true;
+        promoteSignatureStatus(jumbf.signatureStatus);
         const c2paAnalysis = analyzeC2paStrings(
           jumbf.extractedStrings,
           'c2pa_cabx',
+          jumbf.signatureStatus,
           signals,
           c2paClaims,
           generators,
           cameraHints,
         );
-        if (c2paAnalysis.hasAiClaim) hasVerifiedAiProvenance = true;
+        if (c2paAnalysis.hasAiClaim) {
+          if (jumbf.signatureStatus === 'signed_structure_present') {
+            hasVerifiedAiProvenance = true;
+          } else {
+            hasUnsignedClaim = true;
+          }
+        }
       } else if (chunkType === 'tEXt') {
         const sep = indexOfZero(data, 0, data.length);
         if (sep > 0) {
@@ -999,13 +1401,13 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
             generators,
           );
           if (res.hasStrongAi) hasStrongAiMetadata = true;
+          if (res.hasUnsignedClaim) hasUnsignedClaim = true;
         }
       } else if (chunkType === 'iTXt') {
         const kwSep = indexOfZero(data, 0, data.length);
         if (kwSep > 0 && kwSep + 3 <= data.length) {
           const keyword = latin1Decoder.decode(data.subarray(0, kwSep));
           const compressionFlag = data[kwSep + 1] ?? 0;
-          // Skip compressionFlag(1), compressionMethod(1), languageTag\0, translatedKeyword\0
           const langSep = indexOfZero(data, kwSep + 3, data.length);
           if (langSep >= 0) {
             const transSep = indexOfZero(data, langSep + 1, data.length);
@@ -1020,6 +1422,7 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
                 generators,
               );
               if (res.hasStrongAi) hasStrongAiMetadata = true;
+              if (res.hasUnsignedClaim) hasUnsignedClaim = true;
             }
           }
         }
@@ -1031,7 +1434,7 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
           generators,
           cameraHints,
         );
-        if (res.hasStrongAi) hasStrongAiMetadata = true;
+        if (res.hasUnsignedClaim) hasUnsignedClaim = true;
       }
 
       offset += 12 + length;
@@ -1049,15 +1452,23 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
       if (fourCC === 'C2PA' || fourCC === 'c2pa') {
         hasC2pa = true;
         const jumbf = inspectJumbfPayload(data);
+        promoteSignatureStatus(jumbf.signatureStatus);
         const c2paAnalysis = analyzeC2paStrings(
           jumbf.extractedStrings,
           'c2pa_riff',
+          jumbf.signatureStatus,
           signals,
           c2paClaims,
           generators,
           cameraHints,
         );
-        if (c2paAnalysis.hasAiClaim) hasVerifiedAiProvenance = true;
+        if (c2paAnalysis.hasAiClaim) {
+          if (jumbf.signatureStatus === 'signed_structure_present') {
+            hasVerifiedAiProvenance = true;
+          } else {
+            hasUnsignedClaim = true;
+          }
+        }
       } else if (fourCC === 'EXIF') {
         const res = analyzeExifBuffer(
           data,
@@ -1066,16 +1477,40 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
           generators,
           cameraHints,
         );
-        if (res.hasStrongAi) hasStrongAiMetadata = true;
+        if (res.hasUnsignedClaim) hasUnsignedClaim = true;
       } else if (fourCC === 'XMP ') {
         const xmpText = utf8Decoder.decode(data);
         const res = analyzeXmpText(xmpText, 'webp_xmp', signals, generators);
-        if (res.hasStrongAi) hasStrongAiMetadata = true;
+        if (res.hasUnsignedClaim) hasUnsignedClaim = true;
       }
 
       const paddedSize = chunkSize + (chunkSize & 1);
       offset += 8 + paddedSize;
     }
+  }
+
+  // Detect bare/spoofed C2PA or IPTC AI claim strings in plain bytes (or outside valid signed JUMBF)
+  if (c2paSignatureStatus === 'none' && !hasUnsignedClaim && bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+    const rawStrings = extractPrintableStrings(bytes, 12);
+    const rawJoined = rawStrings.join('\n');
+    const bareMatch = rawJoined.match(
+      /trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia|c2pa\.ai_generated/,
+    );
+    if (bareMatch) {
+      hasUnsignedClaim = true;
+      signals.push({
+        kind: 'c2pa',
+        source: 'raw_bytes_unsigned',
+        label: 'Unsigned bare C2PA/IPTC claim string (no JUMBF/COSE signature)',
+        value: bareMatch[0],
+        indicatesAi: false,
+        confidence: 0.25,
+      });
+    }
+  }
+
+  if (hasUnsignedClaim && c2paSignatureStatus === 'none') {
+    c2paSignatureStatus = 'unsigned_claim_only';
   }
 
   const claimsList = Array.from(c2paClaims);
@@ -1084,13 +1519,16 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
 
   let summary = 'No AI provenance or generator metadata detected.';
   if (hasVerifiedAiProvenance) {
-    summary = `Verified C2PA AI provenance detected${
+    summary = `C2PA AI provenance with signed COSE_Sign1 + X.509 structure detected${
       generatorsList.length > 0 ? ` (${generatorsList.join(', ')})` : ''
     }.`;
   } else if (hasStrongAiMetadata) {
     summary = `Strong AI generator metadata detected${
       generatorsList.length > 0 ? ` (${generatorsList.join(', ')})` : ''
     }.`;
+  } else if (c2paSignatureStatus === 'unsigned_claim_only') {
+    summary =
+      'Unsigned or bare AI provenance claim text found without a valid JUMBF COSE_Sign1 + X.509 signature structure; not verified.';
   } else if (hasC2pa) {
     summary = `C2PA Content Credentials present without explicit AI generation claim${
       generatorsList.length > 0 ? ` (${generatorsList.join(', ')})` : ''
@@ -1104,6 +1542,7 @@ export function parseProvenance(bytes: Uint8Array): ProvenanceResult {
   return {
     format,
     hasC2pa,
+    c2paSignatureStatus,
     hasVerifiedAiProvenance,
     hasStrongAiMetadata,
     c2paClaims: claimsList,

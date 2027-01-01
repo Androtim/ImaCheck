@@ -33,9 +33,15 @@ export interface ProvenanceSignal {
   generator?: string;
 }
 
+export type C2paSignatureStatus =
+  | 'signed_structure_present'
+  | 'unsigned_claim_only'
+  | 'none';
+
 export interface ProvenanceResult {
   format: ImageFormat;
   hasC2pa: boolean;
+  c2paSignatureStatus?: C2paSignatureStatus;
   hasVerifiedAiProvenance: boolean;
   hasStrongAiMetadata: boolean;
   c2paClaims: string[];

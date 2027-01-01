@@ -1,4 +1,4 @@
-name: Release ImaCheck Artifacts
+name: ImaCheck CI & Release Artifacts
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach built APK and extension zips to (e.g. v1.0.0-beta.1)"
+        description: "Release tag to attach built APK and extension zips to (e.g. v2.0.0 or v2.0.0-beta.1)"
         required: true
-        default: "v1.0.0-beta.1"
+        default: "v2.0.0"
 
 permissions:
   contents: write
@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-and-attach:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
           cp public/models/imacheck-lite-v2.0.0.onnx android/app/src/main/assets/models/imacheck_lite.onnx
           cp public/models/manifest.json android/app/src/main/assets/models/manifest.json
 
-      - name: Run Android unit tests and build offline debug APK
+      - name: Run Android unit tests and build flavor APKs
         working-directory: android
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -54,10 +54,38 @@ jobs:
           chmod +x gradlew
           VERSION_NAME="${TAG#v}"
           VERSION_CODE=$((1000 + ${GITHUB_RUN_NUMBER:-0}))
-          echo "Building Android APK versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
-          ./gradlew testDirectDebugUnitTest testPlayStoreDebugUnitTest assembleDirectDebug --no-daemon \
-            -PimacheckVersionName="${VERSION_NAME}" \
-            -PimacheckVersionCode="${VERSION_CODE}"
+          echo "Building Android APKs for tag=${TAG} versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
+
+          if [[ "${TAG}" == *-beta* || "${TAG}" == *-alpha* || "${TAG}" == *-rc* ]]; then
+            echo "Prerelease tag detected -> building directDebug APK"
+            ./gradlew testDirectDebugUnitTest testPlayStoreDebugUnitTest assembleDirectDebug --no-daemon \
+              -PimacheckVersionName="${VERSION_NAME}" \
+              -PimacheckVersionCode="${VERSION_CODE}"
+          else
+            echo "Stable tag detected -> building directRelease and playStoreRelease APKs"
+            ./gradlew testDirectDebugUnitTest testPlayStoreDebugUnitTest assembleDirectRelease assemblePlayStoreRelease --no-daemon \
+              -PimacheckVersionName="${VERSION_NAME}" \
+              -PimacheckVersionCode="${VERSION_CODE}"
+          fi
+
+      - name: Verify Play Store APK contains zero AccessibilityService
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "${TAG}" != *-beta* && "${TAG}" != *-alpha* && "${TAG}" != *-rc* ]]; then
+            AAPT2=$(find "${ANDROID_HOME}/build-tools" -name aapt2 -type f | sort -V | tail -n 1)
+            PLAYSTORE_APK=$(find android/app/build/outputs/apk/playStore/release -name "*.apk" | head -n 1)
+            if [[ -z "${PLAYSTORE_APK}" ]]; then
+              echo "ERROR: playStore release APK not found!"
+              exit 1
+            fi
+            echo "Auditing ${PLAYSTORE_APK} with ${AAPT2}..."
+            if "${AAPT2}" dump xmltree "${PLAYSTORE_APK}" --file AndroidManifest.xml | grep -iE "AccessibilityService|BIND_ACCESSIBILITY_SERVICE"; then
+              echo "ERROR: Play Store APK must NOT declare any AccessibilityService!"
+              exit 1
+            fi
+            echo "PASS: Play Store APK verified zero AccessibilityService."
+          fi
 
       - name: Build universal Chrome and Firefox MV3 extensions
         working-directory: extension
@@ -71,7 +99,15 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           mkdir -p release-artifacts
-          cp android/app/build/outputs/apk/direct/debug/app-direct-debug.apk "release-artifacts/ImaCheck-${RELEASE_TAG}-android-debug.apk"
+          if [[ "${RELEASE_TAG}" == *-beta* || "${RELEASE_TAG}" == *-alpha* || "${RELEASE_TAG}" == *-rc* ]]; then
+            cp android/app/build/outputs/apk/direct/debug/app-direct-debug.apk "release-artifacts/ImaCheck-${RELEASE_TAG}-android-debug.apk"
+          else
+            DIRECT_APK=$(find android/app/build/outputs/apk/direct/release -name "*.apk" | head -n 1)
+            PLAYSTORE_APK=$(find android/app/build/outputs/apk/playStore/release -name "*.apk" | head -n 1)
+            # Naming direct APK with -android-direct.apk ensures lexicographical precedence over -android-playstore.apk for AppUpdater
+            cp "${DIRECT_APK}" "release-artifacts/ImaCheck-${RELEASE_TAG}-android-direct.apk"
+            cp "${PLAYSTORE_APK}" "release-artifacts/ImaCheck-${RELEASE_TAG}-android-playstore.apk"
+          fi
           (cd extension/dist/chrome && zip -r "../../../release-artifacts/ImaCheck-${RELEASE_TAG}-chrome.zip" .)
           (cd extension/dist/firefox && zip -r "../../../release-artifacts/ImaCheck-${RELEASE_TAG}-firefox.zip" .)
           ls -lh release-artifacts
@@ -81,12 +117,35 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          PRERELEASE_FLAG=""
+          TITLE_SUFFIX="Stable Release: Android APKs + Chrome & Firefox Extensions"
+          if [[ "${RELEASE_TAG}" == *-beta* || "${RELEASE_TAG}" == *-alpha* || "${RELEASE_TAG}" == *-rc* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            TITLE_SUFFIX="Offline Android APK + Chrome & Firefox Extensions"
+          fi
+
+          # List direct APK explicitly first so GitHub API asset ordering also favors direct over playstore
+          ASSETS=()
+          if [[ -f "release-artifacts/ImaCheck-${RELEASE_TAG}-android-direct.apk" ]]; then
+            ASSETS+=("release-artifacts/ImaCheck-${RELEASE_TAG}-android-direct.apk")
+          fi
+          if [[ -f "release-artifacts/ImaCheck-${RELEASE_TAG}-android-debug.apk" ]]; then
+            ASSETS+=("release-artifacts/ImaCheck-${RELEASE_TAG}-android-debug.apk")
+          fi
+          if [[ -f "release-artifacts/ImaCheck-${RELEASE_TAG}-android-playstore.apk" ]]; then
+            ASSETS+=("release-artifacts/ImaCheck-${RELEASE_TAG}-android-playstore.apk")
+          fi
+          ASSETS+=(
+            "release-artifacts/ImaCheck-${RELEASE_TAG}-chrome.zip"
+            "release-artifacts/ImaCheck-${RELEASE_TAG}-firefox.zip"
+          )
+
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" release-artifacts/* --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber --repo "${GITHUB_REPOSITORY}"
           else
-            gh release create "${RELEASE_TAG}" release-artifacts/* \
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
               --repo "${GITHUB_REPOSITORY}" \
-              --prerelease \
-              --title "ImaCheck ${RELEASE_TAG} (Offline Android APK + Chrome & Firefox Extensions)" \
+              ${PRERELEASE_FLAG} \
+              --title "ImaCheck ${RELEASE_TAG} (${TITLE_SUFFIX})" \
               --generate-notes
           fi
