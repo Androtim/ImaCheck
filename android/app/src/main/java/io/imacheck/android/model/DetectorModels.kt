@@ -157,7 +157,7 @@ data class AppPreferences(
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
 ) {
     companion object {
-        const val BUNDLED_MODEL_VERSION = "2.0.0"
+        const val BUNDLED_MODEL_VERSION = "2.1.0"
         const val DEFAULT_DEEP_CHECK_URL =
             "https://imacheck-app.cloud.run/api/deep-check"
         const val DEFAULT_MODEL_MANIFEST_URL =

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>ImaCheck v2.0 — Visual Engineering Guide</title>
+<title>ImaCheck v2.1 — Visual Engineering Guide</title>
 <style>
   @font-face {
     font-family: 'Plus Jakarta Sans';
@@ -45,7 +45,7 @@
     size: A4 portrait;
     margin: 20mm 19mm 19mm 19mm;
     @top-left {
-      content: "ImaCheck v2.0 — Visual Engineering Guide";
+      content: "ImaCheck v2.1 — Visual Engineering Guide";
       font-family: 'Plus Jakarta Sans', sans-serif;
       font-size: 7.5pt;
       color: #71717A;
@@ -57,7 +57,7 @@
       color: #71717A;
     }
     @bottom-left {
-      content: "Production Reference · December 2026";
+      content: "Production Reference · January 2027";
       font-family: 'Plus Jakarta Sans', sans-serif;
       font-size: 7.5pt;
       color: #A1A1AA;
@@ -432,10 +432,10 @@
      ========================================================================= -->
 <div class="cover-wrap">
   <div>
-    <div class="cover-kicker">Visual Engineering Handbook · Production v2.0.0</div>
+    <div class="cover-kicker">Visual Engineering Handbook · Production v2.0.0 / v2.1.0</div>
     <h1 class="cover-title">ImaCheck:<br/>How the System Works</h1>
     <p class="cover-sub">
-      A visual, plain-English blueprint of ImaCheck's neural architectures, 3 TB streaming L4 GPU training
+      A visual, plain-English blueprint of ImaCheck's neural architectures, 150k-image 2-phase L4 GPU distillation
       pipeline, native-resolution tiling, live continual learning &amp; exact unlearning, and Android / Web / browser clients.
     </p>
 
@@ -445,12 +445,12 @@
         <div class="stat-lbl">Cloud Teacher AUROC<br/>(unseen 2026 + Reddit)</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-val emerald">5.33 ms</div>
-        <div class="stat-lbl">Offline Lite ONNX<br/>(13.5 MB on device)</div>
+        <div class="stat-val emerald">0.9564</div>
+        <div class="stat-lbl">Offline Lite Core AUROC<br/>(8.06 ms · 13.5 MB)</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-val">54,000</div>
-        <div class="stat-lbl">Streamed from 3 TB<br/>OpenFake in &lt;15 GB disk</div>
+        <div class="stat-val">150,000</div>
+        <div class="stat-lbl">2-Phase L4 Distillation<br/>(cached on GCS · 3.01 GB)</div>
       </div>
       <div class="stat-tile">
         <div class="stat-val">&lt; 1 ms</div>
@@ -545,7 +545,7 @@
   <div class="cover-footer">
     <span>LIVE: https://imacheck-app.cloud.run</span>
     <span>REPO: github.com/Androtim/ImaCheck</span>
-    <span>GCP: europe-west1 · ONNX v2.0.0</span>
+    <span>GCP: europe-west1 · ONNX v2.1.0</span>
   </div>
 </div>
 
@@ -640,9 +640,9 @@
     <!-- COLUMN 3: STORAGE & GPU -->
     <rect x="546" y="10" width="192" height="106" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2"/>
     <text x="558" y="31" font-family="JetBrains Mono" font-size="8.6" font-weight="600" fill="#09090B">3. CLOUD STORAGE (GCS)</text>
-    <text x="558" y="51" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">• v2.0.0 Teacher, Standard, Lite</text>
+    <text x="558" y="51" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">• v2.0 Teacher + v2.1 Std &amp; Lite</text>
     <text x="558" y="67" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">• submissions/{id}.jpg (clean)</text>
-    <text x="558" y="83" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">• openfake_50k_v2.tar (1.2 GB)</text>
+    <text x="558" y="83" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">• openfake_150k_v2.tar (3.01 GB)</text>
     <text x="558" y="101" font-family="JetBrains Mono" font-size="7.1" fill="#71717A">gs://imacheck-models-...</text>
 
     <rect x="546" y="128" width="192" height="84" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2"/>
@@ -728,8 +728,8 @@
     <rect x="130" y="69" width="500" height="58" rx="8" fill="#FFFFFF" stroke="#18181B" stroke-width="1.3"/>
     <rect x="142" y="79" width="66" height="19" rx="4" fill="#F4F4F5"/>
     <text x="175" y="92" text-anchor="middle" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#18181B">LAYER 0</text>
-    <text x="220" y="92" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#09090B">Local Provenance &amp; Metadata (&lt; 2 ms)</text>
-    <text x="142" y="114" font-family="Plus Jakarta Sans" font-size="8.4" fill="#52525B">Scans raw file bytes for C2PA / JUMBF boxes, PNG generator chunks (ComfyUI, A1111, MJ), XMP &amp; EXIF.</text>
+    <text x="220" y="92" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#09090B">Local Provenance &amp; Structural C2PA (&lt; 2 ms)</text>
+    <text x="142" y="114" font-family="Plus Jakarta Sans" font-size="8.4" fill="#52525B">COSE_Sign1 + ASN.1 DER X.509 C2PA structural verification, PNG generator chunks, XMP &amp; EXIF.</text>
 
     <!-- Short-circuit right -->
     <path d="M 630 98 L 690 98 L 690 302 L 664 302" fill="none" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-red)"/>
@@ -743,8 +743,8 @@
     <rect x="130" y="155" width="500" height="62" rx="8" fill="#ECFDF5" stroke="#34D399" stroke-width="1.3"/>
     <rect x="142" y="165" width="66" height="19" rx="4" fill="#DCFCE7"/>
     <text x="175" y="178" text-anchor="middle" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#166534">LAYER 1</text>
-    <text x="220" y="178" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#064E3B">On-Device Neural ONNX (5–35 ms · 100% Offline)</text>
-    <text x="142" y="198" font-family="Plus Jakarta Sans" font-size="8.4" fill="#065F46">Runs Lite (13.5 MB) or Standard (34.5 MB ConvNeXt) with 3-crop native-res tiling.</text>
+    <text x="220" y="178" font-family="Plus Jakarta Sans" font-size="10.2" font-weight="700" fill="#064E3B">On-Device Neural ONNX (8–25 ms · 100% Offline)</text>
+    <text x="142" y="198" font-family="Plus Jakarta Sans" font-size="8.4" fill="#065F46">Runs Lite v2.1 (13.5 MB · 86.8% Core) or Standard v2.1 (34.5 MB · 88.7% Core) w/ 3-crop tiling.</text>
     <text x="142" y="210" font-family="JetBrains Mono" font-size="7.5" fill="#047857">Outputs: ai_logit (calibrated) + 5-class media type + 64-dim forensic vector</text>
 
     <!-- Branching arrows from Layer 1 -->
@@ -821,9 +821,9 @@
 
     <!-- Aggregator -->
     <rect x="436" y="24" width="312" height="58" rx="7" fill="#FAFAFA" stroke="#D4D4D8"/>
-    <text x="450" y="43" font-family="Plus Jakarta Sans" font-size="9.2" font-weight="700" fill="#09090B">Trimmed Mean + Peak-AI Windowing</text>
-    <text x="450" y="59" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">Extracts 6–10 evenly spaced frames locally, scores each,</text>
-    <text x="450" y="72" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">and flags short AI-spliced clips on a clickable timeline.</text>
+    <text x="450" y="43" font-family="Plus Jakarta Sans" font-size="9.2" font-weight="700" fill="#09090B">Trimmed Mean + 64-d Temporal Consistency</text>
+    <text x="450" y="59" font-family="Plus Jakarta Sans" font-size="8.1" fill="#3F3F46">Scores frames + inter-frame 64-d embedding drift</text>
+    <text x="450" y="72" font-family="JetBrains Mono" font-size="7.4" fill="#4338CA">consistent · flicker_detected · splice_suspected</text>
 
     <text x="12" y="99" font-family="Plus Jakarta Sans" font-size="7.8" fill="#71717A">Works on MP4 / WebM / MOV in Web PWA, Android Gallery &amp; Share Sheet, and browser extension video feeds.</text>
   </svg>
@@ -858,7 +858,7 @@
     <rect x="18" y="18" width="118" height="20" rx="4" fill="#DCFCE7"/>
     <text x="77" y="31" text-anchor="middle" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#166534">LITE · 3.39M · 13.5 MB</text>
     <text x="148" y="31" font-family="Plus Jakarta Sans" font-size="10" font-weight="700" fill="#09090B">MobileNetV3-Large + Multi-Scale High-Pass Forensic Residual</text>
-    <text x="738" y="31" text-anchor="end" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#166534">5.33 ms CPU</text>
+    <text x="738" y="31" text-anchor="end" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#166534">8.06 ms CPU</text>
 
     <!-- Input -->
     <rect x="20" y="50" width="78" height="48" rx="6" fill="#F4F4F5" stroke="#A1A1AA"/>
@@ -900,7 +900,7 @@
     <rect x="18" y="136" width="136" height="20" rx="4" fill="#F4F4F5"/>
     <text x="86" y="149" text-anchor="middle" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#27272A">STANDARD · 28.2M · 34.5 MB</text>
     <text x="166" y="149" font-family="Plus Jakarta Sans" font-size="10" font-weight="700" fill="#09090B">ConvNeXt-Tiny INT8 + High-Pass Forensic Residual</text>
-    <text x="738" y="149" text-anchor="end" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#3F3F46">22.2 ms CPU</text>
+    <text x="738" y="149" text-anchor="end" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#3F3F46">21.9 ms CPU</text>
 
     <rect x="20" y="166" width="78" height="42" rx="6" fill="#F4F4F5" stroke="#A1A1AA"/>
     <text x="59" y="185" text-anchor="middle" font-family="JetBrains Mono" font-size="8" font-weight="600" fill="#18181B">224×224</text>
@@ -1028,10 +1028,10 @@
     <line x1="412" y1="66" x2="442" y2="66" stroke="#3F3F46" stroke-width="1.4" marker-end="url(#t-arr)"/>
 
     <rect x="446" y="30" width="300" height="72" rx="8" fill="#F0FDF4" stroke="#34D399" stroke-width="1.2"/>
-    <text x="458" y="49" font-family="Plus Jakarta Sans" font-size="9.2" font-weight="700" fill="#064E3B">Permanent GCS Dataset Cache (1.18 GB)</text>
-    <text x="458" y="64" font-family="Plus Jakarta Sans" font-size="7.9" fill="#065F46">• 50k Train + 2k Val + 1k Core Test + 1k Reddit Test</text>
-    <text x="458" y="77" font-family="Plus Jakarta Sans" font-size="7.9" fill="#065F46">• Packed into openfake_50k_v2.tar on GCS</text>
-    <text x="458" y="92" font-family="JetBrains Mono" font-size="7.2" fill="#047857">Future retrains restore 54k imgs in ~10 sec!</text>
+    <text x="458" y="49" font-family="Plus Jakarta Sans" font-size="9.2" font-weight="700" fill="#064E3B">Permanent GCS Caches (v2.1 · 150k)</text>
+    <text x="458" y="64" font-family="Plus Jakarta Sans" font-size="7.9" fill="#065F46">• openfake_150k_v2.tar (3.01 GB) + 22 user pics ×8</text>
+    <text x="458" y="77" font-family="Plus Jakarta Sans" font-size="7.9" fill="#065F46">• teacher_targets_150k_v2.npz (76.7 MB pre-scored)</text>
+    <text x="458" y="92" font-family="JetBrains Mono" font-size="7.2" fill="#047857">2-phase turbo distillation runs in 3h 09m!</text>
 
     <!-- Connector down to Phase B -->
     <line x1="380" y1="102" x2="380" y2="128" stroke="#3F3F46" stroke-width="1.5" marker-end="url(#t-arr)"/>
@@ -1099,19 +1099,19 @@
 
     <!-- Standard Student -->
     <rect x="520" y="283" width="214" height="47" rx="6" fill="#F4F4F5" stroke="#A1A1AA"/>
-    <text x="531" y="300" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#09090B">Standard · ConvNeXt-Tiny INT8</text>
-    <text x="531" y="314" font-family="JetBrains Mono" font-size="7.5" fill="#3F3F46">34.5 MB · Core AUROC 0.9351</text>
+    <text x="531" y="300" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#09090B">Standard v2.1 · ConvNeXt INT8</text>
+    <text x="531" y="314" font-family="JetBrains Mono" font-size="7.5" fill="#3F3F46">34.5 MB · Core AUROC 0.9668</text>
     <text x="531" y="325" font-family="Plus Jakarta Sans" font-size="7.1" fill="#71717A">Streamed on-demand via GCS proxy</text>
 
     <!-- Lite Student -->
     <rect x="520" y="338" width="214" height="48" rx="6" fill="#ECFDF5" stroke="#34D399"/>
-    <text x="531" y="355" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#064E3B">Lite · MobileNetV3-Large FP32</text>
-    <text x="531" y="369" font-family="JetBrains Mono" font-size="7.5" fill="#047857">13.5 MB · 5.33 ms · AUROC 0.9159</text>
+    <text x="531" y="355" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#064E3B">Lite v2.1 · MobileNetV3 FP32</text>
+    <text x="531" y="369" font-family="JetBrains Mono" font-size="7.5" fill="#047857">13.5 MB · 8.06 ms · AUROC 0.9564</text>
     <text x="531" y="380" font-family="Plus Jakarta Sans" font-size="7.1" fill="#065F46">Bundled offline inside APK &amp; Web</text>
   </svg>
   <div class="schema-caption">
-    <strong>Schéma 4 — Serverless L4 Training &amp; Distillation Pipeline.</strong> Total wall time for v2.0.0 was 3h 36m on 1× NVIDIA L4
-    (including streaming 54,000 images from 3 TB). Because <code>openfake_50k_v2.tar</code> is now cached on GCS, future fine-tunes take ~15–20 minutes.
+    <strong>Schéma 4 — Serverless L4 Training &amp; 2-Phase Turbo Distillation.</strong> Cached <code>openfake_150k_v2.tar</code> (3.01 GB)
+    and <code>teacher_targets_150k_v2.npz</code> (76.7 MB) distilled 150k images + 22 user pics ×8 in 3h 09m, passing PromotionGate.
   </div>
 </div>
 
@@ -1151,41 +1151,41 @@
     <text x="700" y="211" text-anchor="middle" font-family="JetBrains Mono" font-size="7.5" fill="#71717A">1.00</text>
 
     <!-- Formula: x_len = (auroc - 0.70) / 0.30 * 520 -->
-    <!-- Teacher INT8: Core 0.9994 (519), Reddit 0.9917 (505.6) -->
-    <text x="14" y="54" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#1E1B4B">Teacher INT8 (Live Cloud)</text>
-    <text x="14" y="66" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">91.3 MB · 143 ms</text>
+    <!-- Teacher INT8 (v2.0.0): Core 0.9994 (519), Reddit 0.9917 (505.6) -->
+    <text x="14" y="54" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#1E1B4B">Teacher INT8 (v2.0 Cloud)</text>
+    <text x="14" y="66" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">91.3 MB · 143.2 ms</text>
     <rect x="180" y="40" width="519" height="13" rx="3" fill="#4F46E5"/>
     <text x="706" y="50" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#3730A3">0.9994</text>
     <rect x="180" y="56" width="505.6" height="13" rx="3" fill="#10B981"/>
     <text x="692" y="66" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#047857">0.9917</text>
 
-    <!-- Standard INT8: Core 0.9351 (407.5), Reddit 0.8785 (309.4) -->
-    <text x="14" y="102" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#09090B">Standard INT8 (ConvNeXt)</text>
-    <text x="14" y="114" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">34.5 MB · 22.2 ms</text>
-    <rect x="180" y="88" width="407.5" height="13" rx="3" fill="#6366F1"/>
-    <text x="594" y="98" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#3730A3">0.9351</text>
-    <rect x="180" y="104" width="309.4" height="13" rx="3" fill="#34D399"/>
-    <text x="496" y="114" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#047857">0.8785</text>
+    <!-- Standard INT8 (v2.1.0, 150k): Core 0.9668 (462.5), Reddit 0.8773 (307.3) -->
+    <text x="14" y="102" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#09090B">Standard INT8 (v2.1 · 150k)</text>
+    <text x="14" y="114" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">34.5 MB · 21.92 ms</text>
+    <rect x="180" y="88" width="462.5" height="13" rx="3" fill="#6366F1"/>
+    <text x="649" y="98" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#3730A3">0.9668</text>
+    <rect x="180" y="104" width="307.3" height="13" rx="3" fill="#34D399"/>
+    <text x="494" y="114" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#047857">0.8773</text>
 
-    <!-- Lite FP32: Core 0.9159 (374.2), Reddit 0.8729 (299.7) -->
-    <text x="14" y="150" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#064E3B">Lite FP32 (Offline Local)</text>
-    <text x="14" y="162" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">13.5 MB · 5.33 ms</text>
-    <rect x="180" y="136" width="374.2" height="13" rx="3" fill="#818CF8"/>
-    <text x="561" y="146" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#3730A3">0.9159</text>
-    <rect x="180" y="152" width="299.7" height="13" rx="3" fill="#6EE7B7"/>
-    <text x="486" y="162" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#047857">0.8729</text>
+    <!-- Lite FP32 (v2.1.0, 150k): Core 0.9564 (444.4), Reddit 0.8686 (292.2) -->
+    <text x="14" y="150" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#064E3B">Lite FP32 (v2.1 · Local)</text>
+    <text x="14" y="162" font-family="JetBrains Mono" font-size="7.2" fill="#71717A">13.5 MB · 8.06 ms</text>
+    <rect x="180" y="136" width="444.4" height="13" rx="3" fill="#818CF8"/>
+    <text x="631" y="146" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#3730A3">0.9564</text>
+    <rect x="180" y="152" width="292.2" height="13" rx="3" fill="#6EE7B7"/>
+    <text x="479" y="162" font-family="JetBrains Mono" font-size="7.8" font-weight="600" fill="#047857">0.8686</text>
 
-    <!-- Previous v1.1.0: 0.8698 (294.3) -->
-    <text x="14" y="186" font-family="Plus Jakarta Sans" font-size="8.2" fill="#71717A">Old Lite v1.1.0 (3k imgs)</text>
-    <rect x="180" y="177" width="294.3" height="11" rx="3" fill="#D4D4D8"/>
-    <text x="481" y="186" font-family="JetBrains Mono" font-size="7.5" fill="#71717A">0.8698 (in-dist only)</text>
+    <!-- Baseline Lite v2.0.0 (50k): Core 0.9159 (374.2) -->
+    <text x="14" y="186" font-family="Plus Jakarta Sans" font-size="8.2" fill="#71717A">Prior Lite v2.0 (50k imgs)</text>
+    <rect x="180" y="177" width="374.2" height="11" rx="3" fill="#D4D4D8"/>
+    <text x="561" y="186" font-family="JetBrains Mono" font-size="7.5" fill="#71717A">0.9159 Core (+0.0405 gain in v2.1)</text>
   </svg>
 </div>
 
 <table>
   <thead>
     <tr>
-      <th>Model (v2.0.0)</th>
+      <th>Model (v2.0 Teacher / v2.1 Students)</th>
       <th>Size</th>
       <th>Core Acc / AUROC</th>
       <th>Reddit Acc / AUROC</th>
@@ -1197,7 +1197,7 @@
   </thead>
   <tbody>
     <tr>
-      <td><strong>Teacher FP32</strong> <span class="pill gray">Archive</span></td>
+      <td><strong>Teacher FP32</strong> <span class="pill gray">v2.0 Archive</span></td>
       <td class="mono">351.4 MB</td>
       <td class="mono">98.70% / 0.9995</td>
       <td class="mono">96.40% / 0.9951</td>
@@ -1207,7 +1207,7 @@
       <td class="mono">193.8 ms</td>
     </tr>
     <tr class="hl">
-      <td><strong>Teacher INT8</strong> <span class="pill indigo">Live Cloud</span></td>
+      <td><strong>Teacher INT8</strong> <span class="pill indigo">v2.0 Cloud</span></td>
       <td class="mono">91.3 MB</td>
       <td class="mono"><strong>99.10% / 0.9994</strong></td>
       <td class="mono"><strong>96.20% / 0.9917</strong></td>
@@ -1217,32 +1217,31 @@
       <td class="mono">143.2 ms</td>
     </tr>
     <tr>
-      <td><strong>Standard INT8</strong> <span class="pill gray">ConvNeXt</span></td>
+      <td><strong>Standard INT8</strong> <span class="pill gray">v2.1 · 150k</span></td>
       <td class="mono">34.5 MB</td>
-      <td class="mono">83.20% / 0.9351</td>
-      <td class="mono">78.10% / 0.8785</td>
-      <td class="mono">0.9085</td>
-      <td class="mono">94.20%</td>
-      <td class="mono"><strong>98.70%</strong></td>
-      <td class="mono">22.2 ms</td>
+      <td class="mono"><strong>88.70% / 0.9668</strong></td>
+      <td class="mono">78.60% / 0.8773</td>
+      <td class="mono"><strong>0.9287</strong></td>
+      <td class="mono">95.50%</td>
+      <td class="mono"><strong>96.40%</strong></td>
+      <td class="mono">21.92 ms</td>
     </tr>
     <tr>
-      <td><strong>Lite FP32</strong> <span class="pill green">Local</span></td>
+      <td><strong>Lite FP32</strong> <span class="pill green">v2.1 · Local</span></td>
       <td class="mono">13.5 MB</td>
-      <td class="mono">79.80% / 0.9159</td>
-      <td class="mono">75.40% / 0.8729</td>
-      <td class="mono">0.8956</td>
-      <td class="mono">93.30%</td>
-      <td class="mono"><strong>98.90%</strong></td>
-      <td class="mono"><strong>5.33 ms</strong></td>
+      <td class="mono"><strong>86.80% / 0.9564</strong></td>
+      <td class="mono">76.70% / 0.8686</td>
+      <td class="mono"><strong>0.9181</strong></td>
+      <td class="mono">93.70%</td>
+      <td class="mono"><strong>96.10%</strong></td>
+      <td class="mono"><strong>8.06 ms</strong></td>
     </tr>
   </tbody>
 </table>
 
 <p class="footnote">
-  On the 2,000-image in-distribution validation split, v2.0.0 Lite reached <strong>89.85% acc / 0.9580 AUROC</strong> and Standard reached
-  <strong>92.45% acc / 0.9734 AUROC</strong> before zero-shot evaluation on unseen 2026 generators and compressed Reddit posts.
-  All models preserve &gt; 93% Real Specificity so genuine photos rarely false-alarm.
+  On the 2,000-image in-distribution validation split, v2.1.0 Lite reached <strong>92.65% acc / 0.9773 AUROC</strong> (100.0% screenshot UI accuracy)
+  and Standard reached <strong>93.75% acc / 0.9803 AUROC</strong>. All models preserve &gt; 93% Real Specificity so genuine photos rarely false-alarm.
 </p>
 
 <!-- =========================================================================
@@ -1684,13 +1683,13 @@
 
     <!-- Output -->
     <rect x="604" y="38" width="144" height="86" rx="8" fill="#18181B"/>
-    <text x="676" y="62" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#FFFFFF">Exact Upright</text>
-    <text x="676" y="77" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#86EFAC">Region Analyzed</text>
-    <text x="676" y="96" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="7.5" fill="#D4D4D8">Only pixels inside the</text>
-    <text x="676" y="109" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="7.5" fill="#D4D4D8">box reach ONNX &amp; Cloud</text>
+    <text x="676" y="61" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="8.8" font-weight="700" fill="#FFFFFF">4-Pt Homography</text>
+    <text x="676" y="76" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="8.4" font-weight="700" fill="#86EFAC">Matrix.setPolyToPoly</text>
+    <text x="676" y="95" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="7.4" fill="#D4D4D8">De-warps tilted screens</text>
+    <text x="676" y="108" text-anchor="middle" font-family="Plus Jakarta Sans" font-size="7.4" fill="#D4D4D8">before ONNX &amp; Cloud</text>
 
-    <text x="14" y="168" font-family="Plus Jakarta Sans" font-size="7.9" fill="#52525B">
-      Also includes 1-tap Google Sign-In via <tspan font-family="JetBrains Mono" font-size="7.5" fill="#18181B">imacheck://connect?token=...</tspan> and a pinned CI keystore for seamless Stable/Beta in-app updates.
+    <text x="14" y="168" font-family="Plus Jakarta Sans" font-size="7.8" fill="#52525B">
+      Adaptive UI: landscape <tspan font-family="JetBrains Mono" font-size="7.3" fill="#18181B">NavigationRail</tspan> + circular shutter rail; R8 86.1 MB APKs; 1-tap <tspan font-family="JetBrains Mono" font-size="7.3" fill="#18181B">imacheck://connect?token=...</tspan>
     </text>
   </svg>
 </div>
@@ -1840,18 +1839,18 @@
   <tbody>
     <tr>
       <td class="mono"><strong>shared/</strong></td>
-      <td><code>@imacheck/core</code>: binary C2PA / PNG / XMP / EXIF parser, EXIF stripper, 4-state verdict engine, video aggregation, pure-TS Analytic RLS/k-NN head.</td>
-      <td><span class="pill green">19 / 19 passed (bun)</span></td>
+      <td><code>@imacheck/core</code>: COSE_Sign1 / ASN.1 DER C2PA parser, EXIF stripper, 4-state verdict engine, 64-d temporal video aggregation, RLS/k-NN head.</td>
+      <td><span class="pill green">21 / 21 passed (bun)</span></td>
     </tr>
     <tr>
       <td class="mono"><strong>backend/</strong> &amp;<br/><strong>server.js</strong></td>
       <td>Express API, Firebase Admin + <code>imk_</code> auth, 5-crop ONNX Teacher/Lite engine, GCS model &amp; submission proxy, GDPR &amp; Admin routes, Docker self-host.</td>
-      <td><span class="pill green">12 / 12 passed (node)</span></td>
+      <td><span class="pill green">13 / 13 passed (node)</span></td>
     </tr>
     <tr>
       <td class="mono"><strong>ml/</strong></td>
-      <td>PyTorch multi-head models, LoRA continual merge &amp; 6-metric <code>RegressionGate</code>, Colab notebooks, Cloud Run L4 job (<code>vertex_train_v2.py</code>).</td>
-      <td><span class="pill green">26 / 26 passed (pytest)</span></td>
+      <td>PyTorch multi-head models, 150k 2-phase distillation, <code>CapacityPlanner</code> + LoRA consolidation, Cloud Run L4 job (<code>vertex_train_v2.py</code>).</td>
+      <td><span class="pill green">38 / 38 passed (pytest)</span></td>
     </tr>
     <tr>
       <td class="mono"><strong>web/</strong></td>
@@ -1865,12 +1864,12 @@
     </tr>
     <tr>
       <td class="mono"><strong>android/</strong></td>
-      <td>Native Kotlin/Compose app (<code>direct</code> &amp; <code>playStore</code> flavors), CameraX auto-frame tracker, Quick Tile, silent capture, Mobile Admin, in-app updater.</td>
-      <td><span class="pill green">35 / 35 × 2 flavors</span></td>
+      <td>Native Kotlin/Compose app (<code>direct</code> &amp; <code>playStore</code> R8 86.1 MB APKs), 4-pt homography CameraX tracker, adaptive <code>NavigationRail</code>, Quick Tile.</td>
+      <td><span class="pill green">40 / 40 × 2 flavors</span></td>
     </tr>
     <tr>
       <td class="mono"><strong>docs/</strong></td>
-      <td>Portable agent &amp; engineer logs: <code>ARCHITECTURE.md</code>, <code>DECISIONS.md</code> (ADRs 001–015), <code>PROGRESS_LOG.md</code>, <code>HANDOFF.md</code>, and this PDF guide.</td>
+      <td>Portable agent &amp; engineer logs: <code>ARCHITECTURE.md</code>, <code>DECISIONS.md</code> (ADRs 001–015), <code>STORE_LISTING.md</code>, <code>PROGRESS_LOG.md</code>, <code>HANDOFF.md</code>, and this PDF guide.</td>
       <td><span class="pill indigo">Synced to main</span></td>
     </tr>
   </tbody>
@@ -1901,7 +1900,7 @@
 </div>
 
 <div class="callout-strip">
-  <strong>Dataset Attribution (CC-BY-NC-4.0):</strong> ImaCheck v2.0.0 models were trained and distilled using
+  <strong>Dataset Attribution (CC-BY-NC-4.0):</strong> ImaCheck v2.0.0 / v2.1.0 models were trained and distilled using
   <code>ComplexDataLab/OpenFake</code> (CC-BY-NC-4.0 non-commercial license) and initialized from
   <code>bendavidsteel/openfake-swinv2-base</code>. Attribution is surfaced on <code>/legal</code>, inside Android Settings, and in <code>LICENSE</code>.
 </div>

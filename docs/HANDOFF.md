@@ -7,9 +7,9 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 ## 1. Current Repository & Live Production State
 
 - **Local Cloud Workspace**: `/home/antigravity/ImaCheck`
-- **Git Branch**: `main` (latest shipped beta: **`v2.0.0-beta.7`**; ready for **`v2.0.0` Stable** tag)
+- **Git Branch**: `main` (`v2.0.0` Stable prepped; **`v2.1.0`** 150k distilled students promoted)
 - **GitHub Remote**: `https://github.com/Androtim/ImaCheck.git` (attached & pushing cleanly on `main`)
-- **Current Phase**: **`v2.0.0` Stable Launch Prep — Live on Cloud Run (`imacheck-00015-fmf`, `europe-west1`)** — Shipped `v2.0.0-beta.6` (adaptive landscape/portrait Android UI), `v2.0.0-beta.7` (Stage 2/3 L4 consolidation job `imacheck-consolidate-gpu` in `europe-west4`, `CapacityPlanner` auto-scaling, GCS `history.json`/`latest.json` hot-reload, Web & Android Admin consolidation UI), 12-page visual engineering guide (`docs/ImaCheck-Technical-Guide-v2.0.pdf`), and Store Submission Pack (`docs/STORE_LISTING.md`).
+- **Current Phase**: **`v2.1.0` 150k Student Distillation Complete & `v2.0.0` Stable Release Prep — Live on Cloud Run (`imacheck-00015-fmf`, `europe-west1`)** — `imacheck-distill-250k-gpu-khwwf` (`3h 09m`) passed `PromotionGate` (`Lite` `0.9564` Core / `0.9181` Pooled AUROC; `Standard` `0.9668` Core / `0.9287` Pooled AUROC), paired with Layer 0 `COSE_Sign1` + ASN.1 DER X.509 C2PA verification, 64-dim temporal consistency video forensics, Android 4-pt homography de-warp + `86.1 MB` R8 APKs, 12-page visual guide (`docs/ImaCheck-Technical-Guide-v2.0.pdf`), and Store Pack (`docs/STORE_LISTING.md`).
 - **Architecture & Decisions**: Read [ARCHITECTURE.md](ARCHITECTURE.md), [DECISIONS.md](DECISIONS.md), [UI_DESIGN_SPEC.md](UI_DESIGN_SPEC.md), and [STORE_LISTING.md](STORE_LISTING.md) before making structural, UI, or store-release changes.
 - **Guardrails**: Read [../AGENTS.md](../AGENTS.md) before touching any code or training scripts.
 
@@ -19,16 +19,16 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 
 | Module / Artifact | Status | Verified Command & Result |
 |---|---|---|
-| `imacheck-teacher-v2.0.0-int8.onnx` (Cloud Teacher) | **Live on Cloud Run `imacheck`** | `87.2M` `SwinV2-Base` + merged `textgraphics-lora`, `91.30 MB`, `256×256`, `143 ms/img` CPU; Pooled Acc **`97.65%`**, Pooled AUROC **`0.9964`** (Core `99.10%` / `0.9994`; Reddit `96.20%` / `0.9917`), Real Spec `97.9%`, Media-Type `94.95%`, SHA-256 `3c20921c94201509d2c5ca0cc848c16c98d7bfc1ba11b1d05f8dbda0589b958f` (FP32 `351.4 MB` in GCS: `99.2%` Real Spec, `0.9978` Pooled AUROC) |
-| `imacheck-standard-v2.0.0.onnx` (Standard) | **Served via GCS `/models/*` proxy** | `28.2M` `ConvNeXt-Tiny` + High-Pass Residual INT8, `34.48 MB`, `22.15 ms/img` CPU; Pooled Acc **`80.65%`**, Pooled AUROC **`0.9085`** (Core `0.9351`, Reddit `0.8785`), Media-Type `98.70%`, SHA-256 `de95075839ec4aa8ad05e306e2d04a7b1df6b01a35b8343f2b6f8392d4ccb2a5` |
-| `public/models/imacheck-lite-v2.0.0.onnx` (Lite) | **Committed (`!`-exception) & Offline APK/Web/Ext** | `3.39M` `MobileNetV3-Large` + High-Pass Residual FP32, `13.55 MB`, `5.33 ms/img` CPU; Val Acc `89.85%` / `0.9580` AUROC; Held-out Pooled Acc **`77.60%`** / **`0.8956`** AUROC (Core `0.9159`, Reddit `0.8729`, Real Spec `93.3%`, Media-Type `98.90%`), SHA-256 `1eb56ad46efac163884f0e7d3a18e41c7e6a005aff50cccb8c5ba209690b6bf2` |
-| `shared/` (`@imacheck/core`) | Verified | `bun run typecheck && bun run build && bun test` (includes native-res multi-crop & video helpers) |
-| `ml/` (`imacheck_ml` + `vertex_train_v2.py` + `CapacityPlanner`) | Verified | `.venv/bin/python -m pytest` (Stage 2/3 consolidation, LoRA rank scaling, 768-d zero-init `ResidualRefinementBlock`, `SwinV2-Large` escalation) |
-| Root / `backend/` (`server.js` + `backend/`) | Live (`imacheck-00015-fmf`) | `node --check server.js && npm test` (GCS `history.json`/`latest.json` hot-reload, `/models/*` proxy, `/tmp/imacheck-teacher.onnx`, `device_tokens/{hash}`, `/api/releases/latest`) |
+| `imacheck-teacher-v2.0.0-int8.onnx` (Cloud Teacher `v2.0.0`) | **Live on Cloud Run `imacheck`** | `87.2M` `SwinV2-Base` + merged `textgraphics-lora`, `91.3 MB`, `256×256`, `143.2 ms` CPU; Core `99.10%` / `0.9994` AUROC, Reddit `96.20%` / `0.9917` AUROC, Pooled **`97.65%` / `0.9964`**, Real Spec **`97.90%`** |
+| `imacheck-standard-v2.1.0.onnx` (Standard `v2.1.0`) | **Promoted (`v2.1.0/`, GCS `/models/*`)** | `28.2M` `ConvNeXt-Tiny` INT8 (`34.48 MB`, `150k` + `22` user pics ×8, `21.92 ms` CPU); Core **`88.70%` / `0.9668` AUROC**, Reddit **`78.60%` / `0.8773`**, Pooled **`83.65%` / `0.9287`**, Val `93.75% / 0.9803`, Real Spec **`95.50%`**, 5-Cls MT `96.40%` |
+| `imacheck-lite-v2.1.0.onnx` (Lite `v2.1.0`) | **Promoted (`v2.1.0/`, SHA-256 verified)** | `3.39M` `MobileNetV3-Large` FP32 (`13.55 MB`, `150k` + `22` user pics ×8, `8.06 ms` CPU); Core **`86.80%` / `0.9564` AUROC**, Reddit **`76.70%` / `0.8686`**, Pooled **`81.75%` / `0.9181`**, Val `92.65% / 0.9773`, Real Spec **`93.70%`**, 5-Cls MT `96.10%` (`100.0%` UI), SHA-256 `2720bcfc69fc1c3b156313e3630d89ab3224f29f21bba97003a6cce4418769f8` |
+| `shared/` (`@imacheck/core`) | Verified (**`21/21`**) | `bun run typecheck && bun run build && bun test` (COSE_Sign1 + ASN.1 DER X.509 C2PA verification, 64-d temporal video consistency, native multi-crop) |
+| `ml/` (`imacheck_ml` + `vertex_train_v2.py` + `CapacityPlanner`) | Verified (**`38/38`**) | `.venv/bin/python -m pytest` (150k 2-phase distillation, `PromotionGate`, Stage 2/3 LoRA + `ResidualRefinementBlock`) |
+| Root / `backend/` (`server.js` + `backend/`) | Live (`imacheck-00015-fmf`, **`13/13`**) | `node --check server.js && npm test` (GCS `history.json`/`latest.json` hot-reload, `/models/*` proxy, `/tmp/imacheck-teacher.onnx`, `device_tokens/{hash}`, `/api/releases/latest`) |
 | `web/` (Minimal Utility PWA + `/apps` + Admin Consolidation) | Live (`imacheck-pwa-v4`, 0 console errors) | Apple/Squoosh minimal `/`, `/apps` download portal, `?app_connect=android` handoff, Admin consolidation UI; `bun run typecheck && bun run build` clean |
 | `extension/` (Chrome + Firefox MV3) | Verified & 1-Click Contribute | `bun run typecheck && bun run build:all` -> `dist/chrome/` + `dist/firefox/` (CWS/AMO pack in `docs/STORE_LISTING.md`) |
-| `android/` (`direct` + `playStore` flavors) | Adaptive UI & Release Ready (`v2.0.0-beta.7`) | `./gradlew testDirectDebugUnitTest testPlayStoreDebugUnitTest assembleDirectRelease assemblePlayStoreRelease` (full-screen camera shutter rail, `NavigationRail`, 2-pane screens, Admin consolidation UI, `aapt2` zero-Accessibility check) |
-| `docs/ImaCheck-Technical-Guide-v2.0.pdf` & `docs/STORE_LISTING.md` | Ready | 12-page visual engineering guide PDF + Chrome Web Store, Firefox AMO & Google Play submission pack |
+| `android/` (`direct` + `playStore` flavors) | Adaptive UI & R8 Ready (**`40/40 × 2`**) | `./gradlew testDirectDebugUnitTest testPlayStoreDebugUnitTest assembleDirectRelease assemblePlayStoreRelease` (4-pt quad homography `Matrix.setPolyToPoly`, `86.1 MB` R8 APKs, landscape `NavigationRail` + circular shutter rail, `aapt2` zero-Accessibility check) |
+| `docs/ImaCheck-Technical-Guide-v2.0.pdf` & `docs/STORE_LISTING.md` | Ready (**12 pages**) | Re-rendered 12-page visual engineering guide PDF (`v2.1.0` benchmarks) + Chrome Web Store, Firefox AMO & Google Play submission pack |
 
 ---
 
@@ -39,7 +39,7 @@ Use this document to resume work on **ImaCheck** from any local workstation or c
 | **GCP Project** | `gen-lang-client-0686305779` | Active (`BYOP`, billing enabled) |
 | **Canonical Region** | `europe-west1` (Belgium, EU) | Required for EU/France GDPR & CNIL alignment |
 | **Cloud Run Service** | `imacheck` in `europe-west1` (live revision **`imacheck-00015-fmf`**) | **LIVE (`Ready: True`, zero console errors)** at `https://imacheck-855271205467.europe-west1.run.app` (`imacheck-pwa-v4`, Cloud Teacher `imacheck-teacher-v2.0.0-int8.onnx` live, GCS `history.json`/`latest.json` hot-reload, `/models/*` proxy, `/api/releases/latest`, `firestoreConnected: true`) and `https://imacheck-rgdtcq5x3q-ew.a.run.app` |
-| **Cloud Run GPU Jobs** | `imacheck-v2-gpu-trainer-jwmvd` (`europe-west1`) & `imacheck-consolidate-gpu` (`europe-west4`, L4) | **Trainer COMPLETED (`12976.7s` / `3h 36m`)**; **`imacheck-consolidate-gpu`** provisioned in `europe-west4` for Stage 2/3 continual consolidation + `CapacityPlanner` auto-scaling |
+| **Cloud Run GPU Jobs & GCS Caches** | `imacheck-distill-250k-gpu-khwwf` (`3h 09m`), `imacheck-v2-gpu-trainer-jwmvd`, `imacheck-consolidate-gpu` (`europe-west4`) | **`v2.1.0` Distillation COMPLETED & PASSED `PromotionGate`**; permanent GCS caches at `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_150k_v2.tar` (`3.01 GB`), `teacher_targets_150k_v2.npz` (`76.7 MB`), and `v2.1.0/` |
 | **Firebase Web App** | `ImaCheck` (`appId: 1:855271205467:web:ea4757e7231cc5cfe76d7e`) | Active (`firebase-applet-config.json` & `web/src/firebase-applet-config.json`) |
 | **Firestore Database** | `imacheck-db` (Firestore Enterprise) in `europe-west1` | Provisioned & Connected (`device_tokens/{hash}`, contributor queue, analytics) |
 | **Firebase Auth** | Google Sign-In + revocable `imk_` device tokens | Authorized domains / redirect URIs: `http://localhost`, `gen-lang-client-0686305779.firebaseapp.com`, `gen-lang-client-0686305779.web.app`, `https://imacheck-855271205467.europe-west1.run.app`, `https://imacheck-rgdtcq5x3q-ew.a.run.app`; Android Custom-Tab `?app_connect=android` -> `imacheck://connect?token=...` |
@@ -112,9 +112,9 @@ Copy `.env.example` to `.env` for local backend runs (never commit `.env`):
 
 ## 7. Prioritized Next Steps (Phases 2, 3 & 4)
 
-### Phase 2 — `v2.0.0` Stable Release & Store Submissions
-1. Tag and push **`v2.0.0`** so `.github/workflows/release.yml` runs unit tests, builds minified `assembleDirectRelease` (`ImaCheck-v2.0.0-android-direct.apk`) + `assemblePlayStoreRelease` (`ImaCheck-v2.0.0-android-playstore.apk` with `aapt2` zero-Accessibility verification), and packages Chrome & Firefox MV3 zips.
-2. Verify `v2.0.0` `direct` APK on a physical Android device (portrait + landscape `NavigationRail` / full-screen camera shutter rail, `Standard` download via GCS `/models/*` proxy, Quick Settings tile, 1-tap Google Sign-In `imacheck://connect?token=...`, in-app Contribute, Mobile Admin consolidation controls, and in-app Stable/Beta updater).
+### Phase 2 — Promote `v2.1.0` Lite Offline & Ship Stable Release
+1. Sync `public/models/imacheck-lite-v2.1.0.onnx` (and `manifest.json`) if bundling `v2.1.0` directly into the repository/APK, and push the Stable tag via `.github/workflows/release.yml` (`assembleDirectRelease` + `assemblePlayStoreRelease` with `aapt2` zero-Accessibility verification, `86.1 MB` R8 APKs, plus Chrome & Firefox MV3 zips).
+2. Verify the release `direct` APK on a physical Android device (4-pt homography CameraX cropper, portrait + landscape `NavigationRail` / full-screen circular shutter rail, `Standard` `v2.1.0` download via GCS `/models/*` proxy, Quick Settings tile, 1-tap Google Sign-In `imacheck://connect?token=...`, in-app Contribute, Mobile Admin consolidation controls, and in-app Stable/Beta updater).
 3. Submit **Chrome Web Store**, **Firefox Add-ons (AMO)**, and **Google Play (`playStore` flavor)** listings using [STORE_LISTING.md](STORE_LISTING.md) and `extension/scripts/package-amo.mjs`.
 
 ### Phase 3 — Live Continuous Learning Consolidation & Verify AI Activation

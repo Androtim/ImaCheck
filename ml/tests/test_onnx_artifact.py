@@ -55,10 +55,10 @@ def test_manifest_and_onnx_sha256_integrity() -> None:
     manifest, onnx_path = _active_onnx_path()
     assert onnx_path.exists(), f"Missing active ONNX binary: {onnx_path}"
 
-    assert manifest["version"] == "2.0.0"
-    assert manifest["sequenceNumber"] == 3
+    assert manifest["version"] == "2.1.0"
+    assert manifest["sequenceNumber"] == 4
     assert manifest["tier"] == "lite"
-    assert manifest["downloadUrl"] == "/models/imacheck-lite-v2.0.0.onnx"
+    assert manifest["downloadUrl"] == "/models/imacheck-lite-v2.1.0.onnx"
     assert manifest["mediaTypes"] == list(MEDIA_TYPES)
 
     actual_size = get_file_size_bytes(onnx_path)
@@ -68,35 +68,36 @@ def test_manifest_and_onnx_sha256_integrity() -> None:
     assert manifest["sha256"] == actual_sha
     assert verify_artifact_checksum(onnx_path, manifest["sha256"])
 
-    # Verify nested lite entry matches local v2.0.0 ONNX binary exactly
+    # Verify nested lite entry matches local v2.1.0 ONNX binary exactly
     lite_entry = manifest["models"]["lite"]
-    assert lite_entry["version"] == "2.0.0"
-    assert lite_entry["sequenceNumber"] == 3
+    assert lite_entry["version"] == "2.1.0"
+    assert lite_entry["sequenceNumber"] == 4
     assert lite_entry["sha256"] == actual_sha
     assert lite_entry["sizeBytes"] == actual_size
-    assert lite_entry["downloadUrl"] == "/models/imacheck-lite-v2.0.0.onnx"
+    assert lite_entry["downloadUrl"] == "/models/imacheck-lite-v2.1.0.onnx"
 
-    # Verify all 3 v2.0.0 tiers (lite, standard, teacher) are registered with valid hashes & metrics
-    for tier in ("lite", "standard", "teacher"):
+    # Verify all 3 tiers (lite/standard v2.1.0, teacher v2.0.0) are registered with valid hashes & metrics
+    expected_versions = {"lite": ("2.1.0", 4), "standard": ("2.1.0", 4), "teacher": ("2.0.0", 3)}
+    for tier, (exp_ver, exp_seq) in expected_versions.items():
         entry = manifest["models"][tier]
-        assert entry["version"] == "2.0.0"
-        assert entry["sequenceNumber"] == 3
+        assert entry["version"] == exp_ver
+        assert entry["sequenceNumber"] == exp_seq
         assert SHA256_RE.match(entry["sha256"]), f"Invalid SHA-256 for {tier}: {entry['sha256']}"
         assert int(entry["sizeBytes"]) > 0
         m = entry["metrics"]
         for key in ("accuracy", "auroc", "f1", "media_type_accuracy", "real_specificity", "fake_recall"):
             assert 0.0 < float(m[key]) <= 1.0, f"Invalid metric {tier}.{key}: {m[key]}"
 
-    # Lite v2.0.0 must strictly beat v1.1.0 baseline (AUROC 0.8698)
+    # Lite v2.1.0 must strictly beat v2.0.0 baseline (AUROC 0.8956, Core AUROC 0.9159)
     lite_metrics = manifest["metrics"]
-    assert float(lite_metrics["auroc"]) > 0.8698
-    assert float(lite_metrics["core_auroc"]) > 0.90
+    assert float(lite_metrics["auroc"]) > 0.8956
+    assert float(lite_metrics["core_auroc"]) > 0.95
     assert float(lite_metrics["media_type_accuracy"]) >= 0.95
 
     # Cross-check eval_report.json parity
     report = json.loads(EVAL_REPORT_PATH.read_text(encoding="utf-8"))
-    assert report["version"] == "2.0.0"
-    assert report["sequenceNumber"] == 3
+    assert report["version"] == "2.1.0"
+    assert report["sequenceNumber"] == 4
     assert report["dryRun"] is False
     assert report["lite"]["active_sha256"] == actual_sha
     assert report["lite"]["active_size_bytes"] == actual_size

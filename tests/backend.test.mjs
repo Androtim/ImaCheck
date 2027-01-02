@@ -198,25 +198,25 @@ test('ImaCheck full end-to-end backend API, 2-tier approval, retroactive unlearn
     assert.equal(json.verifyAiEnabled, false);
     assert.equal(json.firestoreConnected, true);
     assert.equal(json.onnxLoaded, true);
-    assert.equal(json.onnxModelVersion, '2.0.0');
+    assert.equal(json.onnxModelVersion, '2.1.0');
     assert.equal(json.teacherLoaded, false);
     assert.equal(json.teacherModelVersion, null);
     assert.equal(json.teacherInputSize, null);
     assert.equal(json.teacherStatus, 'disabled');
   }
 
-  // 2. Models manifest returns real trained v2.0.0 OpenFake ONNX artifact metadata
+  // 2. Models manifest returns real trained v2.1.0 OpenFake ONNX artifact metadata
   {
     const { status, json } = await api(baseUrl, '/api/models/manifest');
     assert.equal(status, 200);
     assert.equal(json.ok, true);
     assert.equal(json.serverVersion, '0.1.0');
     assert.equal(json.lite.tier, 'lite');
-    assert.equal(json.lite.version, '2.0.0');
+    assert.equal(json.lite.version, '2.1.0');
     assert.match(json.lite.architecture, /mobilenet/i);
-    assert.equal(json.lite.downloadUrl, '/models/imacheck-lite-v2.0.0.onnx');
+    assert.equal(json.lite.downloadUrl, '/models/imacheck-lite-v2.1.0.onnx');
     assert.equal(json.standard.tier, 'standard');
-    assert.equal(json.standard.version, '2.0.0');
+    assert.equal(json.standard.version, '2.1.0');
     assert.ok(Array.isArray(json.history) && json.history.length >= 2);
   }
 
@@ -873,20 +873,20 @@ test('OnnxInferenceEngine decodes real PNG via sharp + rgbaToNchwFloat32 + ort.T
   assert.ok(deepRes.json.ml.baseAiProbability > 0.85);
   assert.equal(deepRes.json.verdict.band, 'LIKELY_AI');
 
-  // Verify real exported v2.0.0 ONNX in public/models/ loads cleanly via manifest.json & runs ORT inference!
-  const realOnnxPath = path.join(getRuntimeConfig().modelsDir, 'imacheck-lite-v2.0.0.onnx');
-  assert.equal(fs.existsSync(realOnnxPath), true, 'public/models/imacheck-lite-v2.0.0.onnx must exist');
+  // Verify real exported v2.1.0 ONNX in public/models/ loads cleanly via manifest.json & runs ORT inference!
+  const realOnnxPath = path.join(getRuntimeConfig().modelsDir, 'imacheck-lite-v2.1.0.onnx');
+  assert.equal(fs.existsSync(realOnnxPath), true, 'public/models/imacheck-lite-v2.1.0.onnx must exist');
   const realEngine = new OnnxInferenceEngine({
     modelsDir: getRuntimeConfig().modelsDir,
   });
   const status = await realEngine.init();
   assert.equal(status.onnxLoaded, true);
-  assert.equal(status.onnxModelVersion, '2.0.0');
+  assert.equal(status.onnxModelVersion, '2.1.0');
   assert.equal(status.modelPath, realOnnxPath);
   const pred = await realEngine.inferFromImageBuffer(new Uint8Array(pngBuffer));
   assert.ok(pred !== null);
   assert.equal(pred.provider, 'onnxruntime-node');
-  assert.equal(pred.modelVersion, '2.0.0');
+  assert.equal(pred.modelVersion, '2.1.0');
   assert.equal(pred.embedding.length, 64);
   assert.ok(pred.aiProbability >= 0 && pred.aiProbability <= 1);
 });

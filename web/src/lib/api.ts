@@ -435,24 +435,24 @@ export interface ManifestBundle {
 
 const FALLBACK_MANIFESTS: Record<'lite' | 'standard', ExtendedModelManifest> = {
   lite: {
-    version: '1.1.0',
+    version: '2.1.0',
     tier: 'lite',
-    sequenceNumber: 2,
-    sizeBytes: 13_553_394,
+    sequenceNumber: 4,
+    sizeBytes: 13_553_314,
     inputSize: 224,
-    downloadUrl: '/models/imacheck-lite-v1.1.0.onnx',
+    downloadUrl: '/models/imacheck-lite-v2.1.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
-    releaseNotes: 'Lightweight on-device ONNX student backbone.',
+    releaseNotes: 'Lightweight MobileNetV3-Large on-device student distilled on 150k images.',
   },
   standard: {
-    version: '2.0.0',
+    version: '2.1.0',
     tier: 'standard',
-    sequenceNumber: 3,
-    sizeBytes: 33_554_432,
+    sequenceNumber: 4,
+    sizeBytes: 34_484_588,
     inputSize: 224,
-    downloadUrl: '/models/imacheck-standard-v2.0.0.onnx',
+    downloadUrl: '/models/imacheck-standard-v2.1.0.onnx',
     releasedAtMs: Date.now() - 86_400_000,
-    releaseNotes: 'Higher-capacity on-device ONNX student backbone.',
+    releaseNotes: 'Higher-capacity ConvNeXt-Tiny INT8 on-device student distilled on 150k images.',
   },
 };
 

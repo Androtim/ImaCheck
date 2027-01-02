@@ -95,6 +95,27 @@ Completed the initial **ImaCheck** modular monorepo (`main` branch, remote `http
 - **`docs/STORE_LISTING.md`**: Complete submission pack for **Chrome Web Store**, **Firefox Add-ons (AMO)**, and **Google Play (`playStore` flavor)** with permission justifications, `https://imacheck-app.cloud.run/legal` privacy disclosures, and `CC-BY-NC-4.0` OpenFake attribution.
 - **`.github/workflows/release.yml`**: Preserves `v*-beta*` prerelease `directDebug` builds while adding `assembleDirectRelease` + `assemblePlayStoreRelease` builds on stable `v*` tags (with `aapt2` zero-`AccessibilityService` verification on `playStore`, and `ImaCheck-${TAG}-android-direct.apk` ordered first for `AppUpdater` compatibility).
 
+---
+
+## `v2.0.0` Stable & `v2.1.0` 150k-Image L4 Student Distillation (2027-01-02)
+
+### Distillation Job & PromotionGate (`imacheck-distill-250k-gpu-khwwf`)
+- **Cloud Run L4 Job**: `imacheck-distill-250k-gpu-khwwf` (`3h 09m`) completed 2-phase turbo distillation on **150,000** OpenFake images + **22 user pics ×8** and **PASSED `PromotionGate`** against the exact same 2,000 strictly held-out Core Test + Reddit Test images as `v2.0.0`.
+- **Permanent GCS Caches & Prefix**:
+  - `gs://imacheck-models-gen-lang-client-0686305779/datasets/openfake_150k_v2.tar` (`3.01 GB`)
+  - `gs://imacheck-models-gen-lang-client-0686305779/datasets/teacher_targets_150k_v2.npz` (`76.7 MB`)
+  - `gs://imacheck-models-gen-lang-client-0686305779/v2.1.0/`
+- **Verified Held-Out Benchmarks**:
+  - **Cloud Teacher INT8 (`v2.0.0` preserved, `91.3 MB`, `87.2M` `SwinV2-Base`)**: Core **`99.10%` / `0.9994` AUROC**, Reddit **`96.20%` / `0.9917` AUROC**, Pooled **`97.65%` / `0.9964`**, Real Spec **`97.90%`**, `143.2 ms` CPU.
+  - **Standard INT8 (`v2.1.0`, `34.48 MB`, `28.2M` `ConvNeXt-Tiny`, 150k + 22 user pics ×8)**: Core **`88.70%` / `0.9668` AUROC** (up from `83.20% / 0.9351`), Reddit **`78.60%` / `0.8773` AUROC**, Pooled **`83.65%` / `0.9287` AUROC** (up from `80.65% / 0.9085`), Val **`93.75%` / `0.9803` AUROC**, Real Spec **`95.50%`**, 5-Class Media-Type `96.40%`, `21.92 ms` CPU.
+  - **Lite FP32 (`v2.1.0`, `13.55 MB`, `3.39M` `MobileNetV3-Large`, 150k + 22 user pics ×8, SHA-256 `2720bcfc69fc1c3b156313e3630d89ab3224f29f21bba97003a6cce4418769f8`)**: Core **`86.80%` / `0.9564` AUROC** (+7.00% acc / +0.0405 AUROC vs `v2.0.0`), Reddit **`76.70%` / `0.8686` AUROC**, Pooled **`81.75%` / `0.9181` AUROC** (+4.15% acc), Val **`92.65%` / `0.9773` AUROC**, Real Spec **`93.70%`**, 5-Class Media-Type `96.10%` (`100.0%` screenshot UI), `8.06 ms` CPU.
+
+### Hardening & Updated Cross-Module Verification Counts
+- **Forensic & Mobile Upgrades**: Layer 0 `COSE_Sign1` + ASN.1 DER X.509 C2PA structural verification; inter-frame 64-dim temporal consistency video forensics (`consistent` / `flicker_detected` / `splice_suspected`); Android 4-point quad perspective homography de-warp (`Matrix.setPolyToPoly`) and R8 minified `86.1 MB` release APKs.
+- **Test Suites**: `shared/` **`21/21`**, `backend/` **`13/13`**, `ml/` **`38/38`**, `android/` **`40/40` × 2 flavors** (`direct` + `playStore`).
+- **Guide PDF**: Re-rendered `docs/ImaCheck-Technical-Guide-v2.0.pdf` (verified **12 pages**) with `v2.1.0` benchmarks and capabilities.
+
+
 
 
 

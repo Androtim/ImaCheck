@@ -43,7 +43,7 @@ jobs:
       - name: Bundle trained ONNX model into Android assets
         run: |
           mkdir -p android/app/src/main/assets/models
-          cp public/models/imacheck-lite-v2.0.0.onnx android/app/src/main/assets/models/imacheck_lite.onnx
+          cp public/models/imacheck-lite-v2.1.0.onnx android/app/src/main/assets/models/imacheck_lite.onnx
           cp public/models/manifest.json android/app/src/main/assets/models/manifest.json
 
       - name: Run Android unit tests and build flavor APKs
