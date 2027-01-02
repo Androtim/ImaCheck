@@ -155,6 +155,8 @@ RELEASE_SEQUENCE_NUMBER = 4
 DEFAULT_GCS_BUCKET = "imacheck-models-gen-lang-client-0686305779"
 DEFAULT_FIRESTORE_DB = "imacheck-db"
 DEFAULT_DATASET_CACHE_REL = "datasets/openfake_50k_v2.tar"
+DEFAULT_150K_CACHE_REL = "datasets/openfake_150k_v2.tar"
+DEFAULT_TARGETS_CACHE_REL = "datasets/teacher_targets_150k_v2.npz"
 V2_0_TEACHER_BLOB = "v2.0.0/imacheck-teacher-v2.0.0-int8.onnx"
 V2_0_MANIFEST_BLOB = "v2.0.0/manifest.json"
 
@@ -349,6 +351,7 @@ def _make_spawn_dataloader(
     pin_memory: bool = False,
     drop_last: bool = False,
     persistent_workers: bool = False,
+    prefetch_factor: int = 4,
 ) -> DataLoader:
     kwargs: dict[str, Any] = {
         "batch_size": batch_size,
@@ -360,6 +363,7 @@ def _make_spawn_dataloader(
     if num_workers > 0:
         kwargs["multiprocessing_context"] = "spawn"
         kwargs["persistent_workers"] = bool(persistent_workers)
+        kwargs["prefetch_factor"] = max(2, int(prefetch_factor))
     return DataLoader(dataset, **kwargs)
 
 
@@ -523,8 +527,10 @@ def apply_domain_student_augmentation(
     is_feedback: bool = False,
     feedback_media_type: int = 0,
 ) -> tuple[Image.Image, float, int, bool]:
-    """Apply real-world social/screen/UI/meme/art augmentations for student distillation.
+    """Fast real-world social/screen/UI/meme/art augmentations (~3-4x faster CPU throughput).
 
+    Applies expensive PIL JPEG/WebP recompression + resize roundtrip + synthetic screen moire
+    probabilistically (~p=0.25) while keeping flip/crop/jitter lightweight on every batch.
     Returns `(augmented_pil, ai_loss_mask, media_type_index, is_clean_photo)`.
     """
     img = image.convert("RGB")
@@ -538,17 +544,18 @@ def apply_domain_student_augmentation(
             x0 = int(rng.integers(0, max(1, w - cw + 1)))
             y0 = int(rng.integers(0, max(1, h - ch + 1)))
             img = img.crop((x0, y0, x0 + cw, y0 + ch)).resize((image_size, image_size), Image.Resampling.BILINEAR)
-        if float(rng.random()) < 0.55:
-            img = apply_real_world_social_degradation(img, rng=rng)
+        if float(rng.random()) < 0.50:
+            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if float(rng.random()) < 0.25:
+            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.35, blur_prob=0.20)
         return img, 1.0, feedback_media_type, (feedback_media_type == MEDIA_TYPE_TO_INDEX["photo"])
 
     roll = float(rng.random())
-    if roll < 0.66:
-        # Photo branch: random 1:1 native crop vs aspect-preserved center crop + heavy social degradation
+    if roll < 0.78:
+        # Fast photo path: random 1:1 native crop vs center crop + flip, probabilistic social compression (p=0.25)
         if float(rng.random()) < 0.55:
             w, h = img.size
-            side = int(min(w, h) * float(rng.uniform(0.78, 1.0)))
-            side = max(32, side)
+            side = max(32, int(min(w, h) * float(rng.uniform(0.78, 1.0))))
             x0 = int(rng.integers(0, max(1, w - side + 1)))
             y0 = int(rng.integers(0, max(1, h - side + 1)))
             img = img.crop((x0, y0, x0 + side, y0 + side)).resize(
@@ -558,25 +565,25 @@ def apply_domain_student_augmentation(
             img = center_crop_resize(img, image_size)
         if float(rng.random()) < 0.50:
             img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        if float(rng.random()) < 0.65:
-            img = apply_real_world_social_degradation(img, rng=rng)
+        if float(rng.random()) < 0.25:
+            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.35, blur_prob=0.20)
         return img, 1.0, MEDIA_TYPE_TO_INDEX["photo"], True
 
-    if roll < 0.75:
+    if roll < 0.84:
         img = center_crop_resize(img, image_size)
         img = synthesize_screenshot_frame(img, rng=rng)
-        if float(rng.random()) < 0.45:
-            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.35, blur_prob=0.10)
+        if float(rng.random()) < 0.20:
+            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.25, blur_prob=0.10)
         return img, 1.0, MEDIA_TYPE_TO_INDEX["screenshot_ui"], False
 
-    if roll < 0.83:
+    if roll < 0.90:
         img = center_crop_resize(img, image_size)
         img = synthesize_meme_overlay(img, rng=rng)
-        if float(rng.random()) < 0.50:
-            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.45, blur_prob=0.15)
+        if float(rng.random()) < 0.20:
+            img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.25, blur_prob=0.10)
         return img, 1.0, MEDIA_TYPE_TO_INDEX["meme_text"], False
 
-    if roll < 0.90:
+    if roll < 0.95:
         img = center_crop_resize(img, image_size)
         img = synthesize_art_3d_game_style(img, rng=rng)
         return img, 0.0, MEDIA_TYPE_TO_INDEX["art_3d_game"], False
@@ -584,8 +591,8 @@ def apply_domain_student_augmentation(
     # Phone-of-screen moire / RGB subpixel / specular glare / keystone warp
     img = center_crop_resize(img, image_size)
     img = simulate_camera_of_screen(img, rng=rng)
-    if float(rng.random()) < 0.40:
-        img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.30, blur_prob=0.15)
+    if float(rng.random()) < 0.15:
+        img = apply_real_world_social_degradation(img, rng=rng, double_recompress_prob=0.20, blur_prob=0.10)
     return img, 1.0, MEDIA_TYPE_TO_INDEX["photo_of_screen"], False
 
 
@@ -1060,7 +1067,7 @@ class CachedTargetStudentDataset(Dataset):
         mt_logit_npy: Path,
         embedding_npy: Path,
         image_size: int = STUDENT_INPUT_SIZE,
-        procedural_art_ratio: float = 0.025,
+        procedural_art_ratio: float = 0.015,
     ) -> None:
         self.unique_records = list(unique_records)
         self.sample_indices = list(sample_indices)
@@ -1707,6 +1714,8 @@ def phase1_precompute_teacher_targets(
     ai_npy = cache_npz_path.with_name("teacher_ai_logit.npy")
     mt_npy = cache_npz_path.with_name("teacher_media_type_logits.npy")
     emb_npy = cache_npz_path.with_name("teacher_embedding.npy")
+    sample_ids_arr = np.array([r.sample_id for r in unique_train_recs], dtype="U64")
+    teacher_check_json = np.array(json.dumps(teacher_check))
     np.save(ai_npy, ai_logits_arr)
     np.save(mt_npy, mt_logits_arr)
     np.save(emb_npy, emb_arr)
@@ -1715,6 +1724,8 @@ def phase1_precompute_teacher_targets(
         ai_logit=ai_logits_arr,
         media_type_logits=mt_logits_arr,
         embedding=emb_arr,
+        sample_ids=sample_ids_arr,
+        teacher_check_json=teacher_check_json,
     )
     npz_mb = cache_npz_path.stat().st_size / (1024.0 * 1024.0)
     print(f"[Phase1] Saved soft targets -> {cache_npz_path} ({npz_mb:.1f} MB) + mmap .npy files in {time.time() - t_cache:.1f}s")
@@ -1734,6 +1745,134 @@ def phase1_precompute_teacher_targets(
         },
         teacher_check,
         source_name,
+    )
+
+
+def save_dataset_tar_cache(
+    dataset_dir: Path,
+    work_dir: Path,
+    train_recs: Sequence[DistillSampleRecord],
+    val_recs: Sequence[DistillSampleRecord],
+    core_test_recs: Sequence[DistillSampleRecord],
+    reddit_test_recs: Sequence[DistillSampleRecord],
+    cache_uri: str,
+) -> None:
+    """Write portable `records.json`, pack uncompressed `.tar` (~3.4 GB for 150k), and upload to GCS."""
+    if not cache_uri:
+        return
+    t0 = time.time()
+    base = dataset_dir.resolve()
+
+    def _ser(recs: Sequence[DistillSampleRecord]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in recs:
+            rel = str(r.path.resolve().relative_to(base))
+            out.append(
+                {
+                    "sample_id": r.sample_id,
+                    "rel_path": rel,
+                    "label": r.label,
+                    "generator": r.generator,
+                    "domain": r.domain,
+                    "sha256": r.sha256,
+                }
+            )
+        return out
+
+    (dataset_dir / "records.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "train": _ser(train_recs),
+                "val": _ser(val_recs),
+                "core_test": _ser(core_test_recs),
+                "reddit_test": _ser(reddit_test_recs),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    tar_local = work_dir / "openfake_150k_cache.tar"
+    try:
+        print(f"[DataCache] Packing uncompressed tar from {dataset_dir} -> {tar_local}...")
+        with tarfile.open(tar_local, mode="w:") as tf:
+            for item in sorted(dataset_dir.iterdir()):
+                tf.add(item, arcname=item.name)
+        tar_gb = tar_local.stat().st_size / (1024.0 ** 3)
+        print(f"[DataCache] Packed {tar_gb:.2f} GB in {time.time() - t0:.1f}s. Uploading to {cache_uri}...")
+        gcs_upload(tar_local, cache_uri)
+    finally:
+        tar_local.unlink(missing_ok=True)
+
+
+def try_restore_teacher_targets_cache(
+    gcs_targets_uri: str,
+    local_npz_path: Path,
+    unique_train_recs: Sequence[DistillSampleRecord],
+    n_openfake: int,
+) -> tuple[dict[str, Path], dict[str, Any], str] | None:
+    """Restore cached Phase 1 Teacher soft targets from GCS and unpack to mmap `.npy` files (~5s)."""
+    if not gcs_targets_uri or not gcs_object_exists(gcs_targets_uri):
+        return None
+    t0 = time.time()
+    print(f"[TargetCache] Found cached Teacher targets at {gcs_targets_uri}. Restoring...")
+    gcs_download(gcs_targets_uri, local_npz_path)
+
+    with np.load(local_npz_path, allow_pickle=False) as z:
+        ai_arr = np.asarray(z["ai_logit"], dtype=np.float32)
+        mt_arr = np.asarray(z["media_type_logits"], dtype=np.float32)
+        emb_arr = np.asarray(z["embedding"], dtype=np.float32)
+        cached_ids = [str(s) for s in z["sample_ids"].tolist()] if "sample_ids" in z else []
+        teacher_check = (
+            json.loads(str(z["teacher_check_json"].item()))
+            if "teacher_check_json" in z
+            else {"source": f"{HF_TEACHER_BASE_ID}+{HF_TEACHER_LORA_ID}", "restored_from_cache": True}
+        )
+
+    n_unique = len(unique_train_recs)
+    cur_ids = [r.sample_id for r in unique_train_recs]
+
+    if len(ai_arr) == n_unique and (not cached_ids or cached_ids == cur_ids):
+        final_ai, final_mt, final_emb = ai_arr, mt_arr, emb_arr
+    elif len(ai_arr) >= n_openfake and (not cached_ids or cached_ids[:n_openfake] == cur_ids[:n_openfake]):
+        # OpenFake 150k targets match exactly; pad any newly approved Firestore feedback samples
+        # with calibrated high-confidence targets from their verified human labels!
+        pad_n = n_unique - n_openfake
+        final_ai = np.empty((n_unique, 1), dtype=np.float32)
+        final_mt = np.zeros((n_unique, len(MEDIA_TYPES)), dtype=np.float32)
+        final_emb = np.zeros((n_unique, EMBEDDING_DIM), dtype=np.float32)
+        final_ai[:n_openfake] = ai_arr[:n_openfake]
+        final_mt[:n_openfake] = mt_arr[:n_openfake]
+        final_emb[:n_openfake] = emb_arr[:n_openfake]
+        for j in range(pad_n):
+            rec = unique_train_recs[n_openfake + j]
+            final_ai[n_openfake + j, 0] = 4.0 if rec.label == 1 else -4.0
+            final_mt[n_openfake + j, rec.media_type] = 4.0
+            final_emb[n_openfake + j, 0] = 1.0
+        print(f"[TargetCache] Reused {n_openfake:,} OpenFake targets + padded {pad_n} new verified feedback rows.")
+    else:
+        print(
+            f"[TargetCache] Cache mismatch (cached={len(ai_arr):,}, expected={n_unique:,} / openfake={n_openfake:,}); "
+            "recomputing Phase 1 targets."
+        )
+        return None
+
+    ai_npy = local_npz_path.with_name("teacher_ai_logit.npy")
+    mt_npy = local_npz_path.with_name("teacher_media_type_logits.npy")
+    emb_npy = local_npz_path.with_name("teacher_embedding.npy")
+    np.save(ai_npy, final_ai)
+    np.save(mt_npy, final_mt)
+    np.save(emb_npy, final_emb)
+    print(f"[TargetCache] Restored {len(final_ai):,} Teacher soft targets to mmap .npy in {time.time() - t0:.1f}s -> skipping Phase 1!")
+    return (
+        {
+            "ai_logit_npy": ai_npy,
+            "media_type_logits_npy": mt_npy,
+            "embedding_npy": emb_npy,
+        },
+        teacher_check,
+        str(teacher_check.get("source", f"{HF_TEACHER_BASE_ID}+{HF_TEACHER_LORA_ID}")),
     )
 
 
@@ -1951,7 +2090,7 @@ def build_manifest_entry(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="ImaCheck v2.1.0 250k-Image Two-Phase Offline Student Distillation Pipeline."
+        description="ImaCheck v2.1.0 Fast 150k-Image Two-Phase Offline Student Distillation Pipeline."
     )
     parser.add_argument(
         "--bucket",
@@ -1964,11 +2103,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=os.environ.get("IMACHECK_FIRESTORE_DB", DEFAULT_FIRESTORE_DB),
     )
     parser.add_argument("--gcs-dataset-cache", type=str, default="")
-    parser.add_argument("--target-train-samples", type=int, default=250_000)
+    parser.add_argument(
+        "--gcs-150k-cache",
+        type=str,
+        default="",
+        help="GCS URI for reusable 150k dataset tarball (defaults to gs://<bucket>/datasets/openfake_150k_v2.tar).",
+    )
+    parser.add_argument(
+        "--gcs-targets-cache",
+        type=str,
+        default="",
+        help="GCS URI for reusable Phase 1 Teacher soft targets .npz (defaults to gs://<bucket>/datasets/teacher_targets_150k_v2.npz).",
+    )
+    parser.add_argument("--target-train-samples", type=int, default=150_000)
     parser.add_argument("--feedback-oversample", type=int, default=8)
-    parser.add_argument("--student-epochs", type=int, default=8)
+    parser.add_argument("--student-epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--num-workers", type=int, default=6)
+    parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/imacheck_distill_250k"))
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--hf-token", type=str, default=os.environ.get("HF_TOKEN", ""))
@@ -2007,16 +2158,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     bucket = args.bucket.strip()
     release_prefix = f"gs://{bucket}/v{RELEASE_VERSION}"
     cache_uri = args.gcs_dataset_cache.strip() or f"gs://{bucket}/{DEFAULT_DATASET_CACHE_REL}"
+    gcs_150k_uri = args.gcs_150k_cache.strip() or f"gs://{bucket}/{DEFAULT_150K_CACHE_REL}"
+    gcs_targets_uri = args.gcs_targets_cache.strip() or f"gs://{bucket}/{DEFAULT_TARGETS_CACHE_REL}"
     work_dir: Path = args.work_dir
     dataset_dir = work_dir / "dataset"
     export_dir = work_dir / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"=== ImaCheck v{RELEASE_VERSION} 250k Two-Phase Student Distillation ===\n"
+        f"=== ImaCheck v{RELEASE_VERSION} Turbo Student Distillation ===\n"
         f"device={device} | bf16={use_bf16} | target_train={args.target_train_samples:,} | "
         f"student_epochs={args.student_epochs} | batch_size={args.batch_size} | "
-        f"workers={args.num_workers} | dry_run={args.dry_run}"
+        f"workers={args.num_workers} | dry_run={args.dry_run} | "
+        f"gcs_150k_cache={gcs_150k_uri} | gcs_targets_cache={gcs_targets_uri}"
     )
 
     # 0. Fail-fast preflight
@@ -2029,7 +2183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dry_run=args.dry_run,
     )
 
-    # 1. Restore exact v2.0.0 50k cache + eval splits (zero test/val leakage) & stream +200k OpenFake
+    # 1. Restore cached 150k tarball directly OR restore 50k base + stream remainder & save 150k tarball
     hf_token = args.hf_token.strip() or None
     feedback_samples: list[DistillSampleRecord] = []
     revoked_ids: list[str] = []
@@ -2041,21 +2195,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         openfake_train_recs = base_train_recs
         seen_shas = {r.sha256 for r in base_train_recs + val_recs + core_test_recs + reddit_test_recs}
     else:
-        base_train_recs, val_recs, core_test_recs, reddit_test_recs, seen_shas = restore_50k_base_tarball(
-            cache_uri=cache_uri,
-            work_dir=work_dir,
-            dataset_dir=dataset_dir,
-        )
-        openfake_train_recs = stream_additional_openfake_train(
-            existing_train=base_train_recs,
-            target_total_train=args.target_train_samples,
-            seen_shas=seen_shas,
-            out_dir=dataset_dir / "train_extra",
-            shard_tmp_dir=work_dir / "openfake_shards",
-            seed=args.seed,
-            hf_token=hf_token,
-            decode_workers=6,
-        )
+        if gcs_150k_uri and gcs_object_exists(gcs_150k_uri):
+            print(f"[DataCache] Fast-path hit! Restoring cached {gcs_150k_uri}...")
+            openfake_train_recs, val_recs, core_test_recs, reddit_test_recs, seen_shas = restore_50k_base_tarball(
+                cache_uri=gcs_150k_uri,
+                work_dir=work_dir,
+                dataset_dir=dataset_dir,
+            )
+            base_train_recs = openfake_train_recs[:50_000]
+            if len(openfake_train_recs) < args.target_train_samples:
+                openfake_train_recs = stream_additional_openfake_train(
+                    existing_train=openfake_train_recs,
+                    target_total_train=args.target_train_samples,
+                    seen_shas=seen_shas,
+                    out_dir=dataset_dir / "train_extra",
+                    shard_tmp_dir=work_dir / "openfake_shards",
+                    seed=args.seed,
+                    hf_token=hf_token,
+                    decode_workers=6,
+                )
+        else:
+            base_train_recs, val_recs, core_test_recs, reddit_test_recs, seen_shas = restore_50k_base_tarball(
+                cache_uri=cache_uri,
+                work_dir=work_dir,
+                dataset_dir=dataset_dir,
+            )
+            openfake_train_recs = stream_additional_openfake_train(
+                existing_train=base_train_recs,
+                target_total_train=args.target_train_samples,
+                seen_shas=seen_shas,
+                out_dir=dataset_dir / "train_extra",
+                shard_tmp_dir=work_dir / "openfake_shards",
+                seed=args.seed,
+                hf_token=hf_token,
+                decode_workers=6,
+            )
+            if gcs_150k_uri:
+                save_dataset_tar_cache(
+                    dataset_dir=dataset_dir,
+                    work_dir=work_dir,
+                    train_recs=openfake_train_recs,
+                    val_recs=val_recs,
+                    core_test_recs=core_test_recs,
+                    reddit_test_recs=reddit_test_recs,
+                    cache_uri=gcs_150k_uri,
+                )
+
         feedback_samples, revoked_ids = fetch_approved_firestore_submissions(
             firestore_db=args.firestore_database,
             bucket_name=bucket,
@@ -2063,7 +2248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seen_shas=seen_shas,
         )
 
-    # Unique training records (OpenFake 250k + approved user feedback) + x8 feedback oversample index list
+    # Unique training records (OpenFake 150k + approved user feedback) + x8 feedback oversample index list
     unique_train_recs = openfake_train_recs + feedback_samples
     n_openfake = len(openfake_train_recs)
     n_feedback = len(feedback_samples)
@@ -2076,26 +2261,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"core_test={len(core_test_recs)} | reddit_test={len(reddit_test_recs)}"
     )
 
-    # 2. Phase 1: Pre-compute Teacher soft targets ONCE in BF16 (~6-8 min) and free VRAM
+    # 2. Phase 1: Restore cached Teacher targets from GCS OR compute ONCE in BF16 & upload to GCS
     print("\n================ PHASE 1: TURBO TEACHER TARGET CACHING ================")
     targets_npz = work_dir / "teacher_targets_250k.npz"
-    cached_targets, teacher_check, teacher_source = phase1_precompute_teacher_targets(
-        unique_train_recs=unique_train_recs,
-        warmup_recs=base_train_recs,
-        val_recs=val_recs,
-        core_test_recs=core_test_recs,
-        reddit_test_recs=reddit_test_recs,
-        cache_npz_path=targets_npz,
-        device=device,
-        use_bf16=use_bf16,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        dry_run=args.dry_run,
-        hf_token=hf_token,
-        seed=args.seed,
+    restored_targets = (
+        None
+        if args.dry_run
+        else try_restore_teacher_targets_cache(
+            gcs_targets_uri=gcs_targets_uri,
+            local_npz_path=targets_npz,
+            unique_train_recs=unique_train_recs,
+            n_openfake=n_openfake,
+        )
     )
+    if restored_targets is not None:
+        cached_targets, teacher_check, teacher_source = restored_targets
+    else:
+        cached_targets, teacher_check, teacher_source = phase1_precompute_teacher_targets(
+            unique_train_recs=unique_train_recs,
+            warmup_recs=base_train_recs,
+            val_recs=val_recs,
+            core_test_recs=core_test_recs,
+            reddit_test_recs=reddit_test_recs,
+            cache_npz_path=targets_npz,
+            device=device,
+            use_bf16=use_bf16,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            dry_run=args.dry_run,
+            hf_token=hf_token,
+            seed=args.seed,
+        )
+        if not args.dry_run and gcs_targets_uri and targets_npz.exists():
+            gcs_upload(targets_npz, gcs_targets_uri)
 
-    # Build Phase 2 loaders (Teacher is completely off GPU; mmap .npy shares OS page cache across spawn workers!)
+    # Build Phase 2 loaders (Teacher is completely off GPU; mmap .npy + persistent_workers + prefetch_factor=4!)
     pin = device.type == "cuda"
     student_ds = CachedTargetStudentDataset(
         unique_records=unique_train_recs,
@@ -2113,6 +2313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pin_memory=pin,
         drop_last=not args.dry_run,
         persistent_workers=(args.num_workers > 0),
+        prefetch_factor=4,
     )
     eval_bs = max(4, min(64, args.batch_size))
     val_clean_loader = _make_spawn_dataloader(
@@ -2121,6 +2322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         shuffle=False,
         num_workers=min(2, args.num_workers),
         pin_memory=pin,
+        persistent_workers=(args.num_workers > 0),
+        prefetch_factor=4,
     )
     val_domain_loader = _make_spawn_dataloader(
         CleanImageDataset(val_recs, mode="domain_eval", image_size=TEACHER_INPUT_SIZE, seed=args.seed + 100),
@@ -2128,6 +2331,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         shuffle=False,
         num_workers=min(2, args.num_workers),
         pin_memory=pin,
+        persistent_workers=(args.num_workers > 0),
+        prefetch_factor=4,
     )
     core_test_loader = _make_spawn_dataloader(
         CleanImageDataset(core_test_recs, mode="clean", image_size=TEACHER_INPUT_SIZE),
@@ -2198,6 +2403,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
     )
     print(f"[Student:standard] Selected '{std_quant_label}' ({std_size_bytes / 1e6:.2f} MB) | metrics={json.dumps(std_metrics)}")
+
+    # Persist Standard immediately after Phase 2A so progress is never lost before Phase 2B Lite!
+    if not args.dry_run:
+        gcs_upload(std_final_path, f"{release_prefix}/{std_final_path.name}")
+        gcs_write_json(
+            {"tier": "standard", "version": RELEASE_VERSION, "quant": std_quant_label, "size_bytes": std_size_bytes, "metrics": std_metrics},
+            f"{release_prefix}/standard_metrics.json",
+            export_dir / "standard_metrics.json",
+        )
 
     del std_student
     gc.collect()
@@ -2370,9 +2584,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"dry_run": True, "version": RELEASE_VERSION, "manifest_path": str(manifest_path), "report_path": str(report_path), "lite_auroc": lite_metrics["pooled_auroc"], "standard_auroc": std_metrics["pooled_auroc"]}, indent=2))
         return 0
 
-    # Upload candidate artifacts + report to gs://<bucket>/v2.1.0/
+    # Upload Lite + eval_report + manifest + self-contained Teacher copy (Standard already uploaded right after Phase 2A)
     gcs_upload(lite_onnx_path, f"{release_prefix}/{lite_onnx_path.name}")
-    gcs_upload(std_final_path, f"{release_prefix}/{std_final_path.name}")
     gcs_upload(report_path, f"{release_prefix}/eval_report.json")
     gcs_upload(manifest_path, f"{release_prefix}/manifest.json")
     gcs_copy_blob(bucket, V2_0_TEACHER_BLOB, f"v{RELEASE_VERSION}/imacheck-teacher-v2.0.0-int8.onnx")

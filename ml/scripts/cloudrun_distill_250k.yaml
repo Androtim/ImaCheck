@@ -57,11 +57,13 @@ spec:
                     --bucket="${IMACHECK_MODELS_GCS_BUCKET}" \
                     --firestore-database="${IMACHECK_FIRESTORE_DB}" \
                     --gcs-dataset-cache="gs://${IMACHECK_MODELS_GCS_BUCKET}/datasets/openfake_50k_v2.tar" \
-                    --target-train-samples=250000 \
+                    --gcs-150k-cache="gs://${IMACHECK_MODELS_GCS_BUCKET}/datasets/openfake_150k_v2.tar" \
+                    --gcs-targets-cache="gs://${IMACHECK_MODELS_GCS_BUCKET}/datasets/teacher_targets_150k_v2.npz" \
+                    --target-train-samples=150000 \
                     --feedback-oversample=8 \
-                    --student-epochs=8 \
+                    --student-epochs=5 \
                     --batch-size=128 \
-                    --num-workers=6
+                    --num-workers=8
               resources:
                 limits:
                   cpu: "8"

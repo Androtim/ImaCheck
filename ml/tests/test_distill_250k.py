@@ -41,7 +41,7 @@ def test_real_world_social_and_moire_augmentations() -> None:
 
     # Exercise all 5 domain branches across deterministic seeds
     seen_media_types: set[int] = set()
-    for seed in range(40):
+    for seed in range(120):
         aug_img, ai_mask, mt_idx, _is_clean = mod.apply_domain_student_augmentation(
             base_img, image_size=224, rng=np.random.default_rng(seed)
         )
@@ -107,11 +107,48 @@ def test_cloudrun_distill_250k_yaml_spec() -> None:
         "PYTORCH_CUDA_ALLOC_CONF",
         "distill_students_250k.py",
         "imacheck_ml.tar.gz",
-        "--target-train-samples=250000",
-        "--student-epochs=8",
+        "--gcs-150k-cache=",
+        "--gcs-targets-cache=",
+        "--target-train-samples=150000",
+        "--student-epochs=5",
         "--batch-size=128",
+        "--num-workers=8",
     ):
         assert required in text, f"Expected '{required}' in {DISTILL_YAML.name}"
+
+
+def test_teacher_targets_cache_restore_and_feedback_padding(tmp_path: Path) -> None:
+    mod = _load_distill_module()
+    cached_npz = tmp_path / "cached_targets.npz"
+    np.savez(
+        cached_npz,
+        ai_logit=np.array([[-2.0], [2.5], [-1.5], [3.0]], dtype=np.float32),
+        media_type_logits=np.zeros((4, 5), dtype=np.float32),
+        embedding=np.ones((4, 64), dtype=np.float32) / 8.0,
+        sample_ids=np.array(["s0", "s1", "s2", "s3"], dtype="U64"),
+        teacher_check_json=np.array(json.dumps({"source": "swinv2-base", "core_auroc": 0.9996})),
+    )
+
+    recs = [
+        mod.DistillSampleRecord(f"s{i}", tmp_path / f"s{i}.jpg", i % 2, "core", "core", f"sha{i}")
+        for i in range(4)
+    ] + [
+        mod.DistillSampleRecord("fb_1", tmp_path / "fb_1.jpg", 1, "user_feedback", "feedback", "shafb1", media_type=2, is_feedback=True)
+    ]
+
+    restored = mod.try_restore_teacher_targets_cache(
+        gcs_targets_uri=str(cached_npz),
+        local_npz_path=tmp_path / "work" / "targets.npz",
+        unique_train_recs=recs,
+        n_openfake=4,
+    )
+    assert restored is not None
+    paths, check, src = restored
+    assert src == "swinv2-base"
+    assert check["core_auroc"] == 0.9996
+    ai_loaded = np.load(paths["ai_logit_npy"], mmap_mode="r")
+    assert ai_loaded.shape == (5, 1)
+    assert float(ai_loaded[4, 0]) == 4.0
 
 
 def test_distill_students_250k_dry_run_end_to_end() -> None:
