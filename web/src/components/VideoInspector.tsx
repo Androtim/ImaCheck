@@ -4,7 +4,7 @@ import type { VerdictBand } from '@imacheck/core';
 import { useApp } from '../context/AppContext';
 import { requestDeepCheckVideo } from '../lib/api';
 import { formatTimecode, MEDIA_TYPE_LABELS } from '../lib/forensics';
-import type { VideoAnalysisBundle } from '../lib/videoScanner';
+import type { VideoAnalysisBundle, VideoTemporalConsistency } from '../lib/videoScanner';
 
 interface VideoInspectorProps {
   bundle: VideoAnalysisBundle;
@@ -12,6 +12,37 @@ interface VideoInspectorProps {
   onSaveHistory: (verdict: VerdictBand, aiProbability: number, usedDeepCheck: boolean) => void;
   savingHistory: boolean;
   savedHistory: boolean;
+}
+
+function formatShortTimestamp(sec: number | undefined): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00';
+  const mins = Math.floor(sec / 60);
+  const secs = Math.floor(sec % 60);
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatTemporalStatus(
+  tc: VideoTemporalConsistency,
+  frameCount: number,
+): { text: string; tone: '' | 'real' | 'uncertain' | 'ai' } {
+  const ts = formatShortTimestamp(tc.maxJumpTimestampSec);
+  const flag = (tc.flag || '').toLowerCase();
+  if (flag === 'splice_suspected' || flag === 'splice') {
+    return {
+      text: tc.summary || `Splice suspected around ${ts}`,
+      tone: 'ai',
+    };
+  }
+  if (flag === 'inter_frame_flicker' || flag === 'flicker' || flag === 'inconsistent') {
+    return {
+      text: tc.summary || `Inter-frame flicker detected at ${ts}`,
+      tone: 'uncertain',
+    };
+  }
+  return {
+    text: tc.summary || `Consistent across ${frameCount} frames`,
+    tone: 'real',
+  };
 }
 
 function humanBand(band: VerdictBand): string {
@@ -53,6 +84,7 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
     aiProbability: number;
     latencyMs: number;
     engineLabel?: string;
+    temporalConsistency?: VideoTemporalConsistency;
   } | null>(null);
 
   const quotaRemaining = Math.max(0, settings.dailyDeepCheckLimit - settings.dailyDeepCheckUsed);
@@ -105,6 +137,7 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
           frameIndex: f.frameIndex,
           timestampSec: f.timestampSec,
           features: f.features ?? [],
+          embedding: f.embedding,
           mediaType: f.mediaType,
           localAiProbability: f.aiProbability,
         })),
@@ -115,6 +148,7 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
           aiProbability: resp.aiProbability,
           latencyMs: resp.latencyMs ?? 0,
           engineLabel: resp.engineLabel,
+          temporalConsistency: resp.temporalConsistency,
         });
         updateSettings({ dailyDeepCheckUsed: settings.dailyDeepCheckUsed + 1 });
       } else {
@@ -301,6 +335,39 @@ export const VideoInspector: React.FC<VideoInspectorProps> = ({
                     ? `${formatTimecode(selectedFrame.timestampSec)} · ${Math.round(selectedFrame.aiProbability * 100)}% AI`
                     : '—'}
                 </dd>
+
+                {(() => {
+                  const tc = deepCheckData?.temporalConsistency ?? bundle.temporalConsistency;
+                  if (!tc) return null;
+                  const formatted = formatTemporalStatus(tc, bundle.frames.length);
+                  return (
+                    <>
+                      <dt>Temporal</dt>
+                      <dd>
+                        <span className={`pill-tag ${formatted.tone}`}>{formatted.text}</span>
+                      </dd>
+                    </>
+                  );
+                })()}
+
+                {(bundle.provenance.c2paSignatureStatus === 'signed_structure_present' ||
+                  bundle.provenance.c2paSignatureStatus === 'unsigned_claim_only') && (
+                  <>
+                    <dt>C2PA</dt>
+                    <dd>
+                      {bundle.provenance.c2paSignatureStatus === 'signed_structure_present' ? (
+                        <span className="pill-tag real">
+                          COSE_Sign1 + X.509 structure verified
+                        </span>
+                      ) : (
+                        <span className="pill-tag uncertain">
+                          Unsigned/bare text claim ignored (not cryptographic proof)
+                        </span>
+                      )}
+                    </dd>
+                  </>
+                )}
+
                 <dt>Engine</dt>
                 <dd>{deepCheckData?.engineLabel ?? bundle.engineLabel}</dd>
 

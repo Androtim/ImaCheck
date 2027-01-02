@@ -9,7 +9,16 @@ import {
 } from '@imacheck/core';
 import { analyzeRgbaFrame, computeSha256Hex } from './forensics';
 
+export interface VideoTemporalConsistency {
+  flag: 'consistent' | 'inter_frame_flicker' | 'splice_suspected' | string;
+  meanEmbeddingJump?: number;
+  maxEmbeddingJump?: number;
+  maxJumpTimestampSec?: number;
+  summary?: string;
+}
+
 export interface AnalyzedVideoFrame extends VideoFrameSample {
+  embedding?: number[];
   thumbnailDataUrl: string;
   engineLabel: string;
   latencyMs: number;
@@ -26,6 +35,7 @@ export interface VideoAnalysisBundle {
   objectUrl: string;
   frames: AnalyzedVideoFrame[];
   result: VideoDetectionResult;
+  temporalConsistency?: VideoTemporalConsistency;
   provenance: ProvenanceResult;
   inferenceEngine: 'onnx' | 'fallback';
   engineLabel: string;
@@ -162,6 +172,11 @@ export async function analyzeVideoLocally(options: {
       thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.7);
     }
 
+    const frameEmbedding =
+      frameEval.localMl.embedding && frameEval.localMl.embedding.length > 0
+        ? frameEval.localMl.embedding
+        : frameEval.embedding;
+
     analyzedFrames.push({
       frameIndex: i,
       timestampSec: ts,
@@ -169,6 +184,7 @@ export async function analyzeVideoLocally(options: {
       aiProbability: frameVerdict.aiProbability,
       mediaType: frameVerdict.mediaType,
       features: frameEval.embedding,
+      embedding: frameEmbedding,
       thumbnailDataUrl: thumbUrl,
       engineLabel: frameEval.engineLabel,
       latencyMs: frameEval.latencyMs,
@@ -176,6 +192,9 @@ export async function analyzeVideoLocally(options: {
   }
 
   const aggregated = aggregateVideoVerdicts(analyzedFrames, provenance);
+  const coreTemporal = (
+    aggregated as VideoDetectionResult & { temporalConsistency?: VideoTemporalConsistency }
+  ).temporalConsistency;
 
   let peakFrameIndex = 0;
   let peakScore = -1;
@@ -192,6 +211,10 @@ export async function analyzeVideoLocally(options: {
     if (f.aiProbability >= 0.65) flaggedCount++;
   });
 
+  // Use @imacheck/core temporalConsistency directly when present, or derive a clean cosine-jump summary
+  const temporalConsistency: VideoTemporalConsistency | undefined =
+    coreTemporal ?? computeFallbackTemporalConsistency(analyzedFrames);
+
   return {
     fileName: file.name || 'video-specimen.mp4',
     mimeType: file.type || 'video/mp4',
@@ -203,6 +226,7 @@ export async function analyzeVideoLocally(options: {
     objectUrl,
     frames: analyzedFrames,
     result: aggregated,
+    temporalConsistency,
     provenance,
     inferenceEngine,
     engineLabel,
@@ -211,5 +235,67 @@ export async function analyzeVideoLocally(options: {
     flaggedCount,
     analyzedAtMs: Date.now(),
     durationMs: Math.max(1, Math.round(performance.now() - started)),
+  };
+}
+
+function cosineDistance(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < len; i++) {
+    const va = a[i] ?? 0;
+    const vb = b[i] ?? 0;
+    dot += va * vb;
+    na += va * va;
+    nb += vb * vb;
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  if (denom < 1e-12) return 0;
+  return Math.max(0, Math.min(2, 1 - dot / denom));
+}
+
+function computeFallbackTemporalConsistency(
+  frames: ReadonlyArray<AnalyzedVideoFrame>,
+): VideoTemporalConsistency | undefined {
+  const valid = frames.filter((f) => Array.isArray(f.embedding) && f.embedding.length > 0);
+  if (valid.length < 2) return undefined;
+
+  let sumJump = 0;
+  let maxJump = -1;
+  let maxJumpTs = valid[1]!.timestampSec;
+
+  for (let i = 1; i < valid.length; i++) {
+    const jump = cosineDistance(valid[i - 1]!.embedding!, valid[i]!.embedding!);
+    sumJump += jump;
+    if (jump > maxJump) {
+      maxJump = jump;
+      maxJumpTs = valid[i]!.timestampSec;
+    }
+  }
+
+  const meanJump = sumJump / (valid.length - 1);
+  if (maxJump >= 0.45 && maxJump > meanJump * 1.8) {
+    return {
+      flag: 'splice_suspected',
+      meanEmbeddingJump: Number(meanJump.toFixed(4)),
+      maxEmbeddingJump: Number(maxJump.toFixed(4)),
+      maxJumpTimestampSec: maxJumpTs,
+    };
+  }
+  if (meanJump >= 0.28) {
+    return {
+      flag: 'inter_frame_flicker',
+      meanEmbeddingJump: Number(meanJump.toFixed(4)),
+      maxEmbeddingJump: Number(maxJump.toFixed(4)),
+      maxJumpTimestampSec: maxJumpTs,
+    };
+  }
+  return {
+    flag: 'consistent',
+    meanEmbeddingJump: Number(meanJump.toFixed(4)),
+    maxEmbeddingJump: Number(maxJump.toFixed(4)),
+    maxJumpTimestampSec: maxJumpTs,
   };
 }

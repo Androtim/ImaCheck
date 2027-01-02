@@ -290,6 +290,13 @@ export interface DeepCheckVideoApiResponse {
   quotaRemaining?: number;
   latencyMs?: number;
   frameScores?: number[];
+  temporalConsistency?: {
+    flag: string;
+    meanEmbeddingJump?: number;
+    maxEmbeddingJump?: number;
+    maxJumpTimestampSec?: number;
+    summary?: string;
+  };
   error?: string;
 }
 
@@ -300,6 +307,7 @@ export async function requestDeepCheckVideo(params: {
     frameIndex: number;
     timestampSec: number;
     features: number[];
+    embedding?: number[];
     mediaType: MediaType;
     localAiProbability: number;
   }>;
@@ -374,6 +382,10 @@ export async function requestDeepCheckVideo(params: {
             ? data.modelVersion
             : '2.0.0';
 
+    const rawTemporal = (videoRes.temporalConsistency ?? data.temporalConsistency) as
+      | DeepCheckVideoApiResponse['temporalConsistency']
+      | undefined;
+
     return {
       ok: true,
       offlineFallback: false,
@@ -392,6 +404,8 @@ export async function requestDeepCheckVideo(params: {
       quotaRemaining: typeof data.quotaRemaining === 'number' ? data.quotaRemaining : undefined,
       latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : Math.round(performance.now() - started),
       frameScores: frameScores.length > 0 ? frameScores : undefined,
+      temporalConsistency:
+        rawTemporal && typeof rawTemporal.flag === 'string' ? rawTemporal : undefined,
     };
   } catch (err: unknown) {
     return {

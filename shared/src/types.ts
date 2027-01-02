@@ -160,14 +160,34 @@ export interface SubmissionRecord {
   unlearned?: boolean;
 }
 
+export type TemporalConsistencyFlag =
+  | 'consistent'
+  | 'flicker_detected'
+  | 'splice_suspected'
+  | 'insufficient_frames';
+
+export interface TemporalConsistencyMetrics {
+  framesAnalyzed: number;
+  meanEmbeddingJump: number;
+  maxEmbeddingJump: number;
+  maxJumpTimestampSec: number | null;
+  aiProbabilityVolatility: number;
+  temporalAnomalyScore: number;
+  flag: TemporalConsistencyFlag;
+  summary: string;
+}
+
 export interface VideoFrameSample {
   frameIndex: number;
   timestampSec: number;
   verdict: CombinedVerdict;
   aiProbability: number;
   mediaType: MediaType;
+  embedding?: number[];
   features?: number[];
 }
+
+export type VideoFrameVerdict = VideoFrameSample;
 
 export interface VideoSuspiciousSegment {
   startSec: number;
@@ -184,7 +204,11 @@ export interface VideoDetectionResult {
   frames: VideoFrameSample[];
   dominantMediaType: MediaType;
   provenance?: ProvenanceResult;
+  temporalConsistency?: TemporalConsistencyMetrics;
   caveats: string[];
   summary: string;
 }
+
+export type VideoVerdictResult = VideoDetectionResult;
+
 

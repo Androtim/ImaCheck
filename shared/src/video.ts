@@ -1,6 +1,7 @@
 import type {
   MediaType,
   ProvenanceResult,
+  TemporalConsistencyMetrics,
   VerdictBand,
   VideoDetectionResult,
   VideoFrameSample,
@@ -168,12 +169,164 @@ function computeTopQuartileMean(probs: ReadonlyArray<number>): number {
   return sum / topCount;
 }
 
+function formatTimestampSec(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function cosineDistance(u: ReadonlyArray<number>, v: ReadonlyArray<number>): number | null {
+  if (u.length < 8 || u.length !== v.length) return null;
+  let dot = 0;
+  let normU = 0;
+  let normV = 0;
+  for (let i = 0; i < u.length; i++) {
+    const a = u[i]!;
+    const b = v[i]!;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    dot += a * b;
+    normU += a * a;
+    normV += b * b;
+  }
+  const denom = Math.sqrt(normU) * Math.sqrt(normV);
+  if (denom <= 1e-12) return null;
+  const cos = Math.max(-1, Math.min(1, dot / denom));
+  return 1 - cos;
+}
+
+export function computeTemporalConsistency(
+  sortedFrames: ReadonlyArray<VideoFrameSample>,
+  segments: ReadonlyArray<VideoSuspiciousSegment>,
+): TemporalConsistencyMetrics {
+  const n = sortedFrames.length;
+  if (n < 2) {
+    return {
+      framesAnalyzed: n,
+      meanEmbeddingJump: 0,
+      maxEmbeddingJump: 0,
+      maxJumpTimestampSec: null,
+      aiProbabilityVolatility: 0,
+      temporalAnomalyScore: 0,
+      flag: 'insufficient_frames',
+      summary:
+        n === 0
+          ? 'No frames sampled for inter-frame temporal analysis.'
+          : 'Only 1 frame sampled — at least 2 frames are needed for inter-frame temporal analysis.',
+    };
+  }
+
+  let probDeltaSum = 0;
+  let maxProbSwing = 0;
+  let maxProbSwingTimestampSec: number | null = null;
+
+  let embJumpSum = 0;
+  let embPairs = 0;
+  let maxEmbeddingJump = 0;
+  let maxEmbJumpTimestampSec: number | null = null;
+
+  for (let i = 1; i < n; i++) {
+    const prev = sortedFrames[i - 1]!;
+    const curr = sortedFrames[i]!;
+
+    const pPrev = clamp01(prev.aiProbability);
+    const pCurr = clamp01(curr.aiProbability);
+    const delta = Math.abs(pCurr - pPrev);
+    probDeltaSum += delta;
+
+    if (delta > maxProbSwing) {
+      maxProbSwing = delta;
+      maxProbSwingTimestampSec = curr.timestampSec;
+    }
+
+    const prevVec = prev.embedding ?? prev.features;
+    const currVec = curr.embedding ?? curr.features;
+    if (prevVec && currVec) {
+      const dist = cosineDistance(prevVec, currVec);
+      if (dist !== null) {
+        embJumpSum += dist;
+        embPairs++;
+        if (dist > maxEmbeddingJump) {
+          maxEmbeddingJump = dist;
+          maxEmbJumpTimestampSec = curr.timestampSec;
+        }
+      }
+    }
+  }
+
+  const aiProbabilityVolatility = probDeltaSum / (n - 1);
+  const meanEmbeddingJump = embPairs > 0 ? embJumpSum / embPairs : 0;
+  const maxJumpTimestampSec =
+    embPairs > 0
+      ? maxEmbJumpTimestampSec
+      : maxProbSwing > 0
+        ? maxProbSwingTimestampSec
+        : null;
+
+  const volComponent =
+    0.6 * clamp01(aiProbabilityVolatility / 0.3) +
+    0.4 * clamp01(maxProbSwing / 0.5);
+  const temporalAnomalyScore =
+    embPairs > 0
+      ? clamp01(
+          0.55 *
+            (0.5 * clamp01(meanEmbeddingJump / 0.5) +
+              0.5 * clamp01(maxEmbeddingJump / 0.8)) +
+            0.45 * volComponent,
+        )
+      : clamp01(volComponent);
+
+  if (maxProbSwing >= 0.35 && segments.length > 0) {
+    const spikeSec = maxProbSwingTimestampSec ?? segments[0]!.startSec;
+    return {
+      framesAnalyzed: n,
+      meanEmbeddingJump,
+      maxEmbeddingJump,
+      maxJumpTimestampSec,
+      aiProbabilityVolatility,
+      temporalAnomalyScore,
+      flag: 'splice_suspected',
+      summary: `Sharp AI spike around ${formatTimestampSec(spikeSec)} suggests a spliced or edited clip.`,
+    };
+  }
+
+  if (
+    embPairs > 0 &&
+    (meanEmbeddingJump >= 0.28 || maxEmbeddingJump >= 0.5) &&
+    aiProbabilityVolatility >= 0.14
+  ) {
+    const jumpSec = maxEmbJumpTimestampSec ?? sortedFrames[1]!.timestampSec;
+    return {
+      framesAnalyzed: n,
+      meanEmbeddingJump,
+      maxEmbeddingJump,
+      maxJumpTimestampSec,
+      aiProbabilityVolatility,
+      temporalAnomalyScore,
+      flag: 'flicker_detected',
+      summary: `Inter-frame visual flicker detected around ${formatTimestampSec(jumpSec)} — common in AI video generators.`,
+    };
+  }
+
+  return {
+    framesAnalyzed: n,
+    meanEmbeddingJump,
+    maxEmbeddingJump,
+    maxJumpTimestampSec,
+    aiProbabilityVolatility,
+    temporalAnomalyScore,
+    flag: 'consistent',
+    summary: `Frame-to-frame visual noise and features stayed consistent across ${n} sampled frames.`,
+  };
+}
+
 /**
  * Aggregates sampled video keyframe verdicts into a single calibrated `VideoDetectionResult`
  * using robust temporal aggregation:
  * - Trimmed mean across frames (resistant to isolated noisy frames)
  * - Top-quartile peak suspicion (catches AI-generated clips spliced into real footage)
  * - Consecutive-frame consistency bonus for sustained suspicious segments
+ * - Inter-frame temporal consistency forensics (embedding flicker & probability volatility)
  */
 export function aggregateVideoVerdicts(
   frames: ReadonlyArray<VideoFrameSample>,
@@ -193,6 +346,7 @@ export function aggregateVideoVerdicts(
   );
 
   if (sortedFrames.length === 0) {
+    const temporalConsistency = computeTemporalConsistency(sortedFrames, []);
     const caveats = buildVideoCaveats('photo', provenance);
     if (hasContainerVerifiedAi) {
       const prob = provenance?.hasVerifiedAiProvenance ? 0.99 : 0.95;
@@ -208,6 +362,7 @@ export function aggregateVideoVerdicts(
         frames: [],
         dominantMediaType: 'photo',
         provenance,
+        temporalConsistency,
         caveats,
         summary: `Verified AI video provenance detected (${
           provenance?.generators.join(', ') || 'container metadata'
@@ -225,6 +380,7 @@ export function aggregateVideoVerdicts(
       frames: [],
       dominantMediaType: 'photo',
       provenance,
+      temporalConsistency,
       caveats,
       summary: 'Unable to determine video authenticity: 0 frames analyzed.',
     };
@@ -249,6 +405,8 @@ export function aggregateVideoVerdicts(
     consistencyBonus = 0.2 * runFactor * (0.4 + 0.6 * strength);
   }
 
+  const temporalConsistency = computeTemporalConsistency(sortedFrames, segments);
+
   if (hasContainerVerifiedAi || hasFrameVerifiedAi) {
     const prob = Math.max(
       provenance?.hasVerifiedAiProvenance || hasFrameVerifiedAi ? 0.97 : 0.95,
@@ -272,6 +430,7 @@ export function aggregateVideoVerdicts(
       frames: sortedFrames,
       dominantMediaType,
       provenance,
+      temporalConsistency,
       caveats,
       summary: `Verified AI provenance detected across ${sortedFrames.length} sampled video frames.`,
     };
@@ -296,6 +455,10 @@ export function aggregateVideoVerdicts(
     caveats.push(
       `Suspicious AI-like segment(s) detected at ${rangeText} within otherwise lower-scoring footage (possible spliced or partially generated clip).`,
     );
+  }
+
+  if (temporalConsistency.flag === 'flicker_detected') {
+    caveats.push(temporalConsistency.summary);
   }
 
   if (verdict === 'UNCERTAIN') {
@@ -335,6 +498,7 @@ export function aggregateVideoVerdicts(
     frames: sortedFrames,
     dominantMediaType,
     provenance,
+    temporalConsistency,
     caveats,
     summary,
   };

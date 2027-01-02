@@ -596,6 +596,24 @@ export const ScanView: React.FC = () => {
                           : 'None'}
                   </dd>
 
+                  {(imageAnalysis.provenance.c2paSignatureStatus === 'signed_structure_present' ||
+                    imageAnalysis.provenance.c2paSignatureStatus === 'unsigned_claim_only') && (
+                    <>
+                      <dt>C2PA</dt>
+                      <dd>
+                        {imageAnalysis.provenance.c2paSignatureStatus === 'signed_structure_present' ? (
+                          <span className="pill-tag real">
+                            COSE_Sign1 + X.509 structure verified
+                          </span>
+                        ) : (
+                          <span className="pill-tag uncertain">
+                            Unsigned/bare text claim ignored (not cryptographic proof)
+                          </span>
+                        )}
+                      </dd>
+                    </>
+                  )}
+
                   <dt>Engine</dt>
                   <dd>{deepCheckEngineLabel ?? imageAnalysis.engineLabel}</dd>
 

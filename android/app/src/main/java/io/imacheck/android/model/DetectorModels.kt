@@ -48,6 +48,7 @@ data class ProvenanceFinding(
 data class ProvenanceReport(
     val format: String = "unknown",
     val hasC2pa: Boolean = false,
+    val c2paSignatureStatus: String = "none", // "signed_structure_present" | "unsigned_claim_only" | "none"
     val hasPngGenMetadata: Boolean = false,
     val digitalSourceType: String? = null,
     val generatorName: String? = null,
@@ -92,6 +93,7 @@ data class VideoFrameScore(
     val state: CalibratedState,
     val mediaType: MediaType,
     val elapsedMs: Long,
+    val embedding: List<Float> = emptyList(),
 )
 
 data class SuspiciousSegment(
@@ -100,6 +102,15 @@ data class SuspiciousSegment(
     val peakAiProbability: Float,
     val meanAiProbability: Float,
     val frameCount: Int,
+)
+
+data class VideoTemporalConsistency(
+    val meanEmbeddingJump: Float = 0f,
+    val maxEmbeddingJump: Float = 0f,
+    val maxJumpTimestampSec: Float? = null,
+    val aiProbabilityVolatility: Float = 0f,
+    val temporalFlag: String = "consistent", // "consistent" | "flicker_detected" | "splice_suspected"
+    val temporalSummary: String = "Consistent frame-to-frame visual representation.",
 )
 
 data class VideoScanResult(
@@ -111,6 +122,7 @@ data class VideoScanResult(
     val peakAiProb: Float,
     val aggregatedAiProb: Float,
     val verdict: VerdictResult,
+    val temporalConsistency: VideoTemporalConsistency = VideoTemporalConsistency(),
 )
 
 data class ModelManifestInfo(

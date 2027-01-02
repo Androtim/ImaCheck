@@ -10,11 +10,13 @@ import io.imacheck.android.model.ProvenanceReport
 import io.imacheck.android.model.SuspiciousSegment
 import io.imacheck.android.model.VideoFrameScore
 import io.imacheck.android.model.VideoScanResult
+import io.imacheck.android.model.VideoTemporalConsistency
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Pure-Kotlin temporal aggregator for video keyframe scores:
@@ -209,6 +211,9 @@ object VideoTemporalAggregator {
             "Suspicious segments: $formatted"
         }
 
+        val orderedFrames = frameScores.sortedBy { it.timestampMs }
+        val temporalConsistency = computeTemporalConsistency(orderedFrames)
+
         val verdict = baseVerdict.copy(
             explanation = "${frameScores.size} keyframes · trimmed ${(trimmedMean * 100).toInt()}% · " +
                 "peak ${(peak * 100).toInt()}% · $segmentSummary",
@@ -217,13 +222,116 @@ object VideoTemporalAggregator {
         return VideoScanResult(
             durationMs = durationMs,
             sampledFrames = frameScores.size,
-            frameScores = frameScores.sortedBy { it.timestampMs },
+            frameScores = orderedFrames,
             suspiciousSegments = segments,
             trimmedMeanAiProb = trimmedMean,
             peakAiProb = peak,
             aggregatedAiProb = aggregated,
             verdict = verdict,
+            temporalConsistency = temporalConsistency,
         )
+    }
+
+    /**
+     * Analyzes inter-frame 64-dim L2 embedding cosine jumps and frame-to-frame AI probability
+     * volatility across chronologically ordered keyframes to flag:
+     * - `splice_suspected`: abrupt localized representation/score discontinuity at a specific timestamp
+     * - `flicker_detected`: sustained high frame-to-frame instability (common in diffusion videos)
+     * - `consistent`: smooth, temporally coherent frame-to-frame progression
+     */
+    fun computeTemporalConsistency(
+        orderedFrames: List<VideoFrameScore>,
+    ): VideoTemporalConsistency {
+        if (orderedFrames.size < 2) {
+            return VideoTemporalConsistency(
+                temporalFlag = "consistent",
+                temporalSummary = "Too few frames for inter-frame temporal comparison.",
+            )
+        }
+
+        val embJumps = mutableListOf<Pair<Float, Float>>() // (jump, timestampSec)
+        val probDeltas = mutableListOf<Pair<Float, Float>>() // (absDelta, timestampSec)
+
+        for (i in 1 until orderedFrames.size) {
+            val prev = orderedFrames[i - 1]
+            val curr = orderedFrames[i]
+            val tsSec = curr.timestampMs / 1000f
+
+            val deltaP = abs(curr.aiProbability.coerceIn(0f, 1f) - prev.aiProbability.coerceIn(0f, 1f))
+            probDeltas += deltaP to tsSec
+
+            if (prev.embedding.isNotEmpty() && prev.embedding.size == curr.embedding.size) {
+                val cosDist = cosineDistance(prev.embedding, curr.embedding)
+                embJumps += cosDist to tsSec
+            }
+        }
+
+        val meanEmbJump = if (embJumps.isNotEmpty()) {
+            embJumps.map { it.first }.average().toFloat()
+        } else {
+            0f
+        }
+        val maxEmbPair = embJumps.maxByOrNull { it.first }
+        val maxEmbJump = maxEmbPair?.first ?: 0f
+
+        val aiVolatility = if (probDeltas.isNotEmpty()) {
+            probDeltas.map { it.first }.average().toFloat()
+        } else {
+            0f
+        }
+        val maxProbPair = probDeltas.maxByOrNull { it.first }
+        val maxProbJump = maxProbPair?.first ?: 0f
+
+        val maxJumpTs = maxEmbPair?.second ?: maxProbPair?.second
+
+        val isSplice = (
+            (maxEmbJump >= 0.45f && maxEmbJump >= max(0.05f, meanEmbJump) * 1.75f) ||
+                (maxProbJump >= 0.42f && aiVolatility < 0.25f)
+            )
+        val isFlicker = !isSplice && (aiVolatility >= 0.22f || meanEmbJump >= 0.32f)
+
+        val flag = when {
+            isSplice -> "splice_suspected"
+            isFlicker -> "flicker_detected"
+            else -> "consistent"
+        }
+
+        val summary = when (flag) {
+            "splice_suspected" -> {
+                val atSec = "%.1f".format(maxJumpTs ?: 0f)
+                "Abrupt inter-frame jump around ${atSec}s (possible splice or edit)."
+            }
+            "flicker_detected" ->
+                "Elevated frame-to-frame instability (volatility ${(aiVolatility * 100).toInt()}%, common in AI video flicker)."
+            else ->
+                "Consistent frame-to-frame visual representation."
+        }
+
+        return VideoTemporalConsistency(
+            meanEmbeddingJump = meanEmbJump,
+            maxEmbeddingJump = maxEmbJump,
+            maxJumpTimestampSec = maxJumpTs,
+            aiProbabilityVolatility = aiVolatility,
+            temporalFlag = flag,
+            temporalSummary = summary,
+        )
+    }
+
+    private fun cosineDistance(a: List<Float>, b: List<Float>): Float {
+        var dot = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        for (i in a.indices) {
+            val av = a[i].toDouble()
+            val bv = b[i].toDouble()
+            dot += av * bv
+            normA += av * av
+            normB += bv * bv
+        }
+        val denom = sqrt(normA) * sqrt(normB)
+        if (denom < 1e-8) return 0f
+        val sim = (dot / denom).toFloat().coerceIn(-1f, 1f)
+        return (1f - sim).coerceIn(0f, 2f)
     }
 
     fun formatTimestampMs(ms: Long): String {
@@ -307,6 +415,7 @@ class VideoFrameScanner(
                             state = frameVerdict.state,
                             mediaType = frameVerdict.mlScore.mediaType,
                             elapsedMs = frameVerdict.mlScore.elapsedMs,
+                            embedding = frameVerdict.mlScore.embedding,
                         )
                     } finally {
                         bitmap.recycle()

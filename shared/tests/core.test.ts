@@ -902,6 +902,72 @@ describe('video temporal aggregation (aggregateVideoVerdicts)', () => {
     expect(uiRes.verdict).toBe('UNCERTAIN');
     expect(uiRes.caveats.some((c) => /UI\/screen recordings/i.test(c))).toBe(true);
   });
+
+  test('computes inter-frame temporal consistency: consistent, splice_suspected, flicker_detected, and backwards-compatible no-embedding mode', () => {
+    const unitEmb = (angle: number): number[] => {
+      const vec = new Array<number>(64).fill(0);
+      vec[0] = Math.cos(angle);
+      vec[1] = Math.sin(angle);
+      for (let i = 2; i < 64; i++) vec[i] = 0.05;
+      const norm = Math.sqrt(vec.reduce((s, v) => s + v * v, 0));
+      return vec.map((v) => v / norm);
+    };
+
+    // 1. Consistent real video with stable 64-dim embeddings
+    const consistentFrames: VideoFrameSample[] = Array.from({ length: 8 }, (_, i) => ({
+      ...makeFrame(i, i * 1.0, 0.1 + (i % 2) * 0.02),
+      embedding: unitEmb(0.05 * i),
+    }));
+    const consistentRes = aggregateVideoVerdicts(consistentFrames);
+    expect(consistentRes.verdict).toBe('LIKELY_REAL');
+    expect(consistentRes.temporalConsistency).toBeDefined();
+    expect(consistentRes.temporalConsistency!.flag).toBe('consistent');
+    expect(consistentRes.temporalConsistency!.framesAnalyzed).toBe(8);
+    expect(consistentRes.temporalConsistency!.meanEmbeddingJump).toBeLessThan(0.05);
+    expect(consistentRes.temporalConsistency!.aiProbabilityVolatility).toBeLessThan(0.05);
+    expect(consistentRes.temporalConsistency!.temporalAnomalyScore).toBeLessThan(0.15);
+    expect(consistentRes.temporalConsistency!.summary).toContain('consistent across 8 sampled frames');
+
+    // 2. AI-spliced video with sharp probability spike around 0:08
+    const spliceFrames: VideoFrameSample[] = [0.1, 0.12, 0.11, 0.13, 0.91, 0.93, 0.89, 0.12].map(
+      (p, i) => ({
+        ...makeFrame(i, i * 2.0, p),
+        embedding: unitEmb(i >= 4 && i <= 6 ? 1.4 : 0.1),
+      }),
+    );
+    const spliceRes = aggregateVideoVerdicts(spliceFrames);
+    expect(spliceRes.verdict).toBe('LIKELY_AI');
+    expect(spliceRes.temporalConsistency!.flag).toBe('splice_suspected');
+    expect(spliceRes.temporalConsistency!.maxJumpTimestampSec).toBe(8);
+    expect(spliceRes.temporalConsistency!.summary).toContain('0:08');
+
+    // 3. Flickering AI video with jittery consecutive embeddings (peak jump at t = 6s) and elevated volatility
+    const flickerProbs = [0.56, 0.77, 0.54, 0.79, 0.55, 0.78];
+    const flickerAngles = [0.0, 0.9, 0.1, 2.2, 0.2, 1.1]; // largest jump at i=3 -> t=6s (cos(2.2 - 0.1))
+    const flickerFrames: VideoFrameSample[] = flickerProbs.map((p, i) => ({
+      ...makeFrame(i, i * 2.0, p),
+      embedding: unitEmb(flickerAngles[i]!),
+    }));
+    const flickerRes = aggregateVideoVerdicts(flickerFrames);
+    expect(flickerRes.temporalConsistency!.flag).toBe('flicker_detected');
+    expect(flickerRes.temporalConsistency!.maxJumpTimestampSec).toBe(6);
+    expect(flickerRes.temporalConsistency!.meanEmbeddingJump).toBeGreaterThanOrEqual(0.28);
+    expect(flickerRes.temporalConsistency!.aiProbabilityVolatility).toBeGreaterThanOrEqual(0.14);
+    expect(flickerRes.temporalConsistency!.temporalAnomalyScore).toBeGreaterThan(0.5);
+    expect(flickerRes.temporalConsistency!.summary).toContain('0:06');
+    expect(flickerRes.caveats.some((c) => /flicker/i.test(c))).toBe(true);
+
+    // 4. Backwards-compatible no-embedding mode & single-frame insufficient_frames
+    const oneFrameRes = aggregateVideoVerdicts([makeFrame(0, 0, 0.2)]);
+    expect(oneFrameRes.temporalConsistency!.flag).toBe('insufficient_frames');
+    expect(oneFrameRes.temporalConsistency!.maxJumpTimestampSec).toBeNull();
+
+    const noEmbFrames = [0.1, 0.12, 0.11, 0.13].map((p, i) => makeFrame(i, i * 1.0, p));
+    const noEmbRes = aggregateVideoVerdicts(noEmbFrames);
+    expect(noEmbRes.temporalConsistency!.flag).toBe('consistent');
+    expect(noEmbRes.temporalConsistency!.meanEmbeddingJump).toBe(0);
+    expect(noEmbRes.temporalConsistency!.maxEmbeddingJump).toBe(0);
+  });
 });
 
 describe('ONNX tensor preprocessing & output decoding', () => {

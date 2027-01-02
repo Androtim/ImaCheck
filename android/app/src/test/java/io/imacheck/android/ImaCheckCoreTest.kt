@@ -70,20 +70,44 @@ class ImaCheckCoreTest {
     }
 
     @Test
-    fun provenanceReader_detectsSyntheticC2paCabxChunk() {
-        val cabxPayload = "jumb\u0000c2pa.assertions\u0000http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
-            .toByteArray(StandardCharsets.ISO_8859_1)
-        val pngBytes = buildSyntheticPng(
-            extraChunks = listOf("caBX" to cabxPayload),
+    fun provenanceReader_detectsSignedC2paJumbfAndRejectsSpoofedBareClaim() {
+        // 1. Structurally valid signed C2PA JUMBF (jumb + jumd + c2cl + c2cs with COSE_Sign1 0xD2 0x84 + X.509 DER 0x30 0x82)
+        val signedJumbf = buildSignedC2paJumbfPayload(
+            claimText = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia Adobe Firefly",
+        )
+        val signedPng = buildSyntheticPng(
+            extraChunks = listOf("caBX" to signedJumbf),
+        )
+        val signedReport = provenanceReader.inspectBytes(signedPng)
+
+        assertEquals("png", signedReport.format)
+        assertTrue("Expected hasC2pa=true for signed caBX chunk", signedReport.hasC2pa)
+        assertEquals("signed_structure_present", signedReport.c2paSignatureStatus)
+        assertEquals("trainedalgorithmicmedia", signedReport.digitalSourceType)
+        assertTrue("Expected aiVerified=true for signed C2PA structure", signedReport.aiVerified)
+        assertTrue(signedReport.findings.any { it.kind == "c2pa" && it.isAiVerified })
+
+        // 2. Spoofed bare "trainedAlgorithmicMedia" pasted in a plain JPEG COM comment (NO JUMBF/COSE/X.509)
+        val spoofedJpeg = buildSyntheticJpegWithComment(
+            "DigitalSourceType=trainedAlgorithmicMedia c2pa fake comment",
+        )
+        val spoofedReport = provenanceReader.inspectBytes(spoofedJpeg)
+        assertEquals("jpeg", spoofedReport.format)
+        assertEquals("unsigned_claim_only", spoofedReport.c2paSignatureStatus)
+        assertFalse(
+            "Bare spoofed trainedAlgorithmicMedia string MUST NOT trigger AI Verified",
+            spoofedReport.aiVerified,
         )
 
-        val report = provenanceReader.inspectBytes(pngBytes)
-
-        assertEquals("png", report.format)
-        assertTrue("Expected hasC2pa=true for caBX chunk", report.hasC2pa)
-        assertEquals("trainedalgorithmicmedia", report.digitalSourceType)
-        assertTrue("Expected aiVerified=true for trainedAlgorithmicMedia", report.aiVerified)
-        assertTrue(report.findings.any { it.kind == "c2pa" && it.isAiVerified })
+        // 3. Unsigned caBX chunk without COSE_Sign1 / X.509 must also NOT trigger AI Verified
+        val unsignedCabxPng = buildSyntheticPng(
+            extraChunks = listOf(
+                "caBX" to "jumb\u0000c2pa.assertions\u0000trainedAlgorithmicMedia".toByteArray(StandardCharsets.ISO_8859_1),
+            ),
+        )
+        val unsignedReport = provenanceReader.inspectBytes(unsignedCabxPng)
+        assertEquals("unsigned_claim_only", unsignedReport.c2paSignatureStatus)
+        assertFalse("Unsigned caBX claim MUST NOT trigger AI Verified", unsignedReport.aiVerified)
     }
 
     @Test
@@ -1296,6 +1320,62 @@ class ImaCheckCoreTest {
     }
 
     // -------------------------------------------------------------------------
+    // 14. Video Inter-Frame Temporal Consistency (Consistent / Flicker / Splice)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun videoTemporalConsistency_classifiesConsistentFlickerAndSpliceAccurately() {
+        fun unitVec(primaryIdx: Int): List<Float> = List(64) { idx -> if (idx == primaryIdx) 1f else 0f }
+
+        // 1. Consistent smooth real video (nearly identical embeddings + steady probabilities)
+        val smoothFrames = List(6) { i ->
+            VideoFrameScore(
+                timestampMs = i * 1_000L,
+                aiProbability = 0.14f + (i * 0.01f),
+                state = CalibratedState.LIKELY_REAL,
+                mediaType = MediaType.PHOTO,
+                elapsedMs = 30L,
+                embedding = unitVec(0),
+            )
+        }
+        val smoothRes = VideoTemporalAggregator.aggregate(smoothFrames, durationMs = 6_000L)
+        assertEquals("consistent", smoothRes.temporalConsistency.temporalFlag)
+        assertEquals(0f, smoothRes.temporalConsistency.maxEmbeddingJump, 0.001f)
+        assertTrue(smoothRes.temporalConsistency.aiProbabilityVolatility < 0.05f)
+
+        // 2. Flickering diffusion video (high frame-to-frame AI score volatility & embedding jitter)
+        val flickerProbs = listOf(0.82f, 0.44f, 0.85f, 0.40f, 0.88f, 0.46f)
+        val flickerFrames = flickerProbs.mapIndexed { i, p ->
+            VideoFrameScore(
+                timestampMs = i * 1_000L,
+                aiProbability = p,
+                state = if (p >= 0.72f) CalibratedState.LIKELY_AI else CalibratedState.UNCERTAIN,
+                mediaType = MediaType.PHOTO,
+                elapsedMs = 30L,
+                embedding = List(64) { k -> if (k == 0) 0.7f else if (k == (i % 2) + 1) 0.714f else 0f },
+            )
+        }
+        val flickerRes = VideoTemporalAggregator.aggregate(flickerFrames, durationMs = 6_000L)
+        assertEquals("flicker_detected", flickerRes.temporalConsistency.temporalFlag)
+        assertTrue(flickerRes.temporalConsistency.aiProbabilityVolatility >= 0.30f)
+
+        // 3. Localized deepfake splice at t = 4.0s (steady frames then sharp orthogonal jump)
+        val spliceFrames = listOf(
+            VideoFrameScore(0L, 0.12f, CalibratedState.LIKELY_REAL, MediaType.PHOTO, 30L, unitVec(0)),
+            VideoFrameScore(1_000L, 0.14f, CalibratedState.LIKELY_REAL, MediaType.PHOTO, 30L, unitVec(0)),
+            VideoFrameScore(2_000L, 0.13f, CalibratedState.LIKELY_REAL, MediaType.PHOTO, 30L, unitVec(0)),
+            VideoFrameScore(3_000L, 0.15f, CalibratedState.LIKELY_REAL, MediaType.PHOTO, 30L, unitVec(0)),
+            VideoFrameScore(4_000L, 0.91f, CalibratedState.LIKELY_AI, MediaType.PHOTO, 30L, unitVec(1)),
+            VideoFrameScore(5_000L, 0.89f, CalibratedState.LIKELY_AI, MediaType.PHOTO, 30L, unitVec(1)),
+        )
+        val spliceRes = VideoTemporalAggregator.aggregate(spliceFrames, durationMs = 6_000L)
+        assertEquals("splice_suspected", spliceRes.temporalConsistency.temporalFlag)
+        assertEquals(1.0f, spliceRes.temporalConsistency.maxEmbeddingJump, 0.001f)
+        assertEquals(4.0f, spliceRes.temporalConsistency.maxJumpTimestampSec ?: -1f, 0.01f)
+        assertTrue(spliceRes.temporalConsistency.temporalSummary.contains("4.0s"))
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers for spec-compliant synthetic PNG and JPEG+EXIF+GPS fixtures
     // -------------------------------------------------------------------------
 
@@ -1469,5 +1549,70 @@ class ImaCheckCoreTest {
         jpeg.write(byteArrayOf(0x00, 0x11, 0x22))
         jpeg.write(0xFF); jpeg.write(0xD9)
         return jpeg.toByteArray()
+    }
+
+    private fun buildJumbfBox(type: String, payload: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        val total = 8 + payload.size
+        out.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(total).array())
+        out.write(type.toByteArray(StandardCharsets.ISO_8859_1))
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    /**
+     * Builds a spec-compliant signed C2PA JUMBF superbox containing:
+     * - `jumd` description (`c2pa`)
+     * - `c2cl` claim box with [claimText]
+     * - `c2cs` signature box with CBOR Tag 18 COSE_Sign1 (`0xD2 0x84`) + x5chain DER X.509 (`0x30 0x82 ... 0x30`)
+     */
+    private fun buildSignedC2paJumbfPayload(claimText: String): ByteArray {
+        val jumdPayload = ByteArrayOutputStream().apply {
+            write(ByteArray(16) { 0x63 }) // 16-byte UUID
+            write(0x03) // toggles
+            write("c2pa\u0000".toByteArray(StandardCharsets.ISO_8859_1))
+        }.toByteArray()
+        val jumdBox = buildJumbfBox("jumd", jumdPayload)
+        val c2clBox = buildJumbfBox("c2cl", claimText.toByteArray(StandardCharsets.UTF_8))
+
+        // Minimal valid ASN.1 DER X.509 SEQUENCE (0x30 0x82 0x00 0x08 0x30 0x06 ...)
+        val derCert = byteArrayOf(
+            0x30, 0x82.toByte(), 0x00, 0x08,
+            0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02,
+        )
+        // CBOR Tag 18 (0xD2) + 4-element array (0x84):
+        // [0] protected bstr(1): 0x41 0xA0
+        // [1] unprotected map(1): { 33 (0x18 0x21): bstr(12) derCert }
+        // [2] detached payload: null (0xF6)
+        // [3] signature bstr(4): 0x44 0xDE 0xAD 0xBE 0xEF
+        val coseSign1 = ByteArrayOutputStream().apply {
+            write(0xD2)
+            write(0x84)
+            write(byteArrayOf(0x41, 0xA0.toByte()))
+            write(byteArrayOf(0xA1.toByte(), 0x18, 0x21, 0x4C))
+            write(derCert)
+            write(0xF6)
+            write(byteArrayOf(0x44, 0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte()))
+        }.toByteArray()
+        val c2csBox = buildJumbfBox("c2cs", coseSign1)
+
+        val superPayload = ByteArrayOutputStream().apply {
+            write(jumdBox)
+            write(c2clBox)
+            write(c2csBox)
+        }.toByteArray()
+        return buildJumbfBox("jumb", superPayload)
+    }
+
+    private fun buildSyntheticJpegWithComment(comment: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+        val commentBytes = comment.toByteArray(StandardCharsets.UTF_8)
+        val segLen = commentBytes.size + 2
+        out.write(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), ((segLen shr 8) and 0xFF).toByte(), (segLen and 0xFF).toByte()))
+        out.write(commentBytes)
+        out.write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x00))
+        out.write(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+        return out.toByteArray()
     }
 }

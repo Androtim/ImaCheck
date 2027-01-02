@@ -459,6 +459,14 @@ private fun VerdictContentColumn(
                     DetailRow("AI score", "${verdict.aiPercent}%")
                     DetailRow("Elapsed", "${verdict.mlScore.elapsedMs} ms")
                     DetailRow("Provenance", verdict.provenance.summary)
+                    if (verdict.provenance.c2paSignatureStatus != "none") {
+                        val c2paLabel = when (verdict.provenance.c2paSignatureStatus) {
+                            "signed_structure_present" -> "Signed structure present (COSE + X.509)"
+                            "unsigned_claim_only" -> "Unsigned claim only (not verified)"
+                            else -> verdict.provenance.c2paSignatureStatus
+                        }
+                        DetailRow("C2PA Signature", c2paLabel)
+                    }
 
                     if (verdict.provenance.findings.isNotEmpty()) {
                         verdict.provenance.findings.forEach { f ->
@@ -479,6 +487,18 @@ private fun VerdictContentColumn(
                         DetailRow(
                             "Trimmed / Peak",
                             "${(videoResult.trimmedMeanAiProb * 100).toInt()}% / ${(videoResult.peakAiProb * 100).toInt()}%",
+                        )
+                        val tc = videoResult.temporalConsistency
+                        val temporalBadge = when (tc.temporalFlag) {
+                            "splice_suspected" -> "Splice suspected"
+                            "flicker_detected" -> "Flicker detected"
+                            else -> "Consistent"
+                        }
+                        DetailRow("Temporal", temporalBadge)
+                        Text(
+                            text = tc.temporalSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (videoResult.suspiciousSegments.isNotEmpty()) {
                             Text(
